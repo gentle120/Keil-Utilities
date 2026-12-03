@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { readFileSync } from 'fs';
 import { dirname } from 'path';
 import * as vscode from 'vscode';
 import { keilPathKey, KeilTarget } from './KeilProjectDocument';
@@ -66,9 +67,19 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
     const icons = vscode.Uri.joinPath(extension, 'out', 'icons');
     const panel = vscode.window.createWebviewPanel('keilUtility.settings', `${t('targetSettings')} · ${initialTarget.name}`,
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
-        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media, icons] });
+        { enableScripts: true, retainContextWhenHidden: true,
+            localResourceRoots: [media, icons, vscode.Uri.joinPath(extension, 'out', 'webview')] });
+    panel.iconPath = vscode.Uri.joinPath(extension, 'res', 'icon', 'keil-utility-muted.svg');
     const webview = panel.webview;
     const uri = (root: vscode.Uri, file: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, file)).toString();
+    const icon = (file: string) => {
+        try {
+            const svg = readFileSync(vscode.Uri.joinPath(icons, file).fsPath, 'utf8');
+            return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+        } catch {
+            return uri(icons, file);
+        }
+    };
     let busy = false;
     let browsing = false;
     let ready = false;
@@ -280,8 +291,9 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
     webview.html = targetSettingsHtml({
         nonce: randomBytes(24).toString('base64'), source: webview.cspSource, css: uri(media, 'target-settings.css'),
         panelCss: webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', 'src', 'webview', 'shared', 'panel.css')).toString(),
-        js: uri(media, 'target-settings.js'), textJs: uri(media, 'settings-text.js'), saveIcon: uri(icons, 'save.svg'),
-        undoIcon: uri(icons, 'undo-2.svg'), folderOpenIcon: uri(icons, 'folder-open.svg'),
-        folderPlusIcon: uri(icons, 'folder-plus.svg'), chevronIcon: uri(icons, 'chevron-right.svg')
+        baseCss: webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', 'src', 'webview', 'shared', 'base.css')).toString(),
+        js: uri(media, 'target-settings.js'), textJs: uri(media, 'settings-text.js'), saveIcon: icon('save.svg'),
+        undoIcon: icon('undo-2.svg'), folderOpenIcon: icon('folder-open.svg'),
+        folderPlusIcon: icon('folder-plus.svg'), chevronIcon: icon('chevron-right.svg')
     });
 }

@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'fs';
-import { basename, dirname, join, relative } from 'path';
+import { basename, dirname, isAbsolute, join, relative } from 'path';
 import * as vscode from 'vscode';
 import type { ImportSkipReason, PreparedImport } from './importPreview';
 import { keilPathKey, KeilProduct, KeilSourceGroup, KeilTarget, KeilControls } from './KeilProjectDocument';
@@ -40,7 +40,7 @@ export async function promptProjectEdit(action: string, target: KeilTarget, t: T
         return;
     }
     if (fileIndex !== undefined) {
-        if (action === 'removeFile' && file && await confirmRemove(file.name, t)) {
+        if (action === 'removeFile' && file) {
             return { kind: 'removeFile', group: groupIndex, file: fileIndex };
         }
         return;
@@ -49,7 +49,7 @@ export async function promptProjectEdit(action: string, target: KeilTarget, t: T
         const name = await input('groupName', group.name, groupName);
         return name ? { kind: 'renameGroup', group: groupIndex, name } : undefined;
     }
-    if (action === 'removeGroup' && await confirmRemove(group.name, t)) {
+    if (action === 'removeGroup') {
         return { kind: 'removeGroup', group: groupIndex };
     }
 }
@@ -165,10 +165,6 @@ export async function chooseMoveTargetGroup(target: KeilTarget, sourceGroup: num
     }))?.group;
 }
 
-async function confirmRemove(label: string, t: Text) {
-    return confirmOperation(t('removeConfirm', label), t('remove'), t('cancelOperation'), t('removeDetail'));
-}
-
 export async function promptSourceFile(parent: string, t: Text): Promise<string | undefined> {
     const defaultUri = vscode.Uri.file(join(parent, 'new.c'));
     const uri = await vscode.window.showSaveDialog({ title: t('createFile'), saveLabel: t('createFile'), defaultUri });
@@ -182,6 +178,44 @@ export function promptSourceFolder(parent: string, t: Text) {
         title: t('createFolder'), prompt: t('sourceFolderLocation', parent), ignoreFocusOut: true,
         validateInput: name => validSourceName(name) ? undefined : t('invalidSourceFolder')
     });
+}
+
+/** Normalizes a user-entered relative path; returns undefined for unsafe paths. */
+function relativeSourcePath(value: string): string | undefined {
+    const normalized = value.trim().replace(/\\/g, '/');
+    if (!normalized || isAbsolute(normalized) || normalized.startsWith('/')) return undefined;
+    const parts = normalized.split('/');
+    if (parts.some(part => !part || part === '.' || part === '..' || !validSourceName(part))) return undefined;
+    return parts.join('/');
+}
+
+const presetPaths = new Map<string, { name: string; at: number }>();
+
+/** Supplies the name typed inline in the project tree to the next create command. */
+export function presetSourcePath(parent: string, kind: 'file' | 'folder', name: string): boolean {
+    const relativePath = relativeSourcePath(name);
+    if (!relativePath) return false;
+    presetPaths.set(`${kind}\0${keilPathKey(parent)}`, { name: relativePath, at: Date.now() });
+    return true;
+}
+
+/** Explorer-style name prompt for a new file or folder; supports nested relative paths. */
+export async function promptSourcePath(parent: string, kind: 'file' | 'folder', t: Text): Promise<string | undefined> {
+    const key = `${kind}\0${keilPathKey(parent)}`;
+    const preset = presetPaths.get(key);
+    presetPaths.delete(key);
+    if (preset && Date.now() - preset.at < 10_000) return preset.name;
+    const value = kind === 'file' ? 'new.c' : 'NewFolder';
+    const answer = await vscode.window.showInputBox({
+        title: t(kind === 'file' ? 'createFile' : 'createFolder'),
+        prompt: t(kind === 'file' ? 'sourceFileLocation' : 'sourceFolderLocation', parent),
+        value,
+        valueSelection: kind === 'file' ? [0, value.length - 2] : [0, value.length],
+        placeHolder: value,
+        ignoreFocusOut: true,
+        validateInput: input => relativeSourcePath(input) ? undefined : t('invalidSourcePath')
+    });
+    return answer === undefined ? undefined : relativeSourcePath(answer);
 }
 
 export function canUseSourceDirectory(project: string, directory: string): boolean {

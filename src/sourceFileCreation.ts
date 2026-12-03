@@ -48,7 +48,7 @@ export async function sourcePathHasLink(path: string): Promise<boolean> {
 }
 
 function newSourceGroupName(project: string, directory: string, names: readonly string[]) {
-    const name = relative(dirname(project), directory).replace(/\\/g, '/') || '.';
+    const name = relative(dirname(project), directory).replace(/\\/g, '/') || basename(directory);
     const externalParent = name === '..' && keilPathKey(directory) !== keilPathKey(projectSourceRoot(project));
     const preferred = externalParent ? directory.replace(/\\/g, '/') : name;
     const occupied = new Set(names.map(sourceGroupNameKey));
@@ -225,8 +225,12 @@ export function planSourceDirectoryImport(project: string, target: KeilTarget, s
 
 export async function createSourceGroupDirectory(snapshot: ProjectSnapshot, target: string, name: string,
     { parent, checkEdit }: { parent?: string; checkEdit?: () => void } = {}): Promise<ProjectSnapshot> {
-    if (!validSourceName(name)) throw new SourceCreationError('invalidSourceFolder', name);
-    const directory = join(parent ?? projectSourceRoot(snapshot.project.path), name);
+    const relativeName = name.replace(/\\/g, '/');
+    if (!relativeName || relativeName.startsWith('/') || isAbsolute(relativeName)
+        || relativeName.split('/').some(part => !part || part === '.' || part === '..' || !validSourceName(part))) {
+        throw new SourceCreationError('invalidSourceFolder', name);
+    }
+    const directory = join(parent ?? projectSourceRoot(snapshot.project.path), relativeName);
     if (!validLocalEntryPath(directory)) throw new SourceCreationError('invalidSourceFolder', directory);
     const selected = snapshot.project.targets.find(entry => entry.name === target);
     if (!selected) throw new ProjectConflict();
@@ -234,10 +238,10 @@ export async function createSourceGroupDirectory(snapshot: ProjectSnapshot, targ
 
     await assertProjectSnapshot(snapshot);
     checkEdit?.();
-    await mkdir(directory).catch((cause: NodeJS.ErrnoException) => {
-        if (cause.code === 'EEXIST') throw new SourceCreationError('sourceFolderExists', directory, { cause });
-        throw cause;
-    });
+    if (await lstat(directory).then(() => true, () => false)) {
+        throw new SourceCreationError('sourceFolderExists', directory);
+    }
+    await mkdir(directory, { recursive: true });
     try {
         return await editProject(snapshot, target, { kind: 'addGroup', name: groupName, directory }, checkEdit);
     } catch (cause) {
@@ -266,6 +270,7 @@ export async function createGroupSourceFile(snapshot: ProjectSnapshot, target: s
     }
     await assertProjectSnapshot(snapshot);
     checkEdit?.();
+    await mkdir(dirname(file), { recursive: true });
     const handle = await open(file, 'wx').catch((cause: NodeJS.ErrnoException) => {
         if (cause.code === 'EEXIST' || cause.code === 'EISDIR') {
             throw new SourceCreationError('sourceFileExists', file, { cause });

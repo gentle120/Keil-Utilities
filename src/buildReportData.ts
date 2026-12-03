@@ -45,6 +45,15 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
     const artifacts = await readArtifacts(project, target, output);
     const firmware = targetFirmware(project, target);
     const memory = await readMemory(project, target, output, listing, firmPath => artifacts.find(entry => keilPathKey(entry.path) === keilPathKey(firmPath))?.path);
+    const capacity = await readCapacity(project, target);
+    if (memory && capacity) {
+        // The map can omit the execution-region ceiling; fall back to the
+        // target's configured IRAM/IROM size so the report still shows capacity.
+        for (const region of memory.regions) {
+            const total = region.id === 'ram' ? capacity.ram : capacity.flash;
+            if (total && (!region.total || total > region.total)) region.total = total;
+        }
+    }
     if (memory) {
         if (options.memoryDelta !== false) await applyDelta(memory, storage, project, target);
     } else {
@@ -76,7 +85,7 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
         listingDirectory: listing,
         build,
         ...(size ? { size } : {}),
-        capacity: await readCapacity(project, target),
+        capacity,
         diagnostics,
         units: transcript.units,
         phases: transcript.phases,
@@ -180,27 +189,38 @@ async function readMemory(project: KeilProjectDocument, target: KeilTarget, outp
     return fallbackPath ? readMapReport(fallbackPath) : undefined;
 }
 
-async function readCapacity(project: KeilProjectDocument, target: KeilTarget): Promise<ReportData['capacity']> {
-    if (target.product !== 'ARM') return;
-    const text = await readFile(project.path, 'utf8').catch(() => undefined);
-    if (!text) return;
-    // Target options store the memory layout as e.g. IRAM(0x20000000,0x00020000).
+export function memoryCapacity(text: string, targetName: string): ReportData['capacity'] {
     // Every <Target> block carries its own copy, so scope the scan to this target.
     const blocks = text.match(/<Target>[\s\S]*?<\/Target>/g) ?? [];
-    const escaped = target.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const scoped = blocks.find(block => new RegExp('<TargetName>\\s*' + escaped + '\\s*</TargetName>').test(block))
         ?? (blocks.length === 1 ? blocks[0] : undefined);
     if (!scoped) return;
-    const sizes = (prefix: string) => {
-        const pattern = new RegExp(`${prefix}\\(0x[0-9A-Fa-f]+\\s*,\\s*0x([0-9A-Fa-f]+)\\)`, 'g');
+    // uVision writes either IRAM(0x20000000,0x00005000) or the range form
+    // IRAM(0x20000000-0x20004FFF). Some projects only carry the per-bank
+    // <IRAM><Size> elements, so fall back to those as well.
+    const sizes = (prefix: 'IRAM' | 'IROM') => {
         let total = 0;
+        const range = new RegExp(`${prefix}\\d*\\(0x([0-9A-Fa-f]+)\\s*-\\s*0x([0-9A-Fa-f]+)\\)`, 'g');
+        const pair = new RegExp(`${prefix}\\d*\\(0x[0-9A-Fa-f]+\\s*,\\s*0x([0-9A-Fa-f]+)\\)`, 'g');
         let match: RegExpExecArray | null;
-        while ((match = pattern.exec(scoped))) total += parseInt(match[1], 16);
+        while ((match = range.exec(scoped))) total += Math.max(0, parseInt(match[2], 16) - parseInt(match[1], 16) + 1);
+        while ((match = pair.exec(scoped))) total += parseInt(match[1], 16);
+        if (total) return total;
+        const bank = new RegExp(`<${prefix}\\d*>[\\s\\S]*?<\\/\\s*${prefix}\\d*>`, 'g');
+        while ((match = bank.exec(scoped))) total += parseInt(/<Size>\s*0x([0-9A-Fa-f]+)\s*<\/Size>/i.exec(match[0])?.[1] ?? '', 16) || 0;
         return total || undefined;
     };
     const flash = sizes('IROM');
     const ram = sizes('IRAM');
     return flash || ram ? { ...(flash ? { flash } : {}), ...(ram ? { ram } : {}) } : undefined;
+}
+
+async function readCapacity(project: KeilProjectDocument, target: KeilTarget): Promise<ReportData['capacity']> {
+    if (target.product !== 'ARM') return;
+    const text = await readFile(project.path, 'utf8').catch(() => undefined);
+    if (!text) return;
+    return memoryCapacity(text, target.name);
 }
 
 async function applyDelta(memory: NonNullable<ReportData['memory']>, storage: Uri | undefined,

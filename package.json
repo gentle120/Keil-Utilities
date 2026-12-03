@@ -34,7 +34,7 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && node scripts/stage-icons.cjs && node scripts/stage-webview.cjs",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs",
+    "test": "npm run compile && node --test test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs",
     "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs",
     "test:host": "npm run compile && node test/run-host.cjs",
     "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
@@ -337,6 +337,39 @@
       {
         "command": "keilUtility.renameFolder",
         "title": "%command.renameFolder%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.openArtifact",
+        "title": "%command.openArtifact%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.revealArtifact",
+        "title": "%command.revealArtifact%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.copyArtifactPath",
+        "title": "%command.copyArtifactPath%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.refreshOutput",
+        "title": "%command.refreshOutput%",
+        "category": "Keil Utility",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "keilUtility.renameSelection",
+        "title": "%command.renameSelection%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.deleteSelection",
+        "title": "%command.deleteSelection%",
         "category": "Keil Utility",
         "enablement": "keilUtility.canEdit"
       },
@@ -805,23 +838,43 @@
           "group": "2_sources@3"
         },
         {
+          "command": "keilUtility.openArtifact",
+          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+          "group": "1_open"
+        },
+        {
+          "command": "keilUtility.revealArtifact",
+          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+          "group": "1_open@2"
+        },
+        {
+          "command": "keilUtility.copyArtifactPath",
+          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+          "group": "2_copy"
+        },
+        {
+          "command": "keilUtility.refreshOutput",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^(outputMirror|outputDirectory)$/",
+          "group": "inline"
+        },
+        {
           "command": "keilUtility.renameFolder",
-          "when": "view == keilUtility.activeProject && viewItem == sourceDirectory",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
           "group": "3_modify@1"
         },
         {
           "command": "keilUtility.deleteFolder",
-          "when": "view == keilUtility.activeProject && viewItem == sourceDirectory",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
           "group": "3_modify@2"
         },
         {
           "command": "keilUtility.renameFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?$/",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
           "group": "3_modify@1"
         },
         {
           "command": "keilUtility.deleteFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?$/",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
           "group": "3_modify@2"
         },
         {
@@ -846,12 +899,12 @@
         },
         {
           "command": "keilUtility.removeFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded)?(Protected)?$/",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
           "group": "3_remove"
         },
         {
           "command": "keilUtility.moveFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded)?$/",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
           "group": "3_modify@3"
         },
         {
@@ -1030,6 +1083,30 @@
         {
           "command": "keilUtility.editSourceOptions",
           "when": "false"
+        },
+        {
+          "command": "keilUtility.openArtifact",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.revealArtifact",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.copyArtifactPath",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.refreshOutput",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.renameSelection",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.deleteSelection",
+          "when": "false"
         }
       ],
       "editor/title": [
@@ -1069,7 +1146,7 @@
         {
           "id": "keilUtility",
           "title": "Keil Utility",
-          "icon": "res/icon/keil-utility.svg"
+          "icon": "res/icon/keil-utility-muted.svg"
         }
       ]
     },
@@ -1138,6 +1215,16 @@
         "command": "keilUtility.buildReport",
         "key": "ctrl+alt+m",
         "when": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.renameSelection",
+        "key": "f2",
+        "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.deleteSelection",
+        "key": "delete",
+        "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
       }
     ],
     "problemMatchers": [

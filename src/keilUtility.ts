@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, writeFile } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
-import { mirrorArtifacts } from './outputMirror';
-import { buildArtifacts, fingerprintFirmware, FirmwareFile, FirmwareHistory, FirmwareProvenance, outputDirectory,
+import { isOutputArtifact, mirrorArtifacts } from './outputMirror';
+import { buildArtifacts, ensureElfArtifact, fingerprintFirmware, FirmwareFile, FirmwareHistory, FirmwareProvenance, outputDirectory,
     readFirmware, sameFirmware, targetFirmware } from './artifacts';
 import type { BuildFlashState } from './flashState';
 import { registerBuildTasks, TaskExecution } from './buildTasks';
@@ -36,14 +36,14 @@ import { isSelectedCompiler } from './compilerSelection';
 import { NativeFlashExecutionError, openOcdConfigFiles } from './nativeFlash';
 import { keilPathKey, KeilProduct, KeilTarget } from './KeilProjectDocument';
 import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImportPreview, confirmOperation, importProducts,
-    importSkipDetails, pickSourceFiles, pickSourceFolder, promptProjectEdit, promptSourceFile, promptSourceFolder,
+    importSkipDetails, pickSourceFiles, pickSourceFolder, promptProjectEdit, promptSourcePath,
     promptTargetName, chooseTargetCopySource, chooseTargetToDelete, chooseMoveTargetGroup, promptSourceControls,
     sourceGroupStartDirectory } from './projectCommands';
 import { assertProjectSnapshot, disableBuildSound, editProject, ProjectConflict, ProjectSnapshot, readProjectSnapshot,
     createProjectTarget, deleteProjectTarget, selectProjectTarget, watchProject } from './projectFiles';
 import { forgetRemovedProjectFolders, planProjectFolders, projectFolderContains, projectSourceRoot } from './projectRoots';
 import { createGroupSourceFile, createSourceGroupDirectory, SourceCreationError, sourceDirectoryEdit, sourceFilesEdit,
-    unregisteredSourceFiles } from './sourceFileCreation';
+    sourceGroupChoices, unregisteredSourceFiles } from './sourceFileCreation';
 import { inspectSourceOptions } from './sourceOptions';
 import { changeSourceOnDisk, SourceOperationError } from './sourceOperations';
 import { SourceOptionsView } from './sourceOptionsView';
@@ -130,6 +130,17 @@ function isCortexTarget(target: KeilTarget): boolean {
 function under(root: string, file: string) {
     const child = relative(root, file);
     return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+/** The closest existing ancestor, used to validate a nested destination before its parent exists. */
+function existingAncestor(directory: string) {
+    let current = resolve(directory);
+    for (;;) {
+        if (fs.existsSync(current)) return current;
+        const parent = dirname(current);
+        if (parent === current) return current;
+        current = parent;
+    }
 }
 
 class UserError extends Error {
@@ -932,9 +943,9 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.onDidChangeWindowState(event => {
             if (event.focused) {
                 nativeFlashTools.clear();
-                update();
+                // File watchers already keep the project metadata current. Re-reading on every
+                // focus change caused a full tree repaint (and icon flicker) for no new data.
                 requestRefresh();
-                rescan();
             }
         }),
         vscode.window.onDidChangeActiveTextEditor(() => { void cpp.selectProfile().catch(logError); }),
@@ -1031,7 +1042,9 @@ export async function activate(context: vscode.ExtensionContext) {
                     try {
                         await refresh();
                     } catch (error) {
-                        if (!wasBroken) logError(error);
+                        // Keil/UV4 can rewrite uvoptx/uvprojx while a build is running; that is an expected
+                        // snapshot race and must not spam the Keil Utility output channel.
+                        if (!wasBroken && !(error instanceof ProjectConflict)) logError(error);
                     }
                 }
             } finally {
@@ -1040,7 +1053,6 @@ export async function activate(context: vscode.ExtensionContext) {
                 update();
             }
         })().catch(logError);
-        update();
     }
 
     async function rememberSelection() {
@@ -1414,6 +1426,19 @@ export async function activate(context: vscode.ExtensionContext) {
         check();
     }
 
+    async function refreshSelection(selected: ProjectSnapshot, targetName: string): Promise<ProjectSnapshot> {
+        try {
+            await assertProjectSnapshot(selected);
+            return selected;
+        } catch (error) {
+            if (!(error instanceof ProjectConflict)) throw error;
+            await refresh();
+            if (!snapshot || keilPathKey(snapshot.project.path) !== keilPathKey(selected.project.path)
+                || !snapshot.project.targets.some(entry => entry.name === targetName)) throw error;
+            return snapshot;
+        }
+    }
+
     async function selectTarget(selected: ProjectSnapshot, name?: string) {
         if (broken) throw new UserError('projectUnavailable');
         if (!name) {
@@ -1611,15 +1636,19 @@ export async function activate(context: vscode.ExtensionContext) {
         });
     }
 
-    async function run(action: Action, selected: ProjectSnapshot, target: KeilTarget, task?: TaskExecution,
+    async function run(action: Action, initial: ProjectSnapshot, initialTarget: KeilTarget, task?: TaskExecution,
         combined = false, signal = task?.signal): Promise<boolean> {
         if (activeOperation) activeOperation.action = action;
+        let selected = initial;
+        let target = initialTarget;
+        if (isDebug(action) && !isCortexTarget(target)) throw new UserError('cortexOnly');
+        selected = await refreshSelection(selected, target.name);
+        target = selected.project.targets.find(entry => entry.name === target.name) ?? target;
         const profile = flashProfile({ project: selected.project, target });
         const pyocd = action === 'flash' && profile.backend === 'pyocd';
         const externalFlash = action === 'flash' && profile.backend !== 'uv4';
         if (!vscode.workspace.isTrusted) throw new UserError('trustRequired');
         if (!isDebug(action) && !windows && !externalFlash) throw new UserError('windowsOnly');
-        if (isDebug(action) && !isCortexTarget(target)) throw new UserError('cortexOnly');
         const project = selected.project;
         const attempt: BuildAttempt | undefined = action === 'build' || action === 'rebuild'
             ? { projectPath: project.path, target: target.name, action, started: performance.now(), status: { kind: 'running', action } }
@@ -1813,6 +1842,7 @@ export async function activate(context: vscode.ExtensionContext) {
             confirmedBuild = building && !failed && !!parsed?.hasTotals;
             setStatus(failed ? 'failed' : result.code === 1 ? 'warnings' : 'success');
             if (failed && !task) output.show(true);
+            if (building && !failed) await ensureElfArtifact(target.executable).catch(logError);
             offerReport(building);
             return !failed;
         } catch (error) {
@@ -1914,6 +1944,12 @@ export async function activate(context: vscode.ExtensionContext) {
         const { value, revision: seen, directory, sourceContext: rawSourceContext } = message as {
             value?: unknown; revision?: unknown; directory?: unknown; sourceContext?: unknown;
         };
+        if (action === 'renameSelection' || action === 'deleteSelection') {
+            const kind = /^sourceDirectory/.test(String(rawSourceContext)) ? 'Folder'
+                : /^sourceFile/.test(String(rawSourceContext)) ? 'File' : undefined;
+            if (!kind) return false;
+            action = `${action === 'renameSelection' ? 'rename' : 'delete'}${kind}`;
+        }
         const sourceContext = typeof rawSourceContext === 'string' && !physicalSourceActions.has(action)
             ? rawSourceContext.replace(/Protected$/, '') : rawSourceContext;
         if (action === 'language' && (value === 'en' || value === 'zh-CN')) {
@@ -1992,17 +2028,28 @@ export async function activate(context: vscode.ExtensionContext) {
         }
         if ((action === 'open' || action === 'revealSource') && selected && ref?.file !== undefined) {
             const source = ref.group === undefined ? selected.target.rte?.[ref.file] : selected.target.groups[ref.group]?.files[ref.file];
-            if (source) await vscode.commands.executeCommand(action === 'open' ? 'vscode.open' : 'revealFileInOS', vscode.Uri.file(source.path))
-                .then(undefined, () => vscode.window.showErrorMessage(t('sourceFailed', source.name)));
+            if (source) {
+                const uri = vscode.Uri.file(source.path);
+                const target = action === 'open' ? { preserveFocus: true, preview: false } : undefined;
+                await vscode.commands.executeCommand(action === 'open' ? 'vscode.open' : 'revealFileInOS', uri, target)
+                    .then(undefined, () => vscode.window.showErrorMessage(t('sourceFailed', source.name)));
+            }
             return;
         }
-        if (action === 'openArtifact' && typeof value === 'string' && seen === revision && artifacts.includes(value)) {
+        if (action === 'openArtifact' || action === 'revealArtifact') {
+            if (typeof value !== 'string' || !selected || !isOutputArtifact(selected.project, selected.target, value)) return false;
             const uri = vscode.Uri.file(value);
-            const executable = selected?.target.executable;
-            const binary = (executable && keilPathKey(executable) === keilPathKey(value))
-                || /\.(?:axf|elf|out|lib|bin)$/i.test(value) || !basename(value).includes('.');
-            await vscode.commands.executeCommand(binary
-                ? 'revealFileInOS' : 'vscode.open', uri).then(undefined, () => vscode.window.showErrorMessage(t('sourceFailed', basename(value))));
+            await vscode.commands.executeCommand(action === 'revealArtifact' ? 'revealFileInOS' : 'vscode.open', uri)
+                .then(undefined, () => vscode.window.showErrorMessage(t('sourceFailed', basename(value))));
+            return;
+        }
+        if (action === 'copyArtifactPath' && typeof value === 'string') {
+            await vscode.env.clipboard.writeText(value);
+            void vscode.window.showInformationMessage(t('artifactPathCopied'));
+            return;
+        }
+        if (action === 'refreshOutput') {
+            views.refreshOutput();
             return;
         }
         const entry = snapshot;
@@ -2167,7 +2214,6 @@ export async function activate(context: vscode.ExtensionContext) {
                     setSnapshot(await editProject(entry, target.name, edit, () => checkDirty(entry)));
                     await cppSync;
                     requestRefresh();
-                    void vscode.window.showInformationMessage(t('sourceOptionsSaved'));
                 } else if (action === 'inspectSourceOptions') {
                     if (!fromView || ref?.group === undefined || (ref.file === undefined
                         ? sourceContext !== 'sourceGroup' && sourceContext !== 'sourceGroupExcluded'
@@ -2351,8 +2397,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (!vscode.workspace.isTrusted) throw new UserError('editTrust');
                     if (!fromView) return false;
                     const folder = action.endsWith('Folder');
-                    const source = folder ? sourceContext === 'sourceDirectory' && typeof directory === 'string' ? directory : undefined
-                        : /^sourceFile(?:Excluded|Ambiguous)?$/.test(String(sourceContext)) && ref?.group !== undefined && ref.file !== undefined
+                    const source = folder ? /^sourceDirectory(?:Protected)?$/.test(String(sourceContext)) && typeof directory === 'string' ? directory : undefined
+                        : /^sourceFile(?:Excluded|Ambiguous)?(?:Protected)?$/.test(String(sourceContext)) && ref?.group !== undefined && ref.file !== undefined
                             ? target.groups[ref.group]?.files[ref.file]?.path : undefined;
                     if (!source || !isAbsolute(source)) return false;
                     await preflight(entry, action);
@@ -2367,8 +2413,8 @@ export async function activate(context: vscode.ExtensionContext) {
                         requestRefresh();
                     }
                 } else if (directoryActions.has(action)) {
-                    const path = fromView && sourceContext === 'sourceDirectory' && typeof directory === 'string'
-                        && isAbsolute(directory) ? directory : undefined;
+                    const path = fromView && (sourceContext === 'sourceDirectory' || sourceContext === 'sourceDirectoryProtected')
+                        && typeof directory === 'string' && isAbsolute(directory) ? directory : undefined;
                     const groupIndex = fromView && (action === 'createFile' || action === 'addFiles' || action === 'addFolder')
                         && (sourceContext === 'sourceGroup' || sourceContext === 'sourceGroupExcluded') && ref?.file === undefined
                         ? ref?.group : undefined;
@@ -2382,27 +2428,41 @@ export async function activate(context: vscode.ExtensionContext) {
                     const checkEdit = () => checkSourceDestination(entry, parent);
                     checkEdit();
                     if (action === 'createFolder') {
-                        const name = await promptSourceFolder(parent, t);
+                        const name = await promptSourcePath(parent, 'folder', t);
                         if (!name) return;
+                        const directory = join(parent, name);
                         setSnapshot(await createSourceGroupDirectory(entry, target.name, name, { parent, checkEdit }));
+                        views.update();
                         requestRefresh();
+                        await views.revealPath(directory);
                         if (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(parent))) {
-                            await showProjectFolders([project], join(parent, name));
+                            await showProjectFolders([project], directory);
                         }
                     } else if (action === 'createFile') {
-                        const source = await promptSourceFile(parent, t);
-                        if (!source) return;
+                        const name = await promptSourcePath(parent, 'file', t);
+                        if (!name) return;
+                        const source = join(parent, name);
                         const actual = dirname(source);
-                        checkSourceDestination(entry, actual);
-                        const group = groupIndex ?? await chooseSourceGroup(project, target, actual, t);
-                        if (group === undefined) return;
+                        const destination = fs.existsSync(actual) ? actual : existingAncestor(actual);
+                        checkSourceDestination(entry, destination);
+                        let group: number | string | undefined = groupIndex;
+                        if (group === undefined) {
+                            const choice = sourceGroupChoices(project, target.groups, actual);
+                            const usable = choice.groups.filter(index => !target.groups[index].excluded);
+                            const preferred = basename(actual);
+                            const emptyGroup = target.groups.findIndex(candidate => !candidate.directory && !candidate.files.length &&
+                                !candidate.excluded && (candidate.name === '.' || candidate.name.toLowerCase() === preferred.toLowerCase()));
+                            group = choice.defaultGroup ?? (emptyGroup >= 0 ? emptyGroup : usable[0] ?? choice.name);
+                        }
                         setSnapshot(await createGroupSourceFile(entry, target.name, group, source,
-                            () => checkSourceDestination(entry, dirname(source))));
+                            () => checkSourceDestination(entry, fs.existsSync(actual) ? actual : existingAncestor(actual))));
+                        views.update();
                         requestRefresh();
                         await vscode.window.showTextDocument(vscode.Uri.file(source), { preview: false }).then(undefined, error => {
                             logError(error);
                             void vscode.window.showErrorMessage(t('sourceFailed', basename(source)));
                         });
+                        await views.revealPath(source);
                         if (!vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dirname(source)))) {
                             await showProjectFolders([project], source);
                         }
@@ -2467,7 +2527,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         const validGroup = ref?.group !== undefined && ref.file === undefined
                             && (sourceContext === 'sourceGroup' || sourceContext === 'sourceGroupExcluded');
                         const validFile = ref?.group !== undefined && ref.file !== undefined
-                            && (sourceContext === 'sourceFile' || sourceContext === 'sourceFileExcluded');
+                            && (sourceContext === 'sourceFile' || sourceContext === 'sourceFileExcluded' || sourceContext === 'sourceFileAmbiguous');
                         if (action === 'removeFile' || action === 'moveFile' ? !validFile
                             : action === 'removeGroup' || action === 'renameGroup' ? !validGroup : !validFile && !validGroup) return;
                     }
@@ -2583,6 +2643,8 @@ export async function activate(context: vscode.ExtensionContext) {
         ['openProject', 'openProject'], ['targetSettings', 'targetSettings'], ['exportCompilationDatabase', 'exportCompilationDatabase'],
         ['compileFile', 'compileFile'], ['includePaths', 'includePaths'],
         ['targetPaths', 'targetPaths'], ['memorySettings', 'memorySettings'], ['openArtifact', 'openArtifact'],
+        ['revealArtifact', 'revealArtifact'], ['copyArtifactPath', 'copyArtifactPath'], ['refreshOutput', 'refreshOutput'],
+        ['renameSelection', 'renameSelection'], ['deleteSelection', 'deleteSelection'],
         ['openOutputFolder', 'openOutputFolder'], ['addGroup', 'addGroup'], ['renameGroup', 'renameGroup'], ['removeGroup', 'removeGroup'],
         ['createFolder', 'createFolder'], ['addFolder', 'addFolder'],
         ['addFiles', 'addFiles'], ['createFile', 'createFile'], ['includeSource', 'includeSource'], ['excludeSource', 'excludeSource'],
@@ -2599,9 +2661,14 @@ export async function activate(context: vscode.ExtensionContext) {
             const value = action === 'import' && Array.isArray(selection) && selection.length ? selection : first;
             if (args.length && value === undefined && !titleCommands.has(id)) return;
             const node = value && typeof value === 'object' && 'revision' in value ? value as TreeReference : undefined;
-            return node ? receive({ action, value: node.ref ?? node.path, revision: node.revision,
-                directory: node.path, sourceContext: node.contextValue })
-                : receive({ action, value }, false);
+            if (node) return receive({ action, value: node.ref ?? node.path, revision: node.revision,
+                directory: node.path, sourceContext: node.contextValue });
+            if (!args.length) {
+                const selected = views.selectedItem();
+                if (selected) return receive({ action, value: selected.ref ?? selected.path, revision: selected.revision,
+                    directory: selected.path, sourceContext: selected.contextValue });
+            }
+            return receive({ action, value }, false);
         }));
     }
     function offerReport(build: boolean): void {
@@ -2609,7 +2676,12 @@ export async function activate(context: vscode.ExtensionContext) {
             // EIDE-style mirror: the map/elf belong next to the sources, not only in Objects.
             const selected = current();
             if (selected) {
-                void mirrorArtifacts(selected.project, selected.target).catch(error => logError(error));
+                void mirrorArtifacts(selected.project, selected.target).then(result => {
+                    if (result.failures.length) {
+                        logError(new Error(`Could not mirror ${result.failures.length} artifact(s) to ${result.directory}: ${result.failures.join('; ')}`));
+                    }
+                    views.refreshOutput();
+                }).catch(error => logError(error));
             }
         }
         if (reportPanel) void reportPanel.refresh();

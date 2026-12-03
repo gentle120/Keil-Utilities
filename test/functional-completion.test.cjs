@@ -29,6 +29,7 @@ const vscode = {
     },
     workspace: {
         textDocuments: [],
+        getConfiguration: () => ({ get: (_key, fallback) => fallback }),
         getWorkspaceFolder: uri => vscode.workspace.workspaceFolders?.find(folder => {
             const relative = path.relative(folder.uri.fsPath, uri.fsPath);
             return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -43,8 +44,13 @@ const vscode = {
     },
     window: {
         showQuickPick: async items => items[1],
+        showWarningMessage: async (_message, _options, action) => action,
         showInputBox: async () => 'renamed.c',
-        createTreeView: () => ({ dispose() {} }),
+        createTreeView: () => ({
+            onDidChangeSelection: () => ({ dispose() {} }),
+            reveal: async () => true,
+            dispose() {}
+        }),
         createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} })
     }
 };
@@ -221,7 +227,7 @@ test('Utilities tree keeps diagnostic commands attached across busy and idle upd
 
 test('status-only updates preserve source tree handles until source or workspace context changes', async t => {
     const { snapshot } = await sourceFixture(t);
-    const state = { snapshot, target: snapshot.project.targets[0], revision: 1, busy: false,
+    const state = { projects: [snapshot.project.path], snapshot, target: snapshot.project.targets[0], revision: 1, busy: false,
         trusted: true, windows: true, buildKind: 'ready', buildStatus: 'Ready' };
     let language = 'en';
     const views = new WorkbenchViews(() => state, key => `${language}:${key}`);
@@ -253,7 +259,7 @@ test('status-only updates preserve source tree handles until source or workspace
     language = 'zh-CN';
     views.update();
     assert.equal(changes, 5, 'changing language refreshes the labels');
-    vscode.workspace.workspaceFolders = [{ uri: { toString: () => 'file:///different-workspace' } }];
+    vscode.workspace.workspaceFolders = [{ uri: { fsPath: '/different-workspace', toString: () => 'file:///different-workspace' } }];
     views.update();
     assert.equal(changes, 6, 'workspace membership updates directory capabilities');
     views.update(true);

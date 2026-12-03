@@ -136,9 +136,10 @@ function completeArm(report: MapReport, modules: MapModule[], totals: MapTotals,
 
 function sectionCapacity(sections: MapSection[], pattern: RegExp): number | undefined {
     // armlink lists a Load Region and its Execution Regions separately; counting both
-    // doubles the chip capacity. Prefer Execution Regions when they exist.
+    // doubles the chip capacity. Prefer Execution Regions when they exist, but keep
+    // non-ER regions such as RW_IRAM1, which have no execution-region twin.
     const execution = sections.filter(section => /^ER_/i.test(section.name));
-    const pool = execution.length ? execution : sections;
+    const pool = execution.length ? sections.filter(section => !/^LR_/i.test(section.name)) : sections;
     const total = pool.filter(section => pattern.test(section.name) && section.max)
         .reduce((sum, section) => sum + (section.max ?? 0), 0);
     return total > 0 ? total : undefined;

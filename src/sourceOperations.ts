@@ -2,7 +2,6 @@ import { basename, dirname, join } from 'path';
 import * as vscode from 'vscode';
 import { keilPathKey, KeilTarget } from './KeilProjectDocument';
 import { assertProjectSnapshot, editProject, ProjectConflict, ProjectSnapshot, restoreProjectSnapshot } from './projectFiles';
-import { confirmOperation } from './projectCommands';
 import { planSourceDeletion, planSourceRename, SourceDeletionBlockReason, SourceDeletionOptions, SourcePathKind } from './sourceDeletion';
 import { validSourceName } from './sourceFileCreation';
 import { sourcePathMatches } from './sourceTree';
@@ -56,9 +55,15 @@ export async function changeSourceOnDisk(snapshot: ProjectSnapshot, target: Keil
         throw new SourceOperationError(t('deleteSourceBlocked', [...new Set(details)].join('\n')));
     };
     assertAllowed(plan);
-    if (!rename && !await confirmOperation(t('deleteSourceConfirm', basename(path)),
-        t(kind === 'folder' ? 'deleteFolder' : 'deleteFile'), t('cancelOperation'), path,
-        t('deleteSourceDetail'), `${plan.fileCount} ${t('sources')} · ${plan.affectedTargets.join(', ')}`)) return;
+    const confirmDelete = vscode.workspace.getConfiguration?.('explorer')?.get<boolean>('confirmDelete', true) ?? true;
+    if (!rename && confirmDelete) {
+        const action = t(kind === 'folder' ? 'deleteFolder' : 'deleteFile');
+        const detail = [path, t('deleteSourceDetail'), `${plan.fileCount} ${t('sources')} · ${plan.affectedTargets.join(', ')}`]
+            .filter(Boolean).join('\n');
+        const confirmed = await vscode.window.showWarningMessage(t('deleteSourceConfirm', basename(path)),
+            { modal: true, detail }, action);
+        if (confirmed !== action) return;
+    }
     for (const entry of snapshots) {
         checkEdit(entry);
         await assertProjectSnapshot(entry);

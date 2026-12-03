@@ -37,7 +37,7 @@ export class EnvironmentPanel {
                 enableScripts: true, retainContextWhenHidden: true,
                 localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'out', 'webview')]
             });
-        panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility.svg');
+        panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
         panel.webview.html = webviewDocument({
             cspSource: panel.webview.cspSource,
             script: this.uri(panel.webview, 'src/webview/environment/index.js').toString(),

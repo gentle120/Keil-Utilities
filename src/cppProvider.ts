@@ -39,6 +39,33 @@ async function claimDefaultProvider(folder: vscode.Uri, provider: string) {
     }
 }
 
+// cpptools falls back to its "default.*" settings when a provider cannot answer for a
+// file. Mirroring the profile there keeps IntelliSense working even when the provider
+// handshake is delayed, the folder belongs to another workspace, or another extension
+// still owns C_Cpp.default.configurationProvider.
+async function mirrorDefaultSettings(folder: vscode.Uri, profile: CppProfile) {
+    if (typeof vscode.workspace.getConfiguration !== 'function') return;
+    const config = vscode.workspace.getConfiguration('C_Cpp', folder);
+    const writes: Promise<void>[] = [];
+    const put = (key: string, value: unknown) => {
+        if (value === undefined) return;
+        const inspect = config.inspect(key);
+        const current = inspect?.workspaceFolderValue;
+        if (isDeepStrictEqual(current, value)) return;
+        writes.push(Promise.resolve(config.update(key, value, vscode.ConfigurationTarget.WorkspaceFolder)));
+    };
+    for (const key of ['includePath', 'defines', 'forcedInclude', 'compilerPath', 'compilerArgs', 'intelliSenseMode', 'cStandard', 'cppStandard']) {
+        put(`default.${key}`, profile[key]);
+    }
+    const browse = profile.browse as { path?: unknown } | undefined;
+    if (browse?.path) put('default.browse.path', browse.path);
+    try {
+        await Promise.all(writes);
+    } catch {
+        // A read-only folder must not fail the profile sync.
+    }
+}
+
 function projectCppFolders(project: string, folderForPath = workspaceFolderForPath) {
     const metadata = folderForPath(project);
     const root = projectSourceRoot(project);
@@ -152,6 +179,7 @@ export class KeilCppProvider implements CustomConfigurationProvider {
             return folders.map(async folder => {
                 const name = await writeCppProperties(folder, this.extensionId, profile, [], { onlyIfMissing: true, isCurrent });
                 await claimDefaultProvider(folder, this.extensionId);
+                await mirrorDefaultSettings(folder, profile);
                 return name;
             });
         });
@@ -198,6 +226,7 @@ export class KeilCppProvider implements CustomConfigurationProvider {
                 if (previous && !isDeepStrictEqual(data, previous.data)) known.push(previous.data);
                 const name = await writeCppProperties(folder, this.extensionId, data, known);
                 await claimDefaultProvider(folder, this.extensionId);
+                await mirrorDefaultSettings(folder, data);
                 if (name && previous?.name === name && isDeepStrictEqual(data, previous.data)) previous.known = known;
                 else if (name) this.configured.set(key, { folder, name, data, known });
             })

@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
-import { createReadStream } from 'fs';
-import { readdir, stat } from 'fs/promises';
+import { createReadStream, existsSync } from 'fs';
+import { copyFile, readdir, stat } from 'fs/promises';
 import { basename, dirname, extname, join } from 'path';
 import { KeilProjectDocument, KeilTarget, keilOutputName, keilPathKey, resolveKeilPath } from './KeilProjectDocument';
 import type { FlashProfile } from './flashProbes';
@@ -11,7 +11,16 @@ export function outputDirectory(project: KeilProjectDocument, target: KeilTarget
 
 export function targetFirmware(project: KeilProjectDocument, target: KeilTarget, backend: FlashProfile['backend'] = 'uv4') {
     if (target.executableDisabled || (backend === 'uv4' && target.externalFlash)) return;
-    if (target.product === 'ARM') return target.executable;
+    if (target.product === 'ARM') {
+        const executable = target.executable;
+        // uVision flashes .axf itself. External probes work best with the ELF
+        // sibling published by ensureElfArtifact; fall back when it is absent.
+        if (backend !== 'uv4' && executable && /\.axf$/i.test(executable)) {
+            const elf = executable.slice(0, -4) + '.elf';
+            if (existsSync(elf)) return elf;
+        }
+        return executable;
+    }
     if (backend !== 'uv4' || !target.output) return;
     const name = keilOutputName(target.output);
     if (name) return resolveKeilPath(outputDirectory(project, target), name);
@@ -30,6 +39,17 @@ export async function readFirmware(path?: string): Promise<FirmwareFile | undefi
 
 export function sameFirmware(a?: FirmwareFile, b?: FirmwareFile) {
     return !!a && !!b && a.stamp === b.stamp && keilPathKey(a.path) === keilPathKey(b.path);
+}
+
+/** uVision writes .axf; publish a same-named .elf alongside it for tools that
+ *  expect ELF by extension, without changing the image Keil flashes/debugs. */
+export async function ensureElfArtifact(file?: string): Promise<string | undefined> {
+    if (!file || extname(file).toLowerCase() !== '.axf') return;
+    const info = await stat(file).catch(() => undefined);
+    if (!info?.isFile()) return;
+    const elf = file.slice(0, -extname(file).length) + '.elf';
+    await copyFile(file, elf);
+    return elf;
 }
 
 export async function fingerprintFirmware(file: FirmwareFile): Promise<string | undefined> {

@@ -32,7 +32,7 @@ export class BuildReportPanel {
                     retainContextWhenHidden: true,
                     localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'out', 'webview')]
                 });
-            this.panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility.svg');
+            this.panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
             this.panel.webview.html = this.html(this.panel.webview);
             this.panel.webview.onDidReceiveMessage((message: WebviewToHost | undefined) => this.receive(message));
             this.panel.onDidDispose(() => {

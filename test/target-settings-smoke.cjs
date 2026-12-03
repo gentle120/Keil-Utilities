@@ -90,13 +90,15 @@ async function main() {
             });
         });
         const html = targetSettingsHtml({
-            nonce: 'settings-test', source: origin, css: `${origin}/target-settings.css`, panelCss: `${origin}/panel.css`,
+            nonce: 'settings-test', source: origin, css: `${origin}/target-settings.css`,
+            panelCss: `${origin}/panel.css`, baseCss: `${origin}/base.css`,
             js: `${origin}/target-settings.js`, textJs: `${origin}/settings-text.js`, saveIcon: `${origin}/save.svg`,
             undoIcon: `${origin}/undo-2.svg`, folderOpenIcon: `${origin}/folder-open.svg`,
             folderPlusIcon: `${origin}/folder-plus.svg`, chevronIcon: `${origin}/chevron-right.svg`
         });
         const assets = new Map([
             ['/panel.css', path.join(root, 'out', 'webview', 'src', 'webview', 'shared', 'panel.css')],
+            ['/base.css', path.join(root, 'out', 'webview', 'src', 'webview', 'shared', 'base.css')],
             ['/target-settings.css', path.join(root, 'media', 'target-settings.css')],
             ['/target-settings.js', path.join(root, 'media', 'target-settings.js')],
             ['/settings-text.js', path.join(root, 'media', 'settings-text.js')],

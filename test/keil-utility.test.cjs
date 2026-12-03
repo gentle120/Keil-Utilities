@@ -133,11 +133,13 @@ test('physical source operations are contextual and compiler/flash configuration
         const entries = menus['view/item/context'].filter(entry => entry.command === id);
         assert.equal(entries.length, 1, `${action} has one contextual entry, not a hidden duplicate`);
         assert.match(entries[0].when, /view == keilUtility\.activeProject/);
-        if (action.endsWith('Folder')) assert.match(entries[0].when, /viewItem == sourceDirectory$/);
-        else {
+        if (action.endsWith('Folder')) {
+            assert.match(entries[0].when, /viewItem =~ \/\^sourceDirectory\(Protected\)\?\$\//);
+        } else {
             const scope = new RegExp(entries[0].when.split('/')[1]);
             assert(scope.test('sourceFile') && scope.test('sourceFileExcluded') && scope.test('sourceFileAmbiguous'));
-            assert(!scope.test('sourceFileProtected') && !scope.test('sourceFileExcludedProtected'));
+            assert(scope.test('sourceFileProtected') && scope.test('sourceFileExcludedProtected'));
+            assert(!scope.test('rteFile') && !scope.test('sourceDirectory'));
         }
         assert(menus.commandPalette.some(entry => entry.command === id && entry.when === 'false'));
     }
@@ -799,7 +801,7 @@ test('leaves disk and Keil metadata unchanged for a duplicate or invalid new fol
     fs.writeFileSync(path.join(occupied, 'keep.txt'), 'keep');
     fs.writeFileSync(path.join(root, 'Existing File'), 'keep');
     const snapshot = await readProjectSnapshot(file);
-    for (const name of ['../Other', '..', 'CON', 'name.', 'a/b']) {
+    for (const name of ['../Other', '..', 'a/../b', 'a//b', '/abs', 'CON', 'name.']) {
         await assert.rejects(createSourceGroupDirectory(snapshot, 'Release', name), { key: 'invalidSourceFolder' });
     }
     for (const name of ['Occupied', 'Existing File']) {
@@ -808,6 +810,19 @@ test('leaves disk and Keil metadata unchanged for a duplicate or invalid new fol
     assert.equal(fs.readFileSync(path.join(occupied, 'keep.txt'), 'utf8'), 'keep');
     assert.equal(fs.readFileSync(path.join(root, 'Existing File'), 'utf8'), 'keep');
     assert.deepEqual(fs.readFileSync(file), snapshot.projectBytes);
+});
+
+test('creates a nested source folder from a relative path with one action', async t => {
+    const { createSourceGroupDirectory } = require('../out/src/sourceFileCreation');
+    const { readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const root = path.dirname(file);
+    const snapshot = await readProjectSnapshot(file);
+    const nested = path.join(root, 'Nested', 'Inner');
+    const next = await createSourceGroupDirectory(snapshot, 'Release', 'Nested/Inner');
+    assert(fs.statSync(nested).isDirectory());
+    const release = next.project.targets.find(target => target.name === 'Release');
+    assert(release.groups.some(group => group.directory && path.resolve(group.directory) === path.resolve(nested)));
 });
 
 test('preserves an external Keil save before or during folder creation', async t => {

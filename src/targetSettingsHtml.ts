@@ -1,7 +1,7 @@
 import type { TextKey } from './strings';
 
-export function targetSettingsHtml({ nonce, source, css, panelCss, js, textJs, saveIcon, undoIcon, folderOpenIcon, folderPlusIcon, chevronIcon }: {
-    nonce: string; source: string; css: string; panelCss: string; js: string; textJs: string;
+export function targetSettingsHtml({ nonce, source, css, panelCss, baseCss, js, textJs, saveIcon, undoIcon, folderOpenIcon, folderPlusIcon, chevronIcon }: {
+    nonce: string; source: string; css: string; panelCss: string; baseCss: string; js: string; textJs: string;
     saveIcon: string; undoIcon: string; folderOpenIcon: string; folderPlusIcon: string; chevronIcon: string;
 }): string {
     const revert = `<button class="icon-button field-revert" type="button" data-tip="revert" hidden>
@@ -39,7 +39,9 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, js, textJs, s
                     </div>`;
     return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source}; style-src ${source} 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${source} data:; style-src ${source} 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
+<style nonce="${nonce}">html, body { background: var(--vscode-editor-background); color: var(--vscode-foreground); } body { margin: 0; }</style>
+<link rel="stylesheet" href="${baseCss}">
 <link rel="stylesheet" href="${panelCss}">
     <link rel="stylesheet" href="${css}">
 <style nonce="${nonce}">
@@ -51,10 +53,10 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, js, textJs, s
 </style>
 <script nonce="${nonce}" src="${textJs}" defer></script>
 <script nonce="${nonce}" src="${js}" defer></script>
-</head><body><main hidden>
+</head><body><main hidden class="ku-shell">
     <form novalidate>
         <div class="settings-scroll">
-            <div class="settings-content">
+            <div class="container ku-page">
                 <header class="page-header ku-panel-header">
                     <div class="ku-title-wrap">
                         <p id="project" class="ku-eyebrow"></p>
@@ -91,12 +93,12 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, js, textJs, s
                         </div>
                     </div>
                 </section>
-                <section id="paths" role="tabpanel" aria-labelledby="paths-tab" hidden>
+                <section id="paths" role="tabpanel" aria-labelledby="paths-tab" class="ku-card" hidden>
                     ${pathGroup('search-paths', 'pathSearchGroup', field('includePath', 'includePath', 'includePathHint',
                         `<div class="path-control path-list">${textarea('includePath', 3, ' wrap="off"')}${browse('includePath', 'folder-plus-icon')}</div>${preview('includePath')}`))}
                     ${pathGroup('linker-paths', 'pathLinkerGroup', linkerSummary('memory', 'memorySettings'))}
                 </section>
-                <section id="memory" role="tabpanel" aria-labelledby="memory-tab" hidden>
+                <section id="memory" role="tabpanel" aria-labelledby="memory-tab" class="ku-card" hidden>
                     <div id="memory-options" class="fields"></div>
                     ${linkerSummary('paths', 'pathLinkerGroup')}
                     <p class="inactive-note" id="target-memory-inactive" data-text="linkerInactiveMemory" hidden></p>

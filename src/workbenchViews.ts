@@ -1,13 +1,15 @@
 import * as fs from 'node:fs';
 import { basename, dirname, extname, join, relative } from 'path';
-import { mirrorDirectory } from './outputMirror';
+import { mirrorDirectory, mirrorFolderName } from './outputMirror';
 import * as vscode from 'vscode';
 import type { BuildReport } from './buildLog';
 import type { EditorEnvironment } from './intellisense';
 import type { EnvironmentDiagnostic } from './environmentDiagnostics';
 import { keilPathKey, KeilSourceFile, KeilTarget } from './KeilProjectDocument';
 import type { ProjectSnapshot } from './projectFiles';
-import { canUseSourceDirectory } from './projectCommands';
+import { ActiveProjectView, ExplorerAction, ExplorerModel, ExplorerNode, ExplorerToolbar } from './activeProjectView';
+import { CommandLabels } from './commandLabels';
+import { canUseSourceDirectory, presetSourcePath, sourceGroupStartDirectory } from './projectCommands';
 import { projectSourceRoot } from './projectRoots';
 import { sourcePathParts, sourceTree, SourceTreeFolder } from './sourceTree';
 import type { TextKey } from './strings';
@@ -92,12 +94,18 @@ class WorkbenchItem extends vscode.TreeItem {
 
 class WorkbenchTree implements vscode.TreeDataProvider<WorkbenchItem>, vscode.Disposable {
     private readonly changed = new vscode.EventEmitter<void>();
+    private readonly parents = new WeakMap<WorkbenchItem, WorkbenchItem | undefined>();
     readonly onDidChangeTreeData = this.changed.event;
 
     constructor(private readonly children: (item?: WorkbenchItem) => vscode.ProviderResult<WorkbenchItem[]>) {}
 
     getTreeItem(item: WorkbenchItem) { return item; }
-    getChildren(item?: WorkbenchItem) { return this.children(item); }
+    getChildren(item?: WorkbenchItem) {
+        const result = this.children(item);
+        if (Array.isArray(result)) for (const child of result) this.parents.set(child, item);
+        return result;
+    }
+    getParent(item: WorkbenchItem) { return this.parents.get(item); }
     update() { this.changed.fire(); }
     dispose() { this.changed.dispose(); }
 }
@@ -107,18 +115,34 @@ export class WorkbenchViews implements vscode.Disposable {
     private readonly activeProjectTree = new WorkbenchTree(item => this.activeProjectItems(item));
     private readonly toolTree = new WorkbenchTree(item => this.toolItems(item));
     private readonly projects = vscode.window.createTreeView('keilUtility.projects', { treeDataProvider: this.projectTree });
-    private readonly activeProject = vscode.window.createTreeView('keilUtility.activeProject', {
-        treeDataProvider: this.activeProjectTree, showCollapseAll: true
-    });
     private readonly tools = vscode.window.createTreeView('keilUtility.tools', { treeDataProvider: this.toolTree });
+    private readonly activeProject = vscode.window.createTreeView('keilUtility.activeProject', { treeDataProvider: this.activeProjectTree });
+    private readonly activeProjectView: ActiveProjectView;
+    private readonly labels: CommandLabels;
     private readonly targetStatus = vscode.window.createStatusBarItem('keilUtility.target', vscode.StatusBarAlignment.Left, 25);
     private readonly buildStatus = vscode.window.createStatusBarItem('keilUtility.build', vscode.StatusBarAlignment.Left, 24);
     private projectStatus?: vscode.Disposable;
     private sourceTreeState?: readonly [ProjectSnapshot | undefined, KeilTarget | undefined, number, string, string];
+    private projectSignature?: string;
+    private toolSignature?: string;
 
     constructor(private readonly state: () => WorkbenchState, private readonly t: Text, private readonly icons?: vscode.Uri) {
         this.targetStatus.command = 'keilUtility.selectTarget';
         this.buildStatus.command = 'keilUtility.buildReport';
+        const extensionPath = icons ? dirname(dirname(icons.fsPath)) : '';
+        this.labels = new CommandLabels(extensionPath);
+        this.activeProjectView = new ActiveProjectView({
+            model: () => this.activeProjectModel(),
+            create: (node, kind, name) => this.createInline(node, kind, name),
+            action: (node, command) => this.runExplorerAction(node, command),
+            select: () => undefined
+        });
+    }
+
+    selectedItem(): TreeReference | undefined {
+        const node = this.activeProject.selection[0];
+        if (!node || node.revision !== this.state().revision) return undefined;
+        return { revision: node.revision, ref: node.ref, path: node.path, contextValue: node.contextValue };
     }
 
     private projectItems(): WorkbenchItem[] {
@@ -182,28 +206,50 @@ export class WorkbenchViews implements vscode.Disposable {
             item.tooltip = path;
             return item;
         };
+        const outputChildren = (directory: string): WorkbenchItem[] => {
+            let entries: fs.Dirent[];
+            try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return []; }
+            entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+            const items: WorkbenchItem[] = [];
+            for (const entry of entries) {
+                const full = join(directory, entry.name);
+                let isDirectory = entry.isDirectory();
+                if (entry.isSymbolicLink()) {
+                    try { isDirectory = fs.statSync(full).isDirectory(); } catch { continue; }
+                }
+                if (isDirectory) {
+                    const item = node(entry.name, 'folder', {
+                        id: `${id}:out:${keilPathKey(full)}`, context: 'outputDirectory', state: Collapsed, path: full
+                    });
+                    item.tooltip = full;
+                    items.push(item);
+                } else if (entry.isFile()) {
+                    const item = node(entry.name, vscode.ThemeIcon.File, {
+                        id: `${id}:out:${keilPathKey(full)}`, context: 'outputArtifact', path: full, action: 'openArtifact'
+                    });
+                    item.resourceUri = vscode.Uri.file(full);
+                    item.tooltip = full;
+                    try { item.description = `${fs.statSync(full).size} B`; } catch { /* ignore */ }
+                    items.push(item);
+                }
+            }
+            return items;
+        };
         if (parent.contextValue === 'activeTarget') {
             const tree = sourceTree(snapshot.project.path, target.groups);
             const items = [folder(tree.root, t('sourceDirectories'), true), ...[...tree.external.values()].map(source => folder(source))];
             let out: string | undefined;
             try { out = target.name ? mirrorDirectory(snapshot.project, target) : undefined; } catch { out = undefined; }
             if (out && fs.existsSync(out)) {
-                items.push(node('out', 'folder', { id: `${id}:out`, context: 'outputMirror', state: Collapsed, path: out }));
+                const item = node(mirrorFolderName(), 'folder', { id: `${id}:out`, context: 'outputMirror', state: Collapsed, path: out });
+                item.tooltip = `${out}\n${target.name}`;
+                items.push(item);
             }
             if (target.rte?.length) items.push(node('RTE', 'library', { id: `${id}:rte`, context: 'rte', state: Collapsed }));
             return items;
         }
-        if (parent.contextValue === 'outputMirror' && parent.path) {
-            const directory = parent.path;
-            return fs.readdirSync(directory, { withFileTypes: true })
-                .filter(entry => entry.isFile())
-                .map(entry => {
-                    const full = join(directory, entry.name);
-                    const item = node(entry.name, vscode.ThemeIcon.File, { id: `${id}:out:${entry.name}`, context: 'outputArtifact', path: full, action: 'openSource' });
-                    item.resourceUri = vscode.Uri.file(full);
-                    try { item.description = `${fs.statSync(full).size} B`; } catch { /* ignore */ }
-                    return item;
-                });
+        if ((parent.contextValue === 'outputMirror' || parent.contextValue === 'outputDirectory') && parent.path) {
+            return outputChildren(parent.path);
         }
         if (parent.sourceGroups) {
             return parent.sourceGroups.map(nativeGroup => {
@@ -361,16 +407,170 @@ export class WorkbenchViews implements vscode.Disposable {
         this.projectStatus = vscode.window.setStatusBarMessage(detail ? `${message} · ${detail}` : message, 5000);
     }
 
+    private activeProjectModel(): ExplorerModel {
+        const { snapshot, target, revision, broken } = this.state();
+        const nodes: ExplorerNode[] = [];
+        const walk = (parent: WorkbenchItem | undefined, depth: number) => {
+            if (depth > 24) return;
+            const children = this.activeProjectItems(parent);
+            if (!Array.isArray(children)) return;
+            for (const item of children) {
+                nodes.push(this.explorerNode(item, parent?.id));
+                if (item.collapsibleState !== vscode.TreeItemCollapsibleState.None) walk(item, depth + 1);
+            }
+        };
+        walk(undefined, 0);
+        return {
+            title: target?.name ?? this.t('activeProjectView'),
+            subtitle: snapshot?.project.name ?? '',
+            message: broken ? this.t('syncError') : undefined,
+            revision,
+            nodes,
+            toolbar: this.explorerToolbar()
+        };
+    }
+
+    private explorerNode(item: WorkbenchItem, parentId?: string): ExplorerNode {
+        const tooltip = typeof item.tooltip === 'string' ? item.tooltip : item.tooltip?.value;
+        let icon = item.iconPath instanceof vscode.ThemeIcon ? item.iconPath.id
+            : item.iconPath instanceof vscode.Uri ? basename(item.iconPath.fsPath).replace(/\.svg$/i, '') : 'file';
+        if (icon === 'circuit-board') icon = 'chip';
+        else if (icon === 'symbol-namespace') icon = 'group';
+        else if (icon === 'file-directory') icon = 'folder';
+        return {
+            id: item.id ?? `${parentId ?? 'node'}:${item.label}`,
+            parentId,
+            label: typeof item.label === 'string' ? item.label : item.label?.label ?? '',
+            description: typeof item.description === 'string' ? item.description : undefined,
+            tooltip: tooltip || item.path,
+            context: item.contextValue ?? '',
+            icon,
+            collapsible: item.collapsibleState === vscode.TreeItemCollapsibleState.Expanded ? 'expanded'
+                : item.collapsibleState === vscode.TreeItemCollapsibleState.Collapsed ? 'collapsed' : 'none',
+            path: item.path,
+            ref: item.ref,
+            revision: item.revision,
+            action: item.command?.command?.replace(/^keilUtility\./, ''),
+            actions: this.explorerActions(item)
+        };
+    }
+
+    private explorerActions(item: WorkbenchItem): ExplorerAction[] {
+        const context = item.contextValue ?? '';
+        const base = context.replace(/Protected$/, '');
+        const commands: string[] = [];
+        const add = (...values: string[]) => commands.push(...values);
+        if (base === 'activeTarget') {
+            add('selectTarget', 'selectCompiler', 'targetSettings', 'createTarget');
+            if ((this.state().snapshot?.project.targets.length ?? 0) > 1) add('deleteTarget');
+            add('build', 'rebuild', 'clean', 'flashDebug', 'debug', 'configureFlash', 'buildReport');
+        } else if (base === 'sourceDirectory') {
+            add('createFile', 'createFolder', 'addFiles', 'addFolder', 'addGroup', 'renameFolder', 'deleteFolder');
+        } else if (base === 'sourceGroup') {
+            add('createFile', 'createFolder', 'addFiles', 'renameGroup', 'removeGroup');
+            add(item.contextValue === 'sourceGroupExcluded' ? 'includeSource' : 'excludeSource');
+        } else if (base === 'sourceFile' || base === 'sourceFileExcluded' || base === 'sourceFileAmbiguous') {
+            add('revealSource', 'inspectSourceOptions', 'editSourceOptions', 'compileFile',
+                base === 'sourceFileExcluded' ? 'includeSource' : 'excludeSource',
+                'renameFile', 'moveFile', 'removeFile', 'deleteFile');
+        } else if (base === 'rteFile') {
+            add('revealSource');
+        } else if (base === 'outputArtifact') {
+            add('openArtifact', 'revealArtifact', 'copyArtifactPath');
+        } else if (base === 'outputMirror' || base === 'outputDirectory') {
+            add('refreshOutput', 'openOutputFolder');
+        }
+        return [...new Set(commands)].map(command => ({ command, title: this.labels.label(`keilUtility.${command}`) }));
+    }
+
+    private explorerToolbar(): ExplorerToolbar[] {
+        const buttons: Array<[string, string]> = [
+            ['build', 'build'], ['rebuild', 'refresh'], ['clean', 'trash'],
+            ['flashDebug', 'flash'], ['debug', 'debug'], ['targetSettings', 'settings']
+        ];
+        return buttons.map(([command, icon]) => ({ command, icon, title: this.labels.label(`keilUtility.${command}`) }));
+    }
+
+    private async runExplorerAction(node: ExplorerNode | undefined, command: string): Promise<boolean | undefined> {
+        const id = `keilUtility.${command}`;
+        if (!node) return vscode.commands.executeCommand(id);
+        await vscode.commands.executeCommand(id, {
+            revision: node.revision, ref: node.ref, path: node.path, contextValue: node.context
+        });
+        return true;
+    }
+
+    private async createInline(node: ExplorerNode, kind: 'file' | 'folder', name: string): Promise<boolean> {
+        const { snapshot, target } = this.state();
+        if (!snapshot || !target) return false;
+        let parent = node.path;
+        if (node.context === 'sourceGroup' || node.context === 'sourceGroupExcluded') {
+            const groupIndex = Number(node.ref?.split(':')[1]);
+            const group = Number.isInteger(groupIndex) ? target.groups[groupIndex] : undefined;
+            if (!group) return false;
+            parent = sourceGroupStartDirectory(snapshot.project.path, group);
+        }
+        if (!parent || !presetSourcePath(parent, kind, name)) return false;
+        try {
+            await vscode.commands.executeCommand(`keilUtility.${kind === 'file' ? 'createFile' : 'createFolder'}`, {
+                revision: node.revision, ref: node.ref, path: parent, contextValue: node.context
+            });
+        } catch (error) {
+            void vscode.window.showWarningMessage(this.t('sourceFailed', name));
+            return false;
+        }
+        this.activeProjectView.refresh();
+        return true;
+    }
+
+    private static itemSignature(item: WorkbenchItem): string {
+        const icon = item.iconPath instanceof vscode.ThemeIcon ? `${item.iconPath.id}:${item.iconPath.color ? String(item.iconPath.color) : ''}`
+            : item.iconPath instanceof vscode.Uri ? item.iconPath.toString() : '';
+        return JSON.stringify([item.id, item.label, item.description, item.contextValue, item.collapsibleState,
+            icon, item.command?.command, typeof item.tooltip === 'string' ? item.tooltip : '']);
+    }
+
+    private static treeSignature(items: readonly WorkbenchItem[]): string {
+        return items.map(item => WorkbenchViews.itemSignature(item)).join('\n');
+    }
+
+    refreshOutput() {
+        this.activeProjectTree.update();
+    }
+
+    async revealPath(path: string): Promise<void> {
+        const found = await this.findPath(path);
+        if (found) await this.activeProject.reveal(found, { select: true, focus: false, expand: true });
+    }
+
+    private async findPath(path: string): Promise<WorkbenchItem | undefined> {
+        const wanted = keilPathKey(path);
+        let level: WorkbenchItem[] = (await this.activeProjectTree.getChildren()) ?? [];
+        for (let depth = 0; depth < 24 && level.length; depth++) {
+            const found = level.find(item => item.path && keilPathKey(item.path) === wanted);
+            if (found) return found;
+            const next: WorkbenchItem[] = [];
+            for (const item of level) {
+                if (item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+                    next.push(...((await this.activeProjectTree.getChildren(item)) ?? []));
+                }
+            }
+            level = next;
+        }
+        return undefined;
+    }
+
     update(refreshSources = false) {
         const { snapshot, target, revision, buildKind, buildStatus, broken, windows, trusted, report } = this.state();
         const t = this.t;
         this.projects.title = t('projectView');
-        this.activeProject.title = t('activeProjectView');
-        this.activeProject.description = snapshot?.project.name;
-        this.activeProject.message = broken ? t('syncError') : undefined;
         this.tools.title = t('toolView');
         const counts = report ? buildCounts(report, t) : '';
-        this.projectTree.update();
+        const projectSignature = WorkbenchViews.treeSignature(this.projectItems());
+        if (refreshSources || projectSignature !== this.projectSignature) {
+            this.projectSignature = projectSignature;
+            this.projectTree.update();
+        }
         const sourceState = [snapshot, target, revision, t('activeProjectView'),
             JSON.stringify(vscode.workspace.workspaceFolders?.map(folder => folder.uri.toString()) ?? [])] as const;
         // Unrelated status updates must not invalidate the row behind an open context menu.
@@ -378,7 +578,11 @@ export class WorkbenchViews implements vscode.Disposable {
             this.sourceTreeState = sourceState;
             this.activeProjectTree.update();
         }
-        this.toolTree.update();
+        const toolSignature = WorkbenchViews.treeSignature(this.toolItems());
+        if (refreshSources || toolSignature !== this.toolSignature) {
+            this.toolSignature = toolSignature;
+            this.toolTree.update();
+        }
         if (!snapshot || !target) {
             this.targetStatus.hide();
             this.buildStatus.hide();
@@ -401,7 +605,8 @@ export class WorkbenchViews implements vscode.Disposable {
 
     dispose() {
         this.projectStatus?.dispose();
-        for (const item of [this.projects, this.activeProject, this.tools, this.projectTree, this.activeProjectTree,
+        this.activeProjectView.dispose();
+        for (const item of [this.projects, this.tools, this.activeProject, this.projectTree, this.activeProjectTree,
             this.toolTree, this.targetStatus, this.buildStatus]) item.dispose();
     }
 }
