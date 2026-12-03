@@ -1,1911 +1,1217 @@
 {
-    "name": "eide",
-    "displayName": "Embedded IDE",
-    "publisher": "cl",
-    "author": {
-        "name": "cl",
-        "url": "https://github.com/github0null",
-        "email": "github0null@outlook.com"
-    },
-    "keywords": [
-        "mcu",
-        "microcontroller",
-        "cortex",
-        "cortex-m",
-        "risc-v",
-        "riscv",
-        "mips",
-        "8051",
-        "mcs51",
-        "c51",
-        "stm8",
-        "stm32",
-        "msp430",
-        "armcc",
-        "gcc",
-        "sdcc",
-        "keil",
-        "eide",
-        "eclipse",
-        "iar",
-        "cosmic",
-        "mips-mti",
-        "llvm",
-        "clang"
-    ],
-    "homepage": "https://em-ide.com",
-    "license": "MIT",
-    "description": "A mcu development environment for 8051/AVR/STM8/Cortex-M/MIPS/RISC-V",
-    "version": "3.27.2",
-    "preview": false,
-    "engines": {
-        "vscode": "^1.89.0"
-    },
-    "categories": [
-        "Programming Languages",
-        "Other",
-        "Snippets"
-    ],
-    "capabilities": {
-        "virtualWorkspaces": {
-            "supported": false,
-            "description": "We not support virtual workspaces now."
-        }
-    },
-    "qna": "https://discuss.em-ide.com/t/FAQ",
-    "activationEvents": [
-        "onStartupFinished"
-    ],
-    "icon": "res/icon/icon.png",
-    "main": "./dist/extension.js",
-    "readme": "https://github.com/github0null/eide/blob/master/README.md",
-    "bugs": {
-        "url": "https://github.com/github0null/eide/issues",
-        "email": "github0null@outlook.com"
-    },
-    "repository": {
-        "url": "https://github.com/github0null/eide.git",
-        "type": "git"
-    },
-    "scripts": {
-        "vscode:prepublish": "webpack --mode production",
-        "webpack": "webpack --mode development",
-        "compile": "tsc -p ./",
-        "watch": "tsc -watch -p ./",
-        "test": "npm run compile && node ./node_modules/vscode/bin/test",
-        "build:callgraph-view": "npm --prefix src/html/callgraph_view run build"
-    },
-    "devDependencies": {
-        "@babel/core": "^7.24.7",
-        "@babel/plugin-proposal-nullish-coalescing-operator": "^7.18.6",
-        "@babel/preset-env": "^7.24.7",
-        "@types/cors": "^2.8.6",
-        "@types/ftp": "^0.3.31",
-        "@types/iconv-lite": "0.0.1",
-        "@types/ini": "^1.3.30",
-        "@types/micromatch": "^4.0.2",
-        "@types/mocha": "^5.2.7",
-        "@types/mock-require": "^3.0.0",
-        "@types/node": "^18.18.2",
-        "@types/node-7z": "^2.1.4",
-        "@types/vscode": "^1.89.0",
-        "@types/x2js": "^3.1.0",
-        "@types/xml2js": "^0.4.11",
-        "babel-loader": "^8.3.0",
-        "mock-require": "^3.0.3",
-        "ts-loader": "^9.5.1",
-        "typescript": "^5.8.2",
-        "webpack": "^5.93.0",
-        "webpack-cli": "^5.1.4"
-    },
-    "dependencies": {
-        "@clangd/vscode-clangd": "^0.0.0",
-        "@modelcontextprotocol/sdk": "^1.29.0",
-        "ajv": "^8.20.0",
-        "iconv-lite": "^0.5.0",
-        "ini": "^2.0.0",
-        "jsonc": "^2.0.0",
-        "jsonc-parser": "^3.2.1",
-        "mathjs": "^11.5.0",
-        "micromatch": "^4.0.4",
-        "node-7z": "^3.0.0",
-        "table": "^6.8.1",
-        "vscode-cpptools": "^5.0.0",
-        "x2js": "^3.4.1",
-        "xml-formatter": "^2.6.1",
-        "xml2js": "^0.6.2",
-        "yaml": "2.8.1",
-        "zod": "^4.4.3"
-    },
-    "contributes": {
-        "terminal": {
-            "profiles": [
-                {
-                    "id": "eide.unix.bash",
-                    "title": "Eide Bash"
-                },
-                {
-                    "id": "eide.system.shell",
-                    "title": "Eide Terminal"
-                }
-            ]
-        },
-        "customEditors": [
-            {
-                "viewType": "cl.eide.map.view",
-                "displayName": "eide map view",
-                "selector": [
-                    {
-                        "filenamePattern": "*.map.view"
-                    }
-                ]
-            }
-        ],
-        "walkthroughs": [
-            {
-                "id": "eide.startup.walkthroughs",
-                "title": "%string.eide.startup.walkthroughs%",
-                "description": "%string.eide.startup.walkthroughs.detail%",
-                "steps": [
-                    {
-                        "id": "eide.wt.install_tool",
-                        "title": "%string.eide.setup.toolchain%",
-                        "description": "%string.eide.setup.toolchain.detail%",
-                        "media": {
-                            "image": "img/setup_toochain.png",
-                            "altText": "setup toolchain"
-                        },
-                        "completionEvents": [
-                            "onCommand:eide.operation.install_toolchain"
-                        ]
-                    },
-                    {
-                        "id": "eide.wt.start_project",
-                        "title": "%string.eide.start_project%",
-                        "description": "%string.eide.start_project.detail%",
-                        "media": {
-                            "image": "img/start_project.png",
-                            "altText": "start a project"
-                        },
-                        "completionEvents": [
-                            "onContext:cl.eide.projectActived"
-                        ]
-                    },
-                    {
-                        "id": "eide.wt.docs",
-                        "title": "%string.eide.open_docs%",
-                        "description": "%string.eide.open_docs.detail%",
-                        "media": {
-                            "image": "img/open_docs.png",
-                            "altText": "eide docs"
-                        },
-                        "completionEvents": [
-                            "onLink:https://em-ide.com/"
-                        ]
-                    }
-                ]
-            }
-        ],
-        "configuration": [
-            {
-                "title": "Embedded IDE",
-                "properties": {
-                    "EIDE.MCP.Server.Enable": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.mcp.server.enable%",
-                        "default": false
-                    },
-                    "EIDE.MCP.Server.Port": {
-                        "type": "number",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.mcp.server.port%",
-                        "default": 8940
-                    },
-                    "EIDE.Win32.Msys.Enable": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.msys.enable%",
-                        "default": true
-                    },
-                    "EIDE.DisplayLanguage": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "Choose language type for UI, prompt strings",
-                        "default": "auto",
-                        "enum": [
-                            "auto",
-                            "en-us",
-                            "zh-cn"
-                        ],
-                        "enumDescriptions": [
-                            "Auto select",
-                            "English",
-                            "Chinese"
-                        ]
-                    },
-                    "EIDE.ExternalTools.IndexUrl": {
-                        "type": "string",
-                        "scope": "machine",
-                        "markdownDescription": "External tools **index.json** url, ref: https://github.com/github0null/eide_default_external_tools_index"
-                    },
-                    "EIDE.SourceTree.AutoSearchIncludePath": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "Auto search include path in source folder and add them to project.",
-                        "default": false
-                    },
-                    "EIDE.SourceTree.AutoSearchObjFile": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "Auto search 'obj/lib' file in source folder and add them to project.",
-                        "default": false
-                    },
-                    "EIDE.Cpptools.ForceInclude": {
-                        "type": "array",
-                        "items": {
-                            "type": "string"
-                        },
-                        "scope": "resource",
-                        "markdownDescription": "Force include file path list for c/c++ plug-in intellisence",
-                        "default": []
-                    },
-                    "EIDE.Option.EnableTelemetry": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.enable.telemetry%",
-                        "default": true
-                    },
-                    "EIDE.Option.MapViewParserDepth": {
-                        "type": "integer",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.mapView.parser.depth%",
-                        "default": 0
-                    },
-                    "EIDE.Option.DisableEditorContextMenu": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.disable.editor_context.menu%",
-                        "default": false
-                    },
-                    "EIDE.Option.DisableExplorerContextMenu": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.disable.explorer_context.menu%",
-                        "default": false
-                    },
-                    "EIDE.Cppcheck.ExecutablePath": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.cppcheck.exec.path%",
-                        "default": "${userHome}/.eide/tools/cppcheck/cppcheck.exe"
-                    },
-                    "EIDE.Builder.ThreadNumber": {
-                        "type": "integer",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.builder.jobs%",
-                        "default": -1,
-                        "enum": [
-                            -1,
-                            1,
-                            2,
-                            4,
-                            6,
-                            8,
-                            10,
-                            12,
-                            14,
-                            16,
-                            18,
-                            20,
-                            22,
-                            24,
-                            26,
-                            28,
-                            30,
-                            32
-                        ],
-                        "enumDescriptions": [
-                            "auto",
-                            "use single thread mode"
-                        ]
-                    },
-                    "EIDE.Builder.AdditionalCommandLine": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.builder.extraCommandLine%",
-                        "default": ""
-                    },
-                    "EIDE.Builder.EnvironmentVariables": {
-                        "type": "array",
-                        "items": {
-                            "type": "string"
-                        },
-                        "scope": "resource",
-                        "markdownDescription": "%settings.builder.presetEnvVars%",
-                        "default": [
-                            "# Name=Value"
-                        ]
-                    },
-                    "EIDE.Option.EnableClangdConfigGenerator": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "Enable auto generate '.clangd' configuration file.",
-                        "default": true
-                    },
-                    "EIDE.Option.ShowToolbarInEditerTitle": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.show.toolbar.in.editer.title%",
-                        "default": true
-                    },
-                    "EIDE.Option.SilentWhenBuildOrFlash": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.silent_build_or_flash%",
-                        "default": false
-                    },
-                    "EIDE.Option.UseTaskToBuild": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.use.task.to.build%",
-                        "default": true
-                    },
-                    "EIDE.Option.InsertExtraCommandsAtBegin": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.option.insert.extcommands.at.begin%",
-                        "default": false
-                    },
-                    "EIDE.Repository.UseProxy": {
-                        "type": "boolean",
-                        "scope": "machine",
-                        "markdownDescription": "%settings.repo.use.proxy%",
-                        "default": true
-                    },
-                    "EIDE.Repository.Template.Url": {
-                        "type": "string",
-                        "scope": "machine",
-                        "markdownDescription": "%settings.template.repo.url%",
-                        "default": "github0null/eide-templates/contents"
-                    },
-                    "EIDE.Repository.Template.GithubPersonalToken": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.template.repo.github_token%",
-                        "default": ""
-                    },
-                    "EIDE.Repository.CmsisPack.Url": {
-                        "type": "string",
-                        "scope": "machine",
-                        "markdownDescription": "%settings.cmsispack.repo.url%",
-                        "default": "github0null/eide-cmsis-pack/contents/packages"
-                    },
-                    "EIDE.IAR.STM8.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.iar.stm8.install.folder%",
-                        "default": ""
-                    },
-                    "EIDE.IAR.ARM.Toolchain.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.iar.arm.toolchain.install.folder%",
-                        "default": ""
-                    },
-                    "EIDE.STM8.COSMIC.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "COSMIC CXSTM8 root folder path",
-                        "default": "${userHome}/.eide/tools/cosmic_stm8"
-                    },
-                    "EIDE.ARM.ARMCC5.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.arm.armcc5.install.folder%",
-                        "default": ""
-                    },
-                    "EIDE.ARM.ARMCC6.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.arm.armcc6.install.folder%",
-                        "default": ""
-                    },
-                    "EIDE.ARM.GCC.Prefix": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.arm.gcc.prefix%",
-                        "default": "arm-none-eabi-"
-                    },
-                    "EIDE.ARM.GCC.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.arm.gcc.install.folder%",
-                        "default": "${userHome}/.eide/tools/gcc_arm"
-                    },
-                    "EIDE.ARM.LLVM.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.arm.llvm.install.folder%",
-                        "default": "${userHome}/.eide/tools/llvm_arm"
-                    },
-                    "EIDE.ARM.INI.Path": {
-                        "type": "string",
-                        "scope": "machine",
-                        "markdownDescription": "%settings.armcc.ini%",
-                        "default": "C:\\Keil_v5\\UV4\\UV4.exe"
-                    },
-                    "EIDE.JLink.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.jlink.install.folder%",
-                        "default": "${userHome}/.eide/tools/jlink"
-                    },
-                    "EIDE.OpenOCD.ExePath": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.openocd.install.folder%",
-                        "default": "${userHome}/.eide/tools/openocd/bin/openocd.exe"
-                    },
-                    "EIDE.STLink.ExePath": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.stlink.install.folder%",
-                        "default": "${userHome}/.eide/tools/st_cube_programer/bin/STM32_Programmer_CLI.exe"
-                    },
-                    "EIDE.ARM.Option.AutoGenerateRTE_Components": {
-                        "type": "boolean",
-                        "scope": "resource",
-                        "description": "Auto Generate RTE_Components.h",
-                        "default": true
-                    },
-                    "EIDE.STM8.STVP.CliExePath": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.stvp.path%",
-                        "default": "${userHome}/.eide/tools/stvp/STVP_CmdLine.exe"
-                    },
-                    "EIDE.C51.INI.Path": {
-                        "type": "string",
-                        "scope": "machine",
-                        "markdownDescription": "%settings.keilc51.ini%",
-                        "default": "C:\\Keil_v5\\UV4\\UV4.exe"
-                    },
-                    "EIDE.SDCC.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.sdcc.install.folder%",
-                        "default": "${userHome}/.eide/tools/sdcc"
-                    },
-                    "EIDE.SDCC.GNU_MCS51.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.sdcc.install.folder%",
-                        "default": "${userHome}/.eide/tools/sdcc_mcs51"
-                    },
-                    "EIDE.RISCV.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.riscv.gcc.install.folder%",
-                        "default": "${userHome}/.eide/tools/gcc_riscv"
-                    },
-                    "EIDE.RISCV.ToolPrefix": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.riscv.gcc.prefix%",
-                        "default": "riscv-none-embed-"
-                    },
-                    "EIDE.MIPS.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.mips.gcc.install.folder%",
-                        "default": ""
-                    },
-                    "EIDE.MIPS.ToolPrefix": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "%settings.mips.gcc.prefix%",
-                        "default": "mips-mti-elf-"
-                    },
-                    "EIDE.Toolchain.AnyGcc.InstallDirectory": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "Any gcc toolchain install directory",
-                        "default": ""
-                    },
-                    "EIDE.Toolchain.AnyGcc.ToolPrefix": {
-                        "type": "string",
-                        "scope": "resource",
-                        "markdownDescription": "Any gcc **toolchain prefix**",
-                        "default": ""
-                    }
-                }
-            }
-        ],
-        "viewsContainers": {
-            "activitybar": [
-                {
-                    "id": "cl_eide_view",
-                    "title": "EIDE",
-                    "icon": "./res/icon/activitybar.svg"
-                }
-            ]
-        },
-        "views": {
-            "cl_eide_view": [
-                {
-                    "id": "cl.eide.view.projects",
-                    "name": "%eide.bar.projects%"
-                },
-                {
-                    "id": "cl.eide.view.operations",
-                    "name": "%eide.bar.operations%",
-                    "visibility": "collapsed"
-                }
-            ]
-        },
-        "viewsWelcome": [
-            {
-                "view": "cl.eide.view.projects",
-                "contents": "%string.eide.project.welcome%"
-            }
-        ],
-        "commands": [
-            {
-                "command": "eide.project.create_sys_stubs",
-                "category": "eide",
-                "title": "Create gcc system stubs for project"
-            },
-            {
-                "command": "eide.debug.start",
-                "category": "eide",
-                "title": "%eide.project.debug.start%",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/Run_16x.svg",
-                    "light": "./res/icon/Run_16x.svg"
-                }
-            },
-            {
-                "command": "eide.debug.start.attach",
-                "category": "eide",
-                "title": "%eide.project.debug.start.attach%",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/Run_blue_16x.svg",
-                    "light": "./res/icon/Run_blue_16x.svg"
-                }
-            },
-            {
-                "command": "eide.refresh.external_tools_index",
-                "category": "eide",
-                "title": "Refresh External Tools Index"
-            },
-            {
-                "command": "eide.open.makelibs.cfg",
-                "category": "eide",
-                "title": "%eide.function.open_libs.yml%"
-            },
-            {
-                "command": "eide.reinstall.binaries",
-                "category": "eide",
-                "title": "%eide.function.reinstall.binaries%"
-            },
-            {
-                "command": "eide.create.clang-format.file",
-                "category": "eide",
-                "title": "%eide.function.gen_clang_format%"
-            },
-            {
-                "command": "eide.project.buildAndFlash",
-                "category": "eide",
-                "title": "%eide.project.buildAndFlash%"
-            },
-            {
-                "command": "eide.project.build",
-                "category": "eide",
-                "title": "%eide.project.build%",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/BuildSelection_16x.svg",
-                    "light": "./res/icon/BuildSelection_16x.svg"
-                }
-            },
-            {
-                "command": "eide.project.rebuild",
-                "category": "eide",
-                "title": "%eide.project.rebuild%",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/BuildSolution_16x.svg",
-                    "light": "./res/icon/BuildSolution_16x.svg"
-                }
-            },
-            {
-                "command": "eide.project.clean",
-                "category": "eide",
-                "title": "%eide.project.clean%",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/clean_dark_16x.svg",
-                    "light": "./res/icon/clean_light_16x.svg"
-                }
-            },
-            {
-                "command": "eide.project.uploadToDevice",
-                "title": "%eide.project.upload%",
-                "category": "eide",
-                "enablement": "cl.eide.projectActived && !cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/TransferDownload_16x.svg",
-                    "light": "./res/icon/TransferDownload_16x.svg"
-                }
-            },
-            {
-                "command": "eide.project.flash.erase.all",
-                "title": "%eide.project.flash.erase.all%",
-                "category": "eide",
-                "icon": {
-                    "dark": "./res/icon/TransferDownload_16x.svg",
-                    "light": "./res/icon/TransferDownload_16x.svg"
-                }
-            },
-            {
-                "command": "eide.cleanCache",
-                "category": "eide",
-                "title": "Clean Cache"
-            },
-            {
-                "command": "eide.ShowUUID",
-                "category": "eide",
-                "title": "%eide.function.show.uuid%"
-            },
-            {
-                "command": "eide.c51ToSdcc",
-                "category": "eide",
-                "title": "%eide.function.convert.keil.to.sdcc%"
-            },
-            {
-                "command": "eide.ReloadJlinkDevs",
-                "category": "eide",
-                "title": "%eide.function.reload.jlink.dev.list%"
-            },
-            {
-                "command": "eide.ReloadStm8Devs",
-                "category": "eide",
-                "title": "%eide.function.reload.stm8.dev.list%"
-            },
-            {
-                "command": "eide.project.save",
-                "title": "%eide.project.save%"
-            },
-            {
-                "command": "eide.project.genBuilderParams",
-                "title": "%eide.project.generate_builder_params%"
-            },
-            {
-                "command": "eide.operation.install_toolchain",
-                "title": "Install toolchain for eide"
-            },
-            {
-                "command": "eide.operation.import_project",
-                "title": "Import a project by eide"
-            },
-            {
-                "command": "eide.operation.new_project",
-                "title": "Create a new project by eide"
-            },
-            {
-                "command": "eide.operation.open_project",
-                "title": "Open an eide project"
-            },
-            {
-                "command": "_cl.eide.project.exportMakefile",
-                "title": "%eide.project.export.makefile%"
-            },
-            {
-                "command": "_cl.eide.project.show_proj_vars",
-                "title": "%eide.project.show_project_vars%"
-            },
-            {
-                "command": "_cl.eide.workspace.build",
-                "title": "%eide.workspace.build%",
-                "enablement": "!cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/BuildSelection_16x.svg",
-                    "light": "./res/icon/BuildSelection_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.workspace.rebuild",
-                "title": "%eide.workspace.rebuild%",
-                "enablement": "!cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/BuildSolution_16x.svg",
-                    "light": "./res/icon/BuildSolution_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.workspace.open.config",
-                "title": "%eide.workspace.open.config%",
-                "icon": {
-                    "dark": "./res/icon/ConfigurationFile_16x.svg",
-                    "light": "./res/icon/ConfigurationFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.workspace.make.template",
-                "title": "%eide.workspace.make.template%"
-            },
-            {
-                "command": "_cl.eide.project.modify.deps",
-                "title": "%eide.item.modify%",
-                "icon": {
-                    "dark": "./res/icon/ConfigurationFile_16x.svg",
-                    "light": "./res/icon/ConfigurationFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.import.ext.source.struct",
-                "title": "%eide.project.import.ext.project.src.struct%",
-                "icon": {
-                    "dark": "./res/icon/Import_16x.svg",
-                    "light": "./res/icon/Import_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.static-check.cppcheck",
-                "title": "%eide.prj.menus.sub.static-check.cppcheck%"
-            },
-            {
-                "command": "_cl.eide.project.static-check.clear",
-                "title": "%eide.prj.menus.sub.static-check.clear%"
-            },
-            {
-                "command": "_cl.eide.project.source.modify.exclude_list",
-                "title": "%eide.explorer.modify.exclude_list%"
-            },
-            {
-                "command": "_cl.eide.project.source.show_disassembly",
-                "title": "%eide.source.show.disassembly%"
-            },
-            {
-                "command": "_cl.eide.project.source.show_cmsis_config_wizard",
-                "title": "%eide.source.show_cmsis_config_wizard%"
-            },
-            {
-                "command": "_cl.eide.project.source.filesystem_folder_add_file",
-                "title": "%eide.explorer.new.file%"
-            },
-            {
-                "command": "_cl.eide.project.source.filesystem_folder_add",
-                "title": "%eide.explorer.new.folder%"
-            },
-            {
-                "command": "_cl.eide.project.source.virtual_folder_add_file",
-                "title": "%eide.explorer.add.file%",
-                "icon": {
-                    "dark": "./res/icon/AddFile_16x.svg",
-                    "light": "./res/icon/AddFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.source.virtual_folder_add",
-                "title": "%eide.explorer.add.folder%"
-            },
-            {
-                "command": "_cl.eide.project.source.file.show.dir",
-                "title": "%eide.explorer.show.file.dir%"
-            },
-            {
-                "command": "_cl.eide.project.source.modify.path",
-                "title": "%eide.explorer.modify.file.path%"
-            },
-            {
-                "command": "_cl.eide.project.source.virtual_folder_remove",
-                "title": "%eide.explorer.remove.folder%"
-            },
-            {
-                "command": "_cl.eide.project.source.virtual_file_remove",
-                "title": "%eide.explorer.remove.file%"
-            },
-            {
-                "command": "_cl.eide.project.source.virtual_folder_rename",
-                "title": "%eide.explorer.rename.folder%"
-            },
-            {
-                "command": "_cl.eide.project.source.file.modify.extraArgs",
-                "title": "%eide.explorer.file.modify.extraArgs%"
-            },
-            {
-                "command": "_cl.eide.project.source.file.compile",
-                "title": "%eide.explorer.file.compile%"
-            },
-            {
-                "command": "_cl.eide.project.source.folder.modify.extraArgs",
-                "title": "%eide.explorer.folder.modify.extraArgs%"
-            },
-            {
-                "command": "_cl.eide.project.source.copyPath",
-                "title": "%eide.explorer.copyPath%"
-            },
-            {
-                "command": "_cl.eide.project.source.copyRelativePath",
-                "title": "%eide.explorer.copyRelativePath%"
-            },
-            {
-                "command": "_cl.eide.project.refresh",
-                "title": "%eide.project.refresh%",
-                "icon": {
-                    "dark": "./res/icon/refresh-dark.svg",
-                    "light": "./res/icon/refresh-light.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.sourceRoot.refresh",
-                "title": "%eide.explorer.root.refresh.folder%",
-                "icon": {
-                    "dark": "./res/icon/refresh-dark.svg",
-                    "light": "./res/icon/refresh-light.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.historyRecord",
-                "title": "%eide.operation.open.history%",
-                "icon": {
-                    "dark": "./res/icon/History_16x.svg",
-                    "light": "./res/icon/History_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.clearHistoryRecord",
-                "title": "%eide.operation.clear.history%"
-            },
-            {
-                "command": "_cl.eide.project.saveAll",
-                "title": "%eide.project.save.all%",
-                "enablement": "!cl.eide.reloadPending",
-                "icon": {
-                    "dark": "./res/icon/SaveAll_16x.svg",
-                    "light": "./res/icon/SaveAll_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.setActive",
-                "title": "%eide.project.active%"
-            },
-            {
-                "command": "_cl.eide.project.showBuildParams",
-                "title": "%eide.project.show.commands%"
-            },
-            {
-                "command": "_cl.eide.project.installCMSISHeaders",
-                "category": "eide",
-                "title": "Install CMSIS Core Headers"
-            },
-            {
-                "command": "_cl.eide.project.installCmsisLibs",
-                "category": "eide",
-                "title": "Install CMSIS Core Libs"
-            },
-            {
-                "command": "_cl.eide.project.installCmsisDriverInterface",
-                "category": "eide",
-                "title": "Install CMSIS Common Driver Interface"
-            },
-            {
-                "command": "_cl.eide.project.addSrcDir",
-                "title": "%eide.explorer.root.add.folder%",
-                "icon": {
-                    "dark": "./res/icon/AddFolder_16x.svg",
-                    "light": "./res/icon/AddFolder_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.modify.files.options",
-                "title": "%eide.project.modify.files.options%",
-                "icon": {
-                    "dark": "./res/icon/ConfigurationFile_16x.svg",
-                    "light": "./res/icon/ConfigurationFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.removeSrcDir",
-                "title": "%eide.explorer.root.remove.folder%",
-                "icon": {
-                    "dark": "./res/icon/TestCoveredFailing_16x.svg",
-                    "light": "./res/icon/TestCoveredFailing_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.close",
-                "title": "%eide.project.close%",
-                "icon": {
-                    "dark": "./res/icon/TestCoveredFailing_16x.svg",
-                    "light": "./res/icon/TestCoveredFailing_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.addPackage",
-                "title": "%eide.package.install%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.removePackage",
-                "title": "%eide.package.remove%",
-                "icon": {
-                    "dark": "./res/icon/TestCoveredFailing_16x.svg",
-                    "light": "./res/icon/TestCoveredFailing_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.setDevice",
-                "title": "%eide.package.select.device%",
-                "icon": {
-                    "dark": "./res/icon/FieldAdded_16x.svg",
-                    "light": "./res/icon/FieldAdded_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.exportXml",
-                "title": "%eide.project.export.keil%",
-                "icon": {
-                    "dark": "./res/icon/ExportFile_16x.svg",
-                    "light": "./res/icon/ExportFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.modifyCompileConfig",
-                "title": "%eide.item.modify%",
-                "icon": {
-                    "dark": "./res/icon/Pen4_16x.svg",
-                    "light": "./res/icon/Pen4_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.modifyCompileConfig.openFile",
-                "title": "%eide.item.open%",
-                "icon": {
-                    "dark": "./res/icon/OpenFile_16x.svg",
-                    "light": "./res/icon/OpenFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.switchToolchain",
-                "title": "%eide.builder.switch%",
-                "icon": {
-                    "dark": "./res/icon/SwitchSourceOrTarget_16x.svg",
-                    "light": "./res/icon/SwitchSourceOrTarget_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.setupToolchain",
-                "title": "%eide.builder.setup-toochain%"
-            },
-            {
-                "command": "_cl.eide.project.switchUploader",
-                "title": "%eide.flash.switch%",
-                "icon": {
-                    "dark": "./res/icon/SwitchSourceOrTarget_16x.svg",
-                    "light": "./res/icon/SwitchSourceOrTarget_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.genDebugConfigTemplate.jlink",
-                "title": "JLink"
-            },
-            {
-                "command": "_cl.eide.project.genDebugConfigTemplate.openocd",
-                "title": "OpenOCD (stlink,daplink...)"
-            },
-            {
-                "command": "_cl.eide.project.genDebugConfigTemplate.pyocd",
-                "title": "pyOCD (daplink,stlink...)"
-            },
-            {
-                "command": "_cl.eide.project.fetchShellFlasher",
-                "title": "%eide.flash.fetch-shell-flasher%",
-                "icon": {
-                    "dark": "./res/icon/DownloadFile_16x.svg",
-                    "light": "./res/icon/DownloadFile_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.modifyUploadConfig",
-                "title": "%eide.item.modify%",
-                "icon": {
-                    "dark": "./res/icon/Pen4_16x.svg",
-                    "light": "./res/icon/Pen4_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.modifyOtherSettings",
-                "title": "%eide.item.modify%",
-                "icon": {
-                    "dark": "./res/icon/Pen4_16x.svg",
-                    "light": "./res/icon/Pen4_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.addIncludeDir",
-                "title": "%eide.deps.include.add%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.addLibDir",
-                "title": "%eide.deps.inclib.add%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.addDefine",
-                "title": "%eide.deps.macro.add%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.showIncludeDir",
-                "title": "%eide.deps.include.show%",
-                "icon": {
-                    "dark": "./res/icon/eye_16x_dark.svg",
-                    "light": "./res/icon/eye_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.showLibDir",
-                "title": "%eide.deps.inclib.show%",
-                "icon": {
-                    "dark": "./res/icon/eye_16x_dark.svg",
-                    "light": "./res/icon/eye_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.showDefine",
-                "title": "%eide.deps.macro.show%",
-                "icon": {
-                    "dark": "./res/icon/eye_16x_dark.svg",
-                    "light": "./res/icon/eye_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.excludeSource",
-                "title": "%eide.explorer.exclude.file%",
-                "icon": {
-                    "dark": "./res/icon/StatusNo_16x.svg",
-                    "light": "./res/icon/StatusNo_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.unexcludeSource",
-                "title": "%eide.explorer.include.file%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.excludeFolder",
-                "title": "%eide.explorer.exclude.folder%",
-                "icon": {
-                    "dark": "./res/icon/StatusNo_16x.svg",
-                    "light": "./res/icon/StatusNo_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.unexcludeFolder",
-                "title": "%eide.explorer.include.folder%",
-                "icon": {
-                    "dark": "./res/icon/Add_16xMD.svg",
-                    "light": "./res/icon/Add_16xMD.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.excludeFolder.childSrcs",
-                "title": "%eide.explorer.exclude.folder.childSrcs%"
-            },
-            {
-                "command": "_cl.eide.project.unexcludeFolder.childSrcs",
-                "title": "%eide.explorer.include.folder.childSrcs%"
-            },
-            {
-                "command": "_cl.eide.project.editDependenceItem",
-                "title": "%eide.item.modify%",
-                "icon": {
-                    "dark": "./res/icon/Pen4_16x.svg",
-                    "light": "./res/icon/Pen4_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.removeDependenceItem",
-                "title": "%eide.item.remove%",
-                "icon": {
-                    "dark": "./res/icon/TestCoveredFailing_16x.svg",
-                    "light": "./res/icon/TestCoveredFailing_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.importDependenceFromPack",
-                "title": "%eide.package.comp.install%",
-                "icon": {
-                    "dark": "./res/icon/AddToCollection_16x.svg",
-                    "light": "./res/icon/AddToCollection_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.removeDependenceFromPack",
-                "title": "%eide.package.comp.uninstall%",
-                "icon": {
-                    "dark": "./res/icon/TestCoveredFailing_16x.svg",
-                    "light": "./res/icon/TestCoveredFailing_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.copyItemValue",
-                "title": "%eide.item.copy%",
-                "icon": {
-                    "dark": "./res/icon/CopyToClipboard_16x.svg",
-                    "light": "./res/icon/CopyToClipboard_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.switchMode",
-                "title": "%eide.project.switch.target%",
-                "icon": {
-                    "dark": "./res/icon/SwitchSourceOrTarget_16x.svg",
-                    "light": "./res/icon/SwitchSourceOrTarget_16x.svg"
-                }
-            },
-            {
-                "command": "_cl.eide.project.exportAsTemplate",
-                "title": "%eide.project.export.template%",
-                "icon": {
-                    "dark": "./res/icon/TableToFile_16x.svg",
-                    "light": "./res/icon/TableToFile_16x.svg"
-                }
-            }
-        ],
-        "keybindings": [
-            {
-                "command": "eide.project.flash.erase.all",
-                "key": "ctrl+alt+e",
-                "when": "cl.eide.projectActived && !cl.eide.reloadPending"
-            },
-            {
-                "command": "eide.project.uploadToDevice",
-                "key": "ctrl+alt+d",
-                "when": "cl.eide.projectActived && !cl.eide.reloadPending"
-            },
-            {
-                "command": "eide.project.rebuild",
-                "key": "ctrl+alt+f7",
-                "when": "cl.eide.projectActived && !cl.eide.reloadPending"
-            },
-            {
-                "command": "eide.project.build",
-                "key": "f7",
-                "when": "cl.eide.projectActived && !isInDiffEditor && !cl.eide.reloadPending"
-            },
-            {
-                "command": "_cl.eide.project.static-check.cppcheck",
-                "key": "ctrl+alt+c",
-                "when": "cl.eide.projectActived"
-            }
-        ],
-        "submenus": [
-            {
-                "id": "_cl.eide.menu/ui/project/static-check",
-                "label": "%eide.prj.menus.main.static-check%"
-            },
-            {
-                "id": "_cl.eide.menu/ui/project/export",
-                "label": "%eide.prj.menus.main.export%"
-            },
-            {
-                "id": "_cl.eide.menu/ui/project/gen-debug-cfg",
-                "label": "%eide.flash.gen.dbgconf%"
-            }
-        ],
-        "menus": {
-            "view/title": [
-                {
-                    "command": "_cl.eide.workspace.build",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.projects && cl.eide.isWorkspaceProject"
-                },
-                {
-                    "command": "_cl.eide.workspace.rebuild",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.projects && cl.eide.isWorkspaceProject"
-                },
-                {
-                    "command": "_cl.eide.workspace.open.config",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.projects && cl.eide.isWorkspaceProject"
-                },
-                {
-                    "command": "_cl.eide.project.refresh",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.historyRecord",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.operations"
-                },
-                {
-                    "command": "_cl.eide.project.clearHistoryRecord",
-                    "when": "view == cl.eide.view.operations"
-                },
-                {
-                    "command": "_cl.eide.project.saveAll",
-                    "group": "navigation",
-                    "when": "view == cl.eide.view.projects"
-                }
-            ],
-            "editor/title": [
-                {
-                    "when": "cl.eide.projectActived && config.EIDE.Option.ShowToolbarInEditerTitle",
-                    "command": "eide.project.build",
-                    "group": "navigation@1"
-                },
-                {
-                    "when": "cl.eide.projectActived && config.EIDE.Option.ShowToolbarInEditerTitle",
-                    "command": "eide.project.uploadToDevice",
-                    "group": "navigation@2"
-                },
-                {
-                    "when": "cl.eide.projectActived && config.EIDE.Option.ShowToolbarInEditerTitle",
-                    "command": "eide.debug.start",
-                    "group": "navigation@3"
-                },
-                {
-                    "when": "cl.eide.projectActived && config.EIDE.Option.ShowToolbarInEditerTitle",
-                    "command": "eide.project.clean",
-                    "group": "navigation@4"
-                }
-            ],
-            "editor/context": [
-                {
-                    "command": "_cl.eide.project.source.show_disassembly",
-                    "group": "commands",
-                    "when": "resourceExtname =~ /\\.c$|\\.cpp$|\\.c\\+\\+$|\\.cc$|\\.cxx$|\\.info$|\\.axf$|\\.elf$|\\.out$/ && cl.eide.projectActived && !config.EIDE.Option.DisableEditorContextMenu"
-                },
-                {
-                    "command": "_cl.eide.project.source.show_cmsis_config_wizard",
-                    "group": "commands",
-                    "when": "resourceLangId =~ /^c$|^cpp$/ && !config.EIDE.Option.DisableEditorContextMenu"
-                }
-            ],
-            "explorer/context": [
-                {
-                    "command": "_cl.eide.project.source.show_disassembly",
-                    "group": "commands",
-                    "when": "resourceExtname =~ /\\.c$|\\.cpp$|\\.c\\+\\+$|\\.cc$|\\.cxx$|\\.axf$|\\.elf$|\\.out$/ && cl.eide.projectActived && !config.EIDE.Option.DisableExplorerContextMenu"
-                },
-                {
-                    "command": "_cl.eide.project.source.show_cmsis_config_wizard",
-                    "group": "commands",
-                    "when": "resourceLangId =~ /^c$|^cpp$/ && !config.EIDE.Option.DisableExplorerContextMenu"
-                }
-            ],
-            "view/item/context": [
-                {
-                    "command": "eide.project.build",
-                    "group": "inline@1",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "eide.project.rebuild",
-                    "group": "inline@2",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "eide.project.uploadToDevice",
-                    "group": "inline@3",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "eide.debug.start",
-                    "group": "inline@4",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "eide.project.clean",
-                    "group": "inline@5",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.setActive",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects && cl.eide.enable.active",
-                    "group": "navigation@0"
-                },
-                {
-                    "command": "eide.project.build",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "2_build@0"
-                },
-                {
-                    "command": "eide.project.rebuild",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "2_build@1"
-                },
-                {
-                    "command": "eide.project.clean",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "2_build@2"
-                },
-                {
-                    "command": "eide.debug.start",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "2_build@3"
-                },
-                {
-                    "command": "eide.debug.start.attach",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "2_build@4"
-                },
-                {
-                    "command": "eide.project.uploadToDevice",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "3_flash@1"
-                },
-                {
-                    "command": "eide.project.flash.erase.all",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "3_flash@2"
-                },
-                {
-                    "command": "eide.project.save",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "4_group@1"
-                },
-                {
-                    "command": "_cl.eide.project.close",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "4_group@2"
-                },
-                {
-                    "command": "_cl.eide.project.switchMode",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "5_group@1"
-                },
-                {
-                    "command": "eide.open.makelibs.cfg",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "5_group@2"
-                },
-                {
-                    "command": "eide.project.genBuilderParams",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "5_group@3"
-                },
-                {
-                    "submenu": "_cl.eide.menu/ui/project/gen-debug-cfg",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "5_group@3"
-                },
-                {
-                    "command": "_cl.eide.project.showBuildParams",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "6_group"
-                },
-                {
-                    "command": "_cl.eide.project.show_proj_vars",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "6_group"
-                },
-                {
-                    "submenu": "_cl.eide.menu/ui/project/export",
-                    "group": "9_group"
-                },
-                {
-                    "submenu": "_cl.eide.menu/ui/project/static-check",
-                    "group": "z_group0@0"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_folder_add_file",
-                    "group": "inline@0",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.addSrcDir",
-                    "group": "inline@1",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_folder_add_file",
-                    "when": "viewItem == PROJECT || viewItem == V_FOLDER_ROOT || viewItem == V_FOLDER || viewItem == V_EXCFOLDER && view == cl.eide.view.projects",
-                    "group": "1_file@0"
-                },
-                {
-                    "command": "_cl.eide.project.addSrcDir",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects",
-                    "group": "1_file@2"
-                },
-                {
-                    "command": "_cl.eide.project.import.ext.source.struct",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects",
-                    "group": "1_file@3"
-                },
-                {
-                    "command": "_cl.eide.project.source.modify.path",
-                    "when": "viewItem == PROJECT || viewItem == V_FOLDER || viewItem == V_FOLDER_ROOT || viewItem == V_FILE_ITEM || viewItem == V_EXCFILE_ITEM && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.modify.exclude_list",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.modify.files.options",
-                    "when": "viewItem == PROJECT && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.sourceRoot.refresh",
-                    "group": "inline@0",
-                    "when": "viewItem == OUTPUT_FOLDER || viewItem == FOLDER_ROOT_DEPS || viewItem == FOLDER_ROOT || viewItem == V_FOLDER_ROOT && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.excludeSource",
-                    "group": "inline@2",
-                    "when": "viewItem == FILE_ITEM || viewItem == V_FILE_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.unexcludeSource",
-                    "group": "inline@2",
-                    "when": "viewItem == EXCFILE_ITEM || viewItem == V_EXCFILE_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.excludeFolder",
-                    "group": "inline@2",
-                    "when": "viewItem == FOLDER || viewItem == V_FOLDER || viewItem == V_FOLDER_ROOT && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.unexcludeFolder",
-                    "group": "inline@2",
-                    "when": "viewItem == EXCFOLDER || viewItem == V_EXCFOLDER && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.removeSrcDir",
-                    "group": "inline@2",
-                    "when": "viewItem == FOLDER_ROOT && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_folder_add",
-                    "when": "viewItem == V_FOLDER_ROOT || viewItem == V_FOLDER || viewItem == V_EXCFOLDER && view == cl.eide.view.projects",
-                    "group": "1_file@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.filesystem_folder_add_file",
-                    "when": "viewItem == FOLDER || viewItem == FOLDER_ROOT && view == cl.eide.view.projects",
-                    "group": "1_file@2"
-                },
-                {
-                    "command": "_cl.eide.project.source.filesystem_folder_add",
-                    "when": "viewItem == FOLDER || viewItem == FOLDER_ROOT && view == cl.eide.view.projects",
-                    "group": "1_file@3"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_folder_rename",
-                    "when": "viewItem == V_FOLDER_ROOT || viewItem == V_FOLDER || viewItem == V_EXCFOLDER && view == cl.eide.view.projects",
-                    "group": "3_modify"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_file_remove",
-                    "when": "viewItem == V_FILE_ITEM || viewItem == V_EXCFILE_ITEM && view == cl.eide.view.projects",
-                    "group": "3_modify"
-                },
-                {
-                    "command": "_cl.eide.project.source.virtual_folder_remove",
-                    "when": "viewItem == V_FOLDER_ROOT || viewItem == V_FOLDER || viewItem == V_EXCFOLDER && view == cl.eide.view.projects",
-                    "group": "3_modify"
-                },
-                {
-                    "command": "_cl.eide.project.excludeFolder.childSrcs",
-                    "when": "viewItem == FOLDER || viewItem == V_FOLDER || viewItem == FOLDER_ROOT || viewItem == V_FOLDER_ROOT && view == cl.eide.view.projects",
-                    "group": "a_exclude@1"
-                },
-                {
-                    "command": "_cl.eide.project.unexcludeFolder.childSrcs",
-                    "when": "viewItem == FOLDER || viewItem == V_FOLDER || viewItem == FOLDER_ROOT || viewItem == V_FOLDER_ROOT && view == cl.eide.view.projects",
-                    "group": "a_exclude@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.file.compile",
-                    "when": "viewItem == FILE_ITEM || viewItem == V_FILE_ITEM && view == cl.eide.view.projects",
-                    "group": "1_file@0"
-                },
-                {
-                    "command": "_cl.eide.project.source.copyPath",
-                    "when": "viewItem == FOLDER_ROOT || viewItem == FOLDER || viewItem == EXCFOLDER || viewItem == FILE_ITEM || viewItem == EXCFILE_ITEM || viewItem == V_FILE_ITEM || viewItem == V_EXCFILE_ITEM || viewItem == OUTPUT_FILE_ITEM || viewItem == V_FOLDER || viewItem == V_FOLDER_ROOT || viewItem == V_EXCFOLDER && view == cl.eide.view.projects",
-                    "group": "2_file@0"
-                },
-                {
-                    "command": "_cl.eide.project.source.copyRelativePath",
-                    "when": "viewItem == FOLDER_ROOT || viewItem == FOLDER || viewItem == EXCFOLDER || viewItem == FILE_ITEM || viewItem == EXCFILE_ITEM || viewItem == V_FILE_ITEM || viewItem == V_EXCFILE_ITEM || viewItem == OUTPUT_FILE_ITEM && view == cl.eide.view.projects",
-                    "group": "2_file@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.file.modify.extraArgs",
-                    "when": "viewItem == FILE_ITEM || viewItem == V_FILE_ITEM && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.folder.modify.extraArgs",
-                    "when": "viewItem == FOLDER || viewItem == FOLDER_ROOT || viewItem == V_FOLDER || viewItem == V_FOLDER_ROOT && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.source.file.show.dir",
-                    "when": "viewItem == OUTPUT_FILE_ITEM || viewItem == FILE_ITEM || viewItem == EXCFILE_ITEM || viewItem == V_FILE_ITEM || viewItem == V_EXCFILE_ITEM && view == cl.eide.view.projects",
-                    "group": "z_group1@1"
-                },
-                {
-                    "command": "_cl.eide.project.addPackage",
-                    "group": "inline",
-                    "when": "viewItem == PACK && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.removePackage",
-                    "group": "inline",
-                    "when": "viewItem == PACK_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.setDevice",
-                    "group": "inline",
-                    "when": "viewItem == PACK_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.addPackage",
-                    "when": "viewItem == PACK && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.installCMSISHeaders",
-                    "when": "viewItem == PACK && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.installCmsisLibs",
-                    "when": "viewItem == PACK && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.installCmsisDriverInterface",
-                    "when": "viewItem == PACK && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.switchToolchain",
-                    "group": "inline",
-                    "when": "viewItem == COMPILE_CONFIGURATION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.setupToolchain",
-                    "when": "viewItem == COMPILE_CONFIGURATION && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.switchUploader",
-                    "group": "inline",
-                    "when": "viewItem == UPLOAD_OPTION || viewItem == UPLOAD_OPTION_Shell && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.fetchShellFlasher",
-                    "group": "inline",
-                    "when": "viewItem == UPLOAD_OPTION_Shell && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modifyCompileConfig.openFile",
-                    "group": "inline@0",
-                    "when": "viewItem == COMPILE_CONFIGURATION_ITEM_FILEPATH && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modifyCompileConfig",
-                    "group": "inline@1",
-                    "when": "viewItem == COMPILE_CONFIGURATION_ITEM_FILEPATH || viewItem == COMPILE_CONFIGURATION_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modifyUploadConfig",
-                    "group": "inline",
-                    "when": "viewItem == UPLOAD_OPTION_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modifyOtherSettings",
-                    "group": "inline",
-                    "when": "viewItem == SETTINGS_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modify.deps",
-                    "group": "inline",
-                    "when": "viewItem == DEPENDENCE && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.modify.deps",
-                    "when": "viewItem == DEPENDENCE && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.addIncludeDir",
-                    "group": "inline",
-                    "when": "viewItem == INC_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.showIncludeDir",
-                    "group": "inline",
-                    "when": "viewItem == INC_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.addLibDir",
-                    "group": "inline",
-                    "when": "viewItem == LIB_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.showLibDir",
-                    "group": "inline",
-                    "when": "viewItem == LIB_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.addDefine",
-                    "group": "inline",
-                    "when": "viewItem == DEFINE_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.showDefine",
-                    "group": "inline",
-                    "when": "viewItem == DEFINE_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.editDependenceItem",
-                    "group": "inline",
-                    "when": "viewItem == INC_ITEM || viewItem == DEFINE_ITEM || viewItem == LIB_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.removeDependenceItem",
-                    "group": "inline",
-                    "when": "viewItem == INC_ITEM || viewItem == DEFINE_ITEM || viewItem == LIB_ITEM || viewItem == SOURCE_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.copyItemValue",
-                    "group": "inline",
-                    "when": "viewItem == EXCFILE_ITEM || viewItem == FILE_ITEM || viewItem == SRCREF_FILE_ITEM || viewItem == ITEM || viewItem == DEPENDENCE_ITEM || viewItem == INC_ITEM || viewItem == DEFINE_ITEM || viewItem == LIB_ITEM || viewItem == SOURCE_ITEM && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.importDependenceFromPack",
-                    "group": "inline",
-                    "when": "viewItem == COMPONENT_GROUP && view == cl.eide.view.projects"
-                },
-                {
-                    "command": "_cl.eide.project.removeDependenceFromPack",
-                    "group": "inline",
-                    "when": "viewItem == ACTIVED_GROUP && view == cl.eide.view.projects"
-                }
-            ],
-            "_cl.eide.menu/ui/project/export": [
-                {
-                    "command": "_cl.eide.project.exportAsTemplate",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "0_group@1"
-                },
-                {
-                    "command": "_cl.eide.project.exportXml",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "0_group@2"
-                },
-                {
-                    "command": "_cl.eide.project.exportMakefile",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "0_group@3"
-                }
-            ],
-            "_cl.eide.menu/ui/project/static-check": [
-                {
-                    "command": "_cl.eide.project.static-check.cppcheck",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "z_group0@0"
-                },
-                {
-                    "command": "_cl.eide.project.static-check.clear",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "z_group1@1"
-                }
-            ],
-            "_cl.eide.menu/ui/project/gen-debug-cfg": [
-                {
-                    "command": "_cl.eide.project.genDebugConfigTemplate.jlink",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "z_group0@0"
-                },
-                {
-                    "command": "_cl.eide.project.genDebugConfigTemplate.openocd",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "z_group0@1"
-                },
-                {
-                    "command": "_cl.eide.project.genDebugConfigTemplate.pyocd",
-                    "when": "viewItem == SOLUTION && view == cl.eide.view.projects",
-                    "group": "z_group0@2"
-                }
-            ]
-        },
-        "snippets": [
-            {
-                "language": "a51",
-                "path": "./lang/snippets/a51.snippets.json"
-            }
-        ],
-        "languages": [
-            {
-                "id": "a51",
-                "aliases": [
-                    "A51",
-                    "8051 Assembly"
-                ],
-                "extensions": [
-                    ".a51",
-                    ".A51"
-                ],
-                "filenamePatterns": [
-                    "**/*.a51",
-                    "**/*.A51"
-                ],
-                "configuration": "./lang/syntax/a51.language-configuration.json"
-            },
-            {
-                "id": "edasm",
-                "aliases": [
-                    "EIDE GCC Disassembly"
-                ],
-                "extensions": [
-                    ".edasm"
-                ],
-                "filenamePatterns": [
-                    "**/*.edasm"
-                ],
-                "configuration": "./lang/syntax/edasm.language-configuration.json"
-            },
-            {
-                "id": "axf.info",
-                "aliases": [
-                    "Armcc Axf Info"
-                ],
-                "extensions": [
-                    ".axf.info"
-                ],
-                "filenamePatterns": [
-                    "**/*.axf.info"
-                ],
-                "configuration": "./lang/syntax/axf.info.language-configuration.json"
-            },
-            {
-                "id": "elf.info",
-                "aliases": [
-                    "GNU ELF Info"
-                ],
-                "extensions": [
-                    ".elf.info"
-                ],
-                "filenamePatterns": [
-                    "**/*.elf.info"
-                ],
-                "configuration": "./lang/syntax/elf.info.language-configuration.json"
-            },
-            {
-                "id": "lkf",
-                "aliases": [
-                    "COSMIC LKF"
-                ],
-                "extensions": [
-                    ".lkf"
-                ],
-                "filenamePatterns": [
-                    "**/*.lkf"
-                ],
-                "configuration": "./lang/syntax/lkf.language-configuration.json"
-            },
-            {
-                "id": "sct",
-                "aliases": [
-                    "ARM Scatter File"
-                ],
-                "extensions": [
-                    ".sct"
-                ],
-                "filenamePatterns": [
-                    "**/*.sct"
-                ],
-                "configuration": "./lang/syntax/sct.language-configuration.json"
-            }
-        ],
-        "jsonValidation": [
-            {
-                "fileMatch": "**/*.flash.json",
-                "url": "./lang/stc.flash.verify.json"
-            }
-        ],
-        "grammars": [
-            {
-                "language": "a51",
-                "scopeName": "source.asm.a51",
-                "path": "./lang/syntax/a51.tmLanguage.json"
-            },
-            {
-                "language": "edasm",
-                "scopeName": "source.dasm.gcc",
-                "path": "./lang/syntax/edasm.tmLanguage.json"
-            },
-            {
-                "language": "axf.info",
-                "scopeName": "source.axf.info",
-                "path": "./lang/syntax/axf.info.tmLanguage.json"
-            },
-            {
-                "language": "elf.info",
-                "scopeName": "source.elf.info",
-                "path": "./lang/syntax/elf.info.tmLanguage.json"
-            },
-            {
-                "language": "lkf",
-                "scopeName": "source.cosmic.lkf",
-                "path": "./lang/syntax/lkf.tmLanguage.json"
-            },
-            {
-                "language": "sct",
-                "scopeName": "source.arm.sct",
-                "path": "./lang/syntax/sct.tmLanguage.json"
-            }
-        ],
-        "taskDefinitions": [
-            {
-                "type": "eide.bash",
-                "required": [
-                    "label",
-                    "command"
-                ],
-                "properties": {
-                    "label": {
-                        "type": "string",
-                        "description": "Task Name. A human-readable name for this task"
-                    },
-                    "name": {
-                        "type": "string",
-                        "description": "**Deprecated !!!** Task Name. A human-readable name for this task"
-                    },
-                    "command": {
-                        "type": "string",
-                        "description": "Command. A shell command will be executed."
-                    },
-                    "options": {
-                        "type": "object",
-                        "description": "Other options",
-                        "properties": {
-                            "cwd": {
-                                "type": "string",
-                                "description": "Work Directory"
-                            }
-                        }
-                    },
-                    "env": {
-                        "type": "object",
-                        "description": "Environment variables list. These variables will be exported to shell context."
-                    }
-                }
-            }
-        ],
-        "icons": {
-            "eide-hammer": {
-                "description": "fa-hammer",
-                "default": {
-                    "fontPath": "./res/icon/fa-solid-900.woff",
-                    "fontCharacter": "\\f6e3"
-                }
-            }
-        }
+  "name": "keil-utility",
+  "displayName": "Keil Utility",
+  "publisher": "keil-utility-local",
+  "description": "Edit, build, program and debug the original Keil project from VS Code.",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.89.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "keil",
+    "uvproj",
+    "uvprojx",
+    "mcu",
+    "c51",
+    "arm"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Editing project metadata, running Keil tools and debugging require a trusted workspace."
     }
+  },
+  "main": "./out/src/keilUtility.js",
+  "activationEvents": [
+    "workspaceContains:**/*.{[uU][vV][pP][rR][oO][jJ],[uU][vV][pP][rR][oO][jJ][xX],[uU][vV][mM][pP][wW]}"
+  ],
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && node scripts/stage-icons.cjs && node scripts/stage-webview.cjs",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs",
+    "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs",
+    "test:host": "npm run compile && node test/run-host.cjs",
+    "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
+    "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
+  },
+  "devDependencies": {
+    "@types/node": "^18.18.2",
+    "@types/vscode": "^1.89.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.1.1",
+    "lucide-static": "^1.85.0",
+    "playwright-core": "^1.65.1",
+    "typescript": "^5.8.2"
+  },
+  "dependencies": {
+    "iconv-lite": "^0.7.0",
+    "jsonc-parser": "^3.3.1",
+    "saxes": "^6.0.0",
+    "vscode-cpptools": "^7.1.1"
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Keil Utility",
+      "properties": {
+        "keilUtility.installDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%setting.installDirectory%"
+        },
+        "keilUtility.pyocdPython": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%setting.pyocdPython%"
+        },
+        "keilUtility.openocdPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%setting.openocdPath%"
+        },
+        "keilUtility.jlinkPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "%setting.jlinkPath%"
+        },
+        "keilUtility.cmsisPackRoots": {
+          "type": "array",
+          "default": [],
+          "scope": "machine",
+          "items": {
+            "type": "string"
+          },
+          "description": "%setting.cmsisPackRoots%"
+        },
+        "keilUtility.openReportAfterBuild": {
+          "type": "boolean",
+          "default": false,
+          "description": "%setting.openReportAfterBuild%"
+        },
+        "keilUtility.memoryDelta": {
+          "type": "boolean",
+          "default": true,
+          "description": "%setting.memoryDelta%"
+        },
+        "keilUtility.outputMirror": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.outputMirror%"
+        },
+        "keilUtility.outputMirrorDirectory": {
+          "type": "string",
+          "default": "out",
+          "description": "%config.outputMirrorDirectory%"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "keilUtility.import",
+        "title": "%command.import%",
+        "category": "Keil Utility",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "keilUtility.importC251",
+        "title": "%command.importC251%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.importC51",
+        "title": "%command.importC51%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.importARM",
+        "title": "%command.importARM%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.discover",
+        "title": "%command.discover%",
+        "category": "Keil Utility",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "keilUtility.useProject",
+        "title": "%command.useProject%",
+        "category": "Keil Utility",
+        "icon": "$(check)",
+        "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.exitProject",
+        "title": "%command.exitProject%",
+        "category": "Keil Utility",
+        "icon": "$(close)",
+        "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.restoreProject",
+        "title": "%command.restoreProject%",
+        "category": "Keil Utility",
+        "icon": "$(discard)",
+        "enablement": "keilUtility.hasClosedProjects && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.revealProjectFolder",
+        "title": "%command.revealProjectFolder%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.hasProject && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.selectTarget",
+        "title": "%command.target%",
+        "category": "Keil Utility",
+        "icon": "$(list-selection)",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.createTarget",
+        "title": "%command.createTarget%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.deleteTarget",
+        "title": "%command.deleteTarget%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.workspaceBuild",
+        "title": "%command.workspaceBuild%",
+        "category": "Keil Utility",
+        "icon": "$(tools)",
+        "enablement": "keilUtility.canWorkspaceBuild"
+      },
+      {
+        "command": "keilUtility.workspaceRebuild",
+        "title": "%command.workspaceRebuild%",
+        "category": "Keil Utility",
+        "icon": "$(sync)",
+        "enablement": "keilUtility.canWorkspaceBuild"
+      },
+      {
+        "command": "keilUtility.refresh",
+        "title": "%command.refresh%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.openProject",
+        "title": "%command.openProject%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.openKeil",
+        "title": "%command.openKeil%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canBuild"
+      },
+      {
+        "command": "keilUtility.targetSettings",
+        "title": "%command.targetSettings%",
+        "category": "Keil Utility",
+        "icon": "$(settings-gear)",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.selectCompiler",
+        "title": "%command.selectCompiler%",
+        "category": "Keil Utility",
+        "icon": "$(tools)",
+        "enablement": "keilUtility.canSelectCompiler"
+      },
+      {
+        "command": "keilUtility.exportCompilationDatabase",
+        "title": "%command.exportCompilationDatabase%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.compileFile",
+        "title": "%command.compileFile%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.addGroup",
+        "title": "%command.addGroup%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.createFolder",
+        "title": "%command.createFolder%",
+        "category": "Keil Utility",
+        "icon": "$(new-folder)",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.renameGroup",
+        "title": "%command.renameGroup%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.removeGroup",
+        "title": "%command.removeGroup%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.createFile",
+        "title": "%command.createFile%",
+        "category": "Keil Utility",
+        "icon": "$(new-file)",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.addFolder",
+        "title": "%command.addFolder%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.addFiles",
+        "title": "%command.addFiles%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.includeSource",
+        "title": "%command.includeSource%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.excludeSource",
+        "title": "%command.excludeSource%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.removeFile",
+        "title": "%command.removeFile%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.moveFile",
+        "title": "%command.moveFile%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.deleteFile",
+        "title": "%command.deleteFile%",
+        "category": "Keil Utility",
+        "icon": "$(trash)",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.deleteFolder",
+        "title": "%command.deleteFolder%",
+        "category": "Keil Utility",
+        "icon": "$(trash)",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.renameFile",
+        "title": "%command.renameFile%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.renameFolder",
+        "title": "%command.renameFolder%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.revealSource",
+        "title": "%command.revealSource%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.inspectSourceOptions",
+        "title": "%command.inspectSourceOptions%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.editSourceOptions",
+        "title": "%command.editSourceOptions%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canEdit"
+      },
+      {
+        "command": "keilUtility.build",
+        "title": "%command.build%",
+        "category": "Keil Utility",
+        "icon": "$(tools)",
+        "enablement": "keilUtility.canBuild"
+      },
+      {
+        "command": "keilUtility.stop",
+        "title": "%command.stop%",
+        "category": "Keil Utility",
+        "icon": "$(debug-stop)",
+        "enablement": "keilUtility.canStop"
+      },
+      {
+        "command": "keilUtility.checkEnvironment",
+        "title": "%command.checkEnvironment%",
+        "category": "Keil Utility",
+        "icon": "$(checklist)",
+        "enablement": "isWorkspaceTrusted && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.pythonSettings",
+        "title": "%command.pythonSettings%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.debuggerSettings",
+        "title": "%command.debuggerSettings%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.debuggerDetails",
+        "title": "%command.debuggerDetails%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.buildFlash",
+        "title": "%command.buildFlash%",
+        "category": "Keil Utility",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "keilUtility.buildAndProgram",
+        "title": "%command.buildAndProgram%",
+        "category": "Keil Utility",
+        "icon": "$(cloud-download)",
+        "enablement": "keilUtility.canBuildAndProgram"
+      },
+      {
+        "command": "keilUtility.rebuild",
+        "title": "%command.rebuild%",
+        "category": "Keil Utility",
+        "icon": "$(sync)",
+        "enablement": "keilUtility.canBuild"
+      },
+      {
+        "command": "keilUtility.clean",
+        "title": "%command.clean%",
+        "category": "Keil Utility",
+        "icon": "$(clear-all)",
+        "enablement": "keilUtility.canBuild"
+      },
+      {
+        "command": "keilUtility.flash",
+        "title": "%command.flash%",
+        "category": "Keil Utility",
+        "icon": "$(cloud-download)",
+        "enablement": "keilUtility.canFlash"
+      },
+      {
+        "command": "keilUtility.selectFlashBackend",
+        "title": "%command.selectFlashBackend%",
+        "category": "Keil Utility",
+        "icon": "$(settings-gear)",
+        "enablement": "keilUtility.canConfigureFlash"
+      },
+      {
+        "command": "keilUtility.selectFlashProbe",
+        "title": "%command.selectFlashProbe%",
+        "category": "Keil Utility",
+        "icon": "$(plug)",
+        "enablement": "keilUtility.canConfigureFlash"
+      },
+      {
+        "command": "keilUtility.configureFlash",
+        "title": "%command.configureFlash%",
+        "category": "Keil Utility",
+        "icon": "$(settings-gear)",
+        "enablement": "keilUtility.canConfigureFlash"
+      },
+      {
+        "command": "keilUtility.flashToolSettings",
+        "title": "%command.flashToolSettings%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.debug",
+        "title": "%command.debug%",
+        "category": "Keil Utility",
+        "icon": "$(debug-alt)",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.attach",
+        "title": "%command.attach%",
+        "category": "Keil Utility",
+        "icon": "$(plug)",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.configureLaunch",
+        "title": "%command.configureLaunch%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.configureAttach",
+        "title": "%command.configureAttach%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.exportLaunch",
+        "title": "%command.exportLaunch%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.exportAttach",
+        "title": "%command.exportAttach%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.canDebug"
+      },
+      {
+        "command": "keilUtility.output",
+        "title": "%command.output%",
+        "category": "Keil Utility",
+        "icon": "$(output)"
+      },
+      {
+        "command": "keilUtility.problems",
+        "title": "%command.problems%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.openOutputFolder",
+        "title": "%command.openOutputFolder%",
+        "category": "Keil Utility",
+        "icon": "$(folder-opened)",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.settings",
+        "title": "%command.settings%",
+        "category": "Keil Utility",
+        "icon": "$(folder-opened)",
+        "enablement": "isWindows"
+      },
+      {
+        "command": "keilUtility.configureInstallation",
+        "title": "%command.configureInstallation%",
+        "category": "Keil Utility",
+        "icon": "$(settings-gear)",
+        "enablement": "isWindows && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.detectInstallation",
+        "title": "%command.detectInstallation%",
+        "category": "Keil Utility",
+        "enablement": "isWindows && keilUtility.canChangeProject"
+      },
+      {
+        "command": "keilUtility.setupCpp",
+        "title": "%command.setupCpp%",
+        "category": "Keil Utility",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.language",
+        "title": "%command.language%",
+        "category": "Keil Utility"
+      },
+      {
+        "command": "keilUtility.flashDebug",
+        "title": "%command.flashDebug%",
+        "category": "Keil Utility",
+        "icon": "$(zap)",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.buildReport",
+        "title": "%command.buildReport%",
+        "category": "Keil Utility",
+        "icon": "$(graph)",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.flashOrBuild",
+        "title": "%command.flashOrBuild%",
+        "category": "Keil Utility",
+        "icon": "$(zap)",
+        "enablement": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.showEnvironment",
+        "title": "%command.showEnvironment%",
+        "category": "Keil Utility",
+        "icon": "$(checklist)",
+        "enablement": "keilUtility.hasProject"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "keilUtility.importArchitecture",
+        "label": "%command.import%"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "submenu": "keilUtility.importArchitecture",
+          "when": "resourceScheme == file && resourceExtname =~ /\\.(uvprojx?|uvmpw)$/i",
+          "group": "navigation"
+        }
+      ],
+      "keilUtility.importArchitecture": [
+        {
+          "command": "keilUtility.importC251",
+          "group": "navigation@1"
+        },
+        {
+          "command": "keilUtility.importC51",
+          "group": "navigation@2"
+        },
+        {
+          "command": "keilUtility.importARM",
+          "group": "navigation@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "keilUtility.import",
+          "when": "view == keilUtility.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "keilUtility.discover",
+          "when": "view == keilUtility.projects",
+          "group": "navigation@2"
+        },
+        {
+          "command": "keilUtility.restoreProject",
+          "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
+          "group": "navigation@3"
+        },
+        {
+          "command": "keilUtility.useProject",
+          "when": "view == keilUtility.projects && keilUtility.hasProjects",
+          "group": "1_project@1"
+        },
+        {
+          "command": "keilUtility.restoreProject",
+          "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
+          "group": "1_project@2"
+        },
+        {
+          "command": "keilUtility.language",
+          "when": "view == keilUtility.projects",
+          "group": "2_settings"
+        },
+        {
+          "command": "keilUtility.stop",
+          "when": "view == keilUtility.activeProject && keilUtility.canStop",
+          "group": "navigation@0"
+        },
+        {
+          "command": "keilUtility.showEnvironment",
+          "when": "view == keilUtility.tools",
+          "group": "navigation@1"
+        },
+        {
+          "command": "keilUtility.buildFlash",
+          "when": "view == keilUtility.activeProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "keilUtility.targetSettings",
+          "when": "view == keilUtility.activeProject && keilUtility.hasTargetSettings",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "keilUtility.build",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "inline@1"
+        },
+        {
+          "command": "keilUtility.createTarget",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "1_target@3"
+        },
+        {
+          "command": "keilUtility.deleteTarget",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
+          "group": "1_target@4"
+        },
+        {
+          "command": "keilUtility.flash",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "inline@2"
+        },
+        {
+          "command": "keilUtility.debug",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+          "group": "inline@3"
+        },
+        {
+          "command": "keilUtility.rebuild",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "2_build@1"
+        },
+        {
+          "command": "keilUtility.buildAndProgram",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "2_build@2"
+        },
+        {
+          "command": "keilUtility.clean",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "2_build@3"
+        },
+        {
+          "command": "keilUtility.attach",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+          "group": "3_debug"
+        },
+        {
+          "command": "keilUtility.exportLaunch",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+          "group": "3_debug@3"
+        },
+        {
+          "command": "keilUtility.exportAttach",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+          "group": "3_debug@4"
+        },
+        {
+          "command": "keilUtility.useProject",
+          "when": "view == keilUtility.projects && viewItem == project",
+          "group": "1_project"
+        },
+        {
+          "command": "keilUtility.useProject",
+          "when": "view == keilUtility.projects && viewItem == project",
+          "group": "inline@1"
+        },
+        {
+          "command": "keilUtility.exitProject",
+          "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
+          "group": "1_project@3"
+        },
+        {
+          "command": "keilUtility.exitProject",
+          "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "keilUtility.openKeil",
+          "when": "view == keilUtility.projects && viewItem == activeProject",
+          "group": "1_project@1"
+        },
+        {
+          "command": "keilUtility.openProject",
+          "when": "view == keilUtility.projects && viewItem == activeProject",
+          "group": "1_project@2"
+        },
+        {
+          "command": "keilUtility.revealProjectFolder",
+          "when": "view == keilUtility.projects && viewItem == activeProject",
+          "group": "1_project@4"
+        },
+        {
+          "command": "keilUtility.selectTarget",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "1_target@1"
+        },
+        {
+          "command": "keilUtility.selectTarget",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
+          "group": "inline@4"
+        },
+        {
+          "command": "keilUtility.selectCompiler",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "1_target@2"
+        },
+        {
+          "command": "keilUtility.configureFlash",
+          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+          "group": "3_debug@2"
+        },
+        {
+          "command": "keilUtility.addGroup",
+          "when": "view == keilUtility.activeProject && viewItem == sourceGroups",
+          "group": "3_groups"
+        },
+        {
+          "command": "keilUtility.createFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+          "group": "inline"
+        },
+        {
+          "command": "keilUtility.createFolder",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+          "group": "2_sources@1"
+        },
+        {
+          "command": "keilUtility.createFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+          "group": "2_sources@2"
+        },
+        {
+          "command": "keilUtility.addFolder",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+          "group": "2_sources@3"
+        },
+        {
+          "command": "keilUtility.addFiles",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+          "group": "2_sources@4"
+        },
+        {
+          "command": "keilUtility.createFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+          "group": "2_sources@1"
+        },
+        {
+          "command": "keilUtility.addFiles",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+          "group": "2_sources@2"
+        },
+        {
+          "command": "keilUtility.addFolder",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+          "group": "2_sources@3"
+        },
+        {
+          "command": "keilUtility.renameFolder",
+          "when": "view == keilUtility.activeProject && viewItem == sourceDirectory",
+          "group": "3_modify@1"
+        },
+        {
+          "command": "keilUtility.deleteFolder",
+          "when": "view == keilUtility.activeProject && viewItem == sourceDirectory",
+          "group": "3_modify@2"
+        },
+        {
+          "command": "keilUtility.renameFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?$/",
+          "group": "3_modify@1"
+        },
+        {
+          "command": "keilUtility.deleteFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?$/",
+          "group": "3_modify@2"
+        },
+        {
+          "command": "keilUtility.renameGroup",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+          "group": "3_groups"
+        },
+        {
+          "command": "keilUtility.removeGroup",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+          "group": "3_remove"
+        },
+        {
+          "command": "keilUtility.includeSource",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)Excluded(Protected)?$/",
+          "group": "2_build"
+        },
+        {
+          "command": "keilUtility.excludeSource",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Protected)?$/",
+          "group": "2_build"
+        },
+        {
+          "command": "keilUtility.removeFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded)?(Protected)?$/",
+          "group": "3_remove"
+        },
+        {
+          "command": "keilUtility.moveFile",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded)?$/",
+          "group": "3_modify@3"
+        },
+        {
+          "command": "keilUtility.compileFile",
+          "when": "view == keilUtility.activeProject && viewItem == sourceFile",
+          "group": "2_build@2"
+        },
+        {
+          "command": "keilUtility.revealSource",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^(sourceFile(Excluded|Ambiguous)?(Protected)?|rteFile)$/",
+          "group": "1_source"
+        },
+        {
+          "command": "keilUtility.inspectSourceOptions",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
+          "group": "2_build@1"
+        },
+        {
+          "command": "keilUtility.editSourceOptions",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
+          "group": "2_build@3"
+        },
+        {
+          "command": "keilUtility.stop",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.build.busy",
+          "group": "inline@1"
+        },
+        {
+          "command": "keilUtility.rebuild",
+          "when": "view == keilUtility.activeProject && viewItem =~ /^keilAction\\.build/",
+          "group": "inline@2"
+        },
+        {
+          "command": "keilUtility.clean",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.build",
+          "group": "inline@3"
+        },
+        {
+          "command": "keilUtility.flash",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
+          "group": "inline@1"
+        },
+        {
+          "command": "keilUtility.configureFlash",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
+          "group": "inline@2"
+        },
+        {
+          "command": "keilUtility.configureLaunch",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.debug",
+          "group": "inline@1"
+        },
+        {
+          "command": "keilUtility.configureAttach",
+          "when": "view == keilUtility.activeProject && viewItem == keilAction.attach",
+          "group": "inline@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "keilUtility.targetSettings",
+          "when": "keilUtility.hasProject && keilUtility.canEdit"
+        },
+        {
+          "command": "keilUtility.createTarget",
+          "when": "keilUtility.hasProject && keilUtility.canEdit"
+        },
+        {
+          "command": "keilUtility.deleteTarget",
+          "when": "keilUtility.hasMultipleTargets && keilUtility.canEdit"
+        },
+        {
+          "command": "keilUtility.workspaceBuild",
+          "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
+        },
+        {
+          "command": "keilUtility.workspaceRebuild",
+          "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
+        },
+        {
+          "command": "keilUtility.exportCompilationDatabase",
+          "when": "keilUtility.hasProject && keilUtility.canEdit"
+        },
+        {
+          "command": "keilUtility.exitProject",
+          "when": "keilUtility.hasProject"
+        },
+        {
+          "command": "keilUtility.restoreProject",
+          "when": "keilUtility.hasClosedProjects"
+        },
+        {
+          "command": "keilUtility.configureLaunch",
+          "when": "keilUtility.hasDebug"
+        },
+        {
+          "command": "keilUtility.configureAttach",
+          "when": "keilUtility.hasDebug"
+        },
+        {
+          "command": "keilUtility.exportLaunch",
+          "when": "keilUtility.hasDebug && keilUtility.canDebug"
+        },
+        {
+          "command": "keilUtility.exportAttach",
+          "when": "keilUtility.hasDebug && keilUtility.canDebug"
+        },
+        {
+          "command": "keilUtility.compileFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.moveFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.renameGroup",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.removeGroup",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.createFolder",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.createFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.addFolder",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.addFiles",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.includeSource",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.excludeSource",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.removeFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.deleteFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.deleteFolder",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.renameFile",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.renameFolder",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.revealSource",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.inspectSourceOptions",
+          "when": "false"
+        },
+        {
+          "command": "keilUtility.editSourceOptions",
+          "when": "false"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "keilUtility.build",
+          "when": "keilUtility.hasProject",
+          "group": "navigation@10"
+        },
+        {
+          "command": "keilUtility.flashOrBuild",
+          "when": "keilUtility.hasProject",
+          "group": "navigation@11"
+        }
+      ]
+    },
+    "taskDefinitions": [
+      {
+        "type": "keil-utility",
+        "when": "isWindows",
+        "required": [
+          "operation"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "build",
+              "rebuild"
+            ],
+            "description": "%task.operation%"
+          }
+        }
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "keilUtility",
+          "title": "Keil Utility",
+          "icon": "res/icon/keil-utility.svg"
+        }
+      ]
+    },
+    "views": {
+      "keilUtility": [
+        {
+          "id": "keilUtility.projects",
+          "name": "%view.projects%",
+          "initialSize": 2
+        },
+        {
+          "id": "keilUtility.activeProject",
+          "name": "%view.activeProject%",
+          "when": "keilUtility.hasProject",
+          "initialSize": 8
+        },
+        {
+          "id": "keilUtility.tools",
+          "name": "%view.tools%",
+          "when": "keilUtility.hasProject",
+          "initialSize": 5
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "keilUtility.projects",
+        "contents": "%welcome.projects%"
+      },
+      {
+        "view": "keilUtility.projects",
+        "contents": "%welcome.restoreProject%",
+        "when": "keilUtility.hasClosedProjects"
+      },
+      {
+        "view": "keilUtility.activeProject",
+        "contents": "%viewsWelcome.activeProject%"
+      },
+      {
+        "view": "keilUtility.tools",
+        "contents": "%viewsWelcome.tools%"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "keilUtility.build",
+        "key": "ctrl+alt+b",
+        "when": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.rebuild",
+        "key": "ctrl+alt+r",
+        "when": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.flashOrBuild",
+        "key": "ctrl+alt+f",
+        "when": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.debug",
+        "key": "ctrl+alt+d",
+        "when": "keilUtility.hasProject"
+      },
+      {
+        "command": "keilUtility.buildReport",
+        "key": "ctrl+alt+m",
+        "when": "keilUtility.hasProject"
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "keilArmcc",
+        "owner": "keil",
+        "source": "ARMCC",
+        "applyTo": "all",
+        "fileLocation": [
+          "absolute",
+          "relative",
+          "autoDetect"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(.+?)\\((\\d+),(\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
+            "file": 1,
+            "line": 2,
+            "column": 3,
+            "severity": 4,
+            "code": 5,
+            "message": 6
+          },
+          {
+            "regexp": "^(.+?)\\((\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
+            "file": 1,
+            "line": 2,
+            "severity": 3,
+            "code": 4,
+            "message": 5
+          }
+        ]
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "keilUtility.gettingStarted",
+        "title": "%walkthrough.title%",
+        "description": "%walkthrough.description%",
+        "steps": [
+          {
+            "id": "import",
+            "title": "%walkthrough.import%",
+            "description": "%walkthrough.import.help%",
+            "completionEvents": [
+              "onCommand:keilUtility.import"
+            ]
+          },
+          {
+            "id": "target",
+            "title": "%walkthrough.target%",
+            "description": "%walkthrough.target.help%",
+            "completionEvents": [
+              "onCommand:keilUtility.selectTarget"
+            ]
+          },
+          {
+            "id": "build",
+            "title": "%walkthrough.build%",
+            "description": "%walkthrough.build.help%",
+            "completionEvents": [
+              "onCommand:keilUtility.build"
+            ]
+          },
+          {
+            "id": "flash",
+            "title": "%walkthrough.flash%",
+            "description": "%walkthrough.flash.help%",
+            "completionEvents": [
+              "onCommand:keilUtility.flashOrBuild"
+            ]
+          }
+        ]
+      }
+    ]
+  }
 }

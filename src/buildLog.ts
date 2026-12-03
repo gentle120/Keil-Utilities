@@ -1,0 +1,129 @@
+import { resolveKeilPath } from './KeilProjectDocument';
+
+type Severity = 'error' | 'warning' | 'information';
+
+export interface BuildDiagnostic {
+    file: string;
+    line: number;
+    column: number;
+    severity: Severity;
+    code?: string;
+    message: string;
+}
+
+export type BuildSize = { kind: 'arm'; flash: number; ram: number }
+    | { kind: '8051'; data: string; xdata: number; code: number; extendedData?: number; constant?: number };
+
+export interface BuildReport {
+    diagnostics: BuildDiagnostic[];
+    messages: string[];
+    compiler?: { version: string; path?: string };
+    errors: number;
+    warnings: number;
+    hasTotals: boolean;
+    size?: BuildSize;
+}
+
+const messageLimit = 12;
+const messageLength = 512;
+const diagnosticPrefix = /^(?:"?(?:[a-z]:)?[^:\r\n]+\.[a-z][a-z\d]*"?|arm(?:link|clang|cc)|clang|fromelf|(?:A|C|BL|LX|L|OH)51|(?:A|C|L)251)\s*:\s*/i;
+const unlocatedPattern = /^(?:\*+\s*)?(?:fatal error|error|warning)(?:\s+[a-z]+\d+[a-z]?)?\s*:\s*\S/i;
+const nativeStopPattern = /^\*+\s*(?:Target .{1,240} uses ARM-Compiler .{1,120} which is not available\.|Build aborted\.)$/i;
+const legacyLinkerPattern = /^(?:\*+\s*)?(?:error|warning)\s+L\d+\s*:/i;
+const legacyContinuation = /^\s+(?:ADDRESS|FILE|FUNCTION|LENGTH|MODULE|SECTION|SEGMENT|SIZE|SPACE|SYMBOL)\s*:/i;
+
+function boundedMessage(message: string) {
+    return message.length <= messageLength ? message : `${message.slice(0, messageLength - 3)}...`;
+}
+
+function unlocatedHeadline(line: string) {
+    const headline = line.replace(diagnosticPrefix, '');
+    return unlocatedPattern.test(headline) || nativeStopPattern.test(headline) ? headline : undefined;
+}
+
+function nativeCompiler(line: string): BuildReport['compiler'] {
+    const banner = /^(?:\*+\s*)?Using Compiler\s+(['"])(.{1,80}?)\1/i.exec(line);
+    if (banner) {
+        const folder = /^\s*,\s*folder:\s*(['"])(.{1,512})\1\s*$/i.exec(line.slice(banner[0].length));
+        return folder ? { version: banner[2], path: folder[2] } : { version: banner[2] };
+    }
+    const legacy = /^(?:C51|C251)\s+COMPILER\s+(V?\d+(?:\.\d+){1,3})\b/i.exec(line);
+    return legacy ? { version: legacy[1] } : undefined;
+}
+
+function findDiagnostic(root: string, line: string): BuildDiagnostic | 'unlocated' | undefined {
+    let file, location, column, severity, code, message;
+    const armcc = /^"([^"]+)",\s*line\s+(\d+):\s*(error|warning|remark|note):\s*(?:#([^\s:]+):\s*)?(.+)$/i.exec(line);
+    const clang = /^(.+?):(\d+)(?::(\d+))?:\s*(fatal error|error|warning|note):\s*(.+?)(?:\s+\[(-W[^\]]+)\])?$/i.exec(line);
+    const classic = /^(?:\*+\s*)?(error|warning)\s+(\w+)\s+in line\s+(\d+)\s+of\s+(.+?):\s+(.+)$/i.exec(line);
+    const parenthesis = /^(.+?)\((\d+)(?:,\s*(\d+))?\):\s*(error|warning|note)\s*(\w+)?\s*:\s*(.+)$/i.exec(line);
+    if (armcc) {
+        [, file, location, severity, code, message] = armcc;
+    } else if (clang) {
+        [, file, location, column, severity, message, code] = clang;
+    } else if (classic) {
+        [, severity, code, location, file, message] = classic;
+    } else if (parenthesis) {
+        [, file, location, column, severity, code, message] = parenthesis;
+    } else {
+        return;
+    }
+    const name = file.trim().replace(/^"(.*)"$/, '$1');
+    const row = Number(location);
+    const col = Number(column ?? 1);
+    const level = /error/i.test(severity) ? 'error' : /warning/i.test(severity) ? 'warning' : 'information';
+    if (!name || name.startsWith('<') || !Number.isSafeInteger(row) || !Number.isSafeInteger(col) || row < 1 || col < 1) {
+        return level === 'information' ? undefined : 'unlocated';
+    }
+    return {
+        file: resolveKeilPath(root, name), line: row - 1, column: col - 1,
+        severity: level, code, message: message.trim()
+    };
+}
+
+export function parseBuildLog(root: string, log: string): BuildReport {
+    const diagnostics: BuildDiagnostic[] = [];
+    const messages: string[] = [];
+    let compiler: BuildReport['compiler'];
+    let continuationIndex: number | undefined;
+    let size: BuildSize | undefined;
+    let totals: RegExpExecArray | null = null;
+    for (const raw of log.split(/\r\n|\r|\n/)) {
+        const message = raw.trimEnd();
+        const line = message.trimStart();
+        if (continuationIndex !== undefined && legacyContinuation.test(message)) {
+            const previous = messages[continuationIndex];
+            if (previous.length < messageLength) messages[continuationIndex] = boundedMessage(`${previous}\n${message}`);
+            continue;
+        }
+        continuationIndex = undefined;
+        const diagnostic = findDiagnostic(root, line);
+        if (diagnostic && diagnostic !== 'unlocated') {
+            diagnostics.push(diagnostic);
+        } else if (messages.length < messageLimit) {
+            const headline = diagnostic === 'unlocated' ? line : unlocatedHeadline(line);
+            if (headline) {
+                if (legacyLinkerPattern.test(headline)) continuationIndex = messages.length;
+                messages.push(boundedMessage(message));
+            }
+        }
+        compiler ??= nativeCompiler(line);
+        totals = /^"[^"]+"\s+-\s+(\d+)\s+error(?:\(s\)|s)?,\s*(\d+)\s+warning(?:\(s\)|s)?\.?$/i.exec(line) ?? totals;
+        const arm = /^\s*Program Size:\s*Code=(\d+)\s+RO-data=(\d+)\s+RW-data=(\d+)\s+ZI-data=(\d+)/i.exec(line);
+        const legacy = /^Program Size:\s*data=(\d+(?:\.\d+)?)(?:\s+edata\+hdata=(\d+))?\s+xdata=(\d+)(?:\s+const=(\d+))?\s+code=(\d+)/i.exec(line);
+        if (arm) {
+            const [, code, ro, rw, zi] = arm.map(Number);
+            size = { kind: 'arm', flash: code + ro + rw, ram: rw + zi };
+        } else if (legacy) {
+            const [, data, extendedData, xdata, constant, code] = legacy;
+            size = { kind: '8051', data, xdata: Number(xdata), code: Number(code) };
+            if (extendedData !== undefined) size.extendedData = Number(extendedData);
+            if (constant !== undefined) size.constant = Number(constant);
+        }
+    }
+    return {
+        diagnostics, messages, compiler, size, hasTotals: totals !== null,
+        errors: Math.max(Number(totals?.[1] ?? 0), diagnostics.filter(entry => entry.severity === 'error').length),
+        warnings: Math.max(Number(totals?.[2] ?? 0), diagnostics.filter(entry => entry.severity === 'warning').length)
+    };
+}

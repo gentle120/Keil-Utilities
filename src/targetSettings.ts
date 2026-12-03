@@ -1,0 +1,287 @@
+import { randomBytes } from 'crypto';
+import { dirname } from 'path';
+import * as vscode from 'vscode';
+import { keilPathKey, KeilTarget } from './KeilProjectDocument';
+import { InvalidNativeOption } from './nativeTargetOptions';
+import type { ProjectEdit, ProjectSnapshot } from './projectFiles';
+import { projectSourceRoot } from './projectRoots';
+import { hasIncludeDirectory, previewSettingsPath, settingsDirectory, SettingsPathKind } from './settingsPaths';
+import { targetSettingsHtml } from './targetSettingsHtml';
+import { Language, translate, uiStrings } from './strings';
+
+type Settings = Extract<ProjectEdit, { kind: 'settings' }>;
+export type SettingsSection = 'includePath' | 'paths' | 'memory';
+
+export class TargetSettingsConflict extends Error {}
+interface SettingsSource {
+    loaded(): { snapshot: ProjectSnapshot; target: KeilTarget };
+    advanceSnapshot(snapshot: ProjectSnapshot): void;
+    reload(): Promise<boolean>;
+    save(edit: Settings): Promise<void>;
+}
+const panels = new Map<string, {
+    panel: vscode.WebviewPanel;
+    projectKey: string;
+    targetName: string;
+    changed(snapshot?: ProjectSnapshot, mutedFrom?: ProjectSnapshot): void;
+    focus(section: SettingsSection): void;
+}>();
+
+function fields(input: unknown, names: string[]): Record<string, string> | undefined {
+    if (!input || typeof input !== 'object') return;
+    const result: Record<string, string> = {};
+    for (const name of names) {
+        const value = (input as Record<string, unknown>)[name];
+        if (typeof value !== 'string') return;
+        result[name] = value.trim();
+    }
+    return result;
+}
+
+function sameContent(a: ProjectSnapshot, b: ProjectSnapshot): boolean {
+    return keilPathKey(a.project.path) === keilPathKey(b.project.path) && a.projectBytes.equals(b.projectBytes) &&
+        (a.optionsBytes && b.optionsBytes ? a.optionsBytes.equals(b.optionsBytes) : a.optionsBytes === b.optionsBytes);
+}
+
+export function notifyTargetSettings(snapshot?: ProjectSnapshot, activeTarget?: string, mutedFrom?: ProjectSnapshot) {
+    const projectKey = snapshot && keilPathKey(snapshot.project.path);
+    for (const entry of panels.values()) {
+        entry.changed(entry.projectKey === projectKey && entry.targetName === activeTarget ? snapshot : undefined, mutedFrom);
+    }
+}
+
+export function showTargetSettings(extension: vscode.Uri, language: Language, source: SettingsSource,
+    section?: SettingsSection): void {
+    const { snapshot, target: initialTarget } = source.loaded();
+    const projectKey = keilPathKey(snapshot.project.path);
+    const key = `${projectKey}\0${initialTarget.name}`;
+    const existing = panels.get(key);
+    if (existing) {
+        existing.panel.reveal();
+        if (section) existing.focus(section);
+        return;
+    }
+    const t = (key: Parameters<typeof translate>[1]) => translate(language, key);
+    const media = vscode.Uri.joinPath(extension, 'media');
+    const icons = vscode.Uri.joinPath(extension, 'out', 'icons');
+    const panel = vscode.window.createWebviewPanel('keilUtility.settings', `${t('targetSettings')} · ${initialTarget.name}`,
+        { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media, icons] });
+    const webview = panel.webview;
+    const uri = (root: vscode.Uri, file: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, file)).toString();
+    let busy = false;
+    let browsing = false;
+    let ready = false;
+    let disposed = false;
+    let latest: ProjectSnapshot | undefined = snapshot;
+    let needsSync = false;
+    let deferred: object[] = [];
+
+    function post(message: object) {
+        if (disposed) return;
+        if (panel.visible) void webview.postMessage(message);
+        else {
+            deferred.push(message);
+            if (deferred.length > 20) deferred.shift();
+        }
+    }
+
+    function loadedSettings() {
+        const { snapshot: { project }, target } = source.loaded();
+        return {
+            language, text: uiStrings(language), project: project.name, path: project.path,
+            name: target.name, device: target.device, toolchain: target.toolchain, product: target.product,
+            compiler: target.controls, output: target.output,
+            native: target.native
+        };
+    }
+
+    function sendSettings() {
+        post({ type: 'settings', ...loadedSettings() });
+    }
+
+    function deliverChange() {
+        if (!ready || !panel.visible || busy || !needsSync) return;
+        needsSync = false;
+        const state = !latest ? 'unavailable' : source.loaded().snapshot === latest ? 'current' : 'changed';
+        void webview.postMessage({ type: 'projectState', state });
+    }
+
+    function focusSection() {
+        if (ready && panel.visible && section) {
+            void webview.postMessage({ type: 'focusSettings', section });
+            section = undefined;
+        }
+    }
+
+    async function previewPaths(message: { revision?: unknown; paths?: unknown; useTargetMemory?: unknown }) {
+        const { revision, paths } = message;
+        if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || !paths ||
+            typeof paths !== 'object' || Array.isArray(paths)) return;
+        const { snapshot: { project }, target } = source.loaded();
+        const root = dirname(project.path);
+        const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.path));
+        const trustedRoots = [root, projectSourceRoot(project.path)];
+        if (folder?.uri.scheme === 'file') trustedRoots.push(folder.uri.fsPath);
+        const savedLayout = target.native.memory.flatMap(group => group.fields).find(field => field.id === 'useTargetMemory')?.value;
+        const useTargetMemory = typeof message.useTargetMemory === 'boolean' ? message.useTargetMemory : savedLayout;
+        const kinds = new Map<string, SettingsPathKind>();
+        if (target.controls) kinds.set('includePath', 'paths');
+        if (target.output) kinds.set('directory', 'directory');
+        for (const { id, kind } of target.native.paths) {
+            if (kind === 'paths' || kind === 'directory' || kind === 'file') kinds.set(id, kind);
+        }
+        const previews = await Promise.all([...kinds].flatMap(([id, kind]) => {
+            const value = (paths as Record<string, unknown>)[id];
+            if (typeof value !== 'string' || value.length > 65_536) return [];
+            const inactive = target.product === 'ARM' && id === 'linkerFile' && useTargetMemory === true;
+            const check = vscode.workspace.isTrusted && kind !== 'directory' && !inactive;
+            return [previewSettingsPath(root, value, kind, check, trustedRoots).then(entries => [id, entries] as const)];
+        }));
+        if (!disposed) void webview.postMessage({ type: 'pathPreviews', revision, fields: Object.fromEntries(previews) });
+    }
+
+    async function browse(message: { field?: unknown; includePaths?: unknown }) {
+        const { field } = message;
+        const { snapshot: loaded, target } = source.loaded();
+        const native = target.native.paths.find(entry => entry.id === field);
+        const list = field === 'includePath' ? !!target.controls : native?.kind === 'paths';
+        const directory = field === 'directory' ? !!target.output : native?.kind === 'directory';
+        const file = native?.kind === 'file';
+        if (browsing || (!list && !directory && !file)) return;
+        browsing = true;
+        try {
+            const root = dirname(loaded.project.path);
+            const selected = (await vscode.window.showOpenDialog({
+                canSelectFolders: !file, canSelectFiles: file, canSelectMany: false,
+                defaultUri: vscode.Uri.file(projectSourceRoot(loaded.project.path))
+            }))?.[0];
+            if (disposed || busy || source.loaded().snapshot !== loaded || selected?.scheme !== 'file') return;
+            if (list) {
+                const saved = field === 'includePath' ? target.controls?.includePath : native?.value;
+                const paths = typeof message.includePaths === 'string' ? message.includePaths : String(saved ?? '');
+                if (hasIncludeDirectory(root, paths, selected.fsPath)) return;
+            }
+            const format = file ? 'linkerFile' : directory ? 'directory' : 'includePath';
+            if (panel.visible) void webview.postMessage({ type: 'picked', field, value: settingsDirectory(root, selected.fsPath, format) });
+        } catch {
+            if (!disposed) void vscode.window.showErrorMessage(t(file ? 'browseFileFailed' : 'browseFolderFailed'));
+        } finally {
+            browsing = false;
+        }
+    }
+
+    const listener = webview.onDidReceiveMessage(async message => {
+        if (message?.action === 'ready') {
+            ready = true;
+            sendSettings();
+            focusSection();
+            deliverChange();
+            return;
+        }
+        if (!ready) return;
+        if (message?.action === 'previewPaths') {
+            await previewPaths(message);
+            return;
+        }
+        if (busy) return;
+        if (message?.action === 'browse') {
+            await browse(message);
+        } else if (message?.action === 'reload') {
+            busy = true;
+            try {
+                if (message.dirty === true) {
+                    const discard = t('settingsDiscardAndReload');
+                    const selected = await vscode.window.showWarningMessage(t('settingsDiscardDraft'), { modal: true }, discard);
+                    if (selected !== discard) {
+                        post({ type: 'reloadCancelled' });
+                        return;
+                    }
+                }
+                if (disposed) return;
+                if (await source.reload()) {
+                    if (source.loaded().snapshot === latest) needsSync = false;
+                    sendSettings();
+                } else post({ type: 'result', label: t('settingsChanged'), unavailable: true });
+            } catch (error) {
+                post({ type: 'result', label: error instanceof Error ? error.message : t('settingsChanged'), unavailable: true });
+            } finally {
+                busy = false;
+                deliverChange();
+            }
+        } else if (message?.action === 'save') {
+            busy = true;
+            try {
+                const { snapshot: loaded, target } = source.loaded();
+                if (latest !== loaded) throw new TargetSettingsConflict(t('settingsChanged'));
+                const compiler = fields(message.compiler, ['includePath', 'define', 'undefine', 'misc']);
+                const output = fields(message.output, ['directory', 'name']);
+                if ((target.controls && !compiler) || (target.output && (!output || typeof message.output.hex !== 'boolean'))) {
+                    throw new Error(t('invalidSettings'));
+                }
+                const edit: Settings = { kind: 'settings' };
+                if (target.controls && compiler) {
+                    const { includePath, define, undefine, misc } = compiler;
+                    if (includePath !== target.controls.includePath || define !== target.controls.define ||
+                        undefine !== target.controls.undefine || misc !== (target.controls.misc ?? '')) {
+                        edit.compiler = { includePath, define, undefine, misc };
+                    }
+                }
+                if (target.output && output) {
+                    const { directory, name } = output;
+                    const hex = message.output.hex;
+                    if (directory !== target.output.directory || name !== target.output.name || hex !== target.output.hex) {
+                        edit.output = { directory, name, hex };
+                    }
+                }
+                if (message.native !== undefined) {
+                    if (!message.native || typeof message.native !== 'object' || Array.isArray(message.native)) {
+                        throw new InvalidNativeOption(t('nativeOptionInvalid'));
+                    }
+                    edit.native = message.native;
+                }
+                await source.save(edit);
+                post({ type: 'result', label: t('settingsSaved'), success: true, settings: loadedSettings() });
+            } catch (error) {
+                const label = error instanceof InvalidNativeOption ? t('nativeOptionInvalid') :
+                    error instanceof Error ? error.message : t('invalidSettings');
+                post({ type: 'result', label, conflict: error instanceof TargetSettingsConflict });
+            } finally {
+                busy = false;
+                deliverChange();
+            }
+        }
+    });
+    const visibility = panel.onDidChangeViewState(() => {
+        if (!panel.visible) return;
+        for (const message of deferred) void webview.postMessage(message);
+        deferred = [];
+        deliverChange();
+        focusSection();
+    });
+    panel.onDidDispose(() => {
+        disposed = true;
+        listener.dispose();
+        visibility.dispose();
+        panels.delete(key);
+    });
+    panels.set(key, {
+        panel, projectKey, targetName: initialTarget.name,
+        changed(next, mutedFrom) {
+            if (next === latest) return;
+            const loaded = source.loaded().snapshot;
+            if (next && (loaded === mutedFrom || sameContent(loaded, next))) source.advanceSnapshot(next);
+            latest = next;
+            needsSync = true;
+            deliverChange();
+        },
+        focus: next => { section = next; focusSection(); }
+    });
+    webview.html = targetSettingsHtml({
+        nonce: randomBytes(24).toString('base64'), source: webview.cspSource, css: uri(media, 'target-settings.css'),
+        panelCss: webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', 'src', 'webview', 'shared', 'panel.css')).toString(),
+        js: uri(media, 'target-settings.js'), textJs: uri(media, 'settings-text.js'), saveIcon: uri(icons, 'save.svg'),
+        undoIcon: uri(icons, 'undo-2.svg'), folderOpenIcon: uri(icons, 'folder-open.svg'),
+        folderPlusIcon: uri(icons, 'folder-plus.svg'), chevronIcon: uri(icons, 'chevron-right.svg')
+    });
+}

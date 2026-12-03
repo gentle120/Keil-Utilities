@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "rootDir": ".",
+    "outDir": "out/webview",
+    "strict": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "sourceMap": false,
+    "declaration": false,
+    "types": []
+  },
+  "include": ["src/webview/**/*.ts", "src/report/protocol.ts"]
+}

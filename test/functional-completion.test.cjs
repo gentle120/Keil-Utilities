@@ -1,0 +1,317 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { createDebugConfiguration } = require('../out/src/debugConfig');
+const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const Module = require('node:module');
+const { EventEmitter } = require('node:events');
+
+const deletionCalls = [];
+const vscode = {
+    Uri: { file: fsPath => ({ scheme: 'file', fsPath }) },
+    TreeItem: class {
+        constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState; }
+    },
+    ThemeIcon: class { static File = {}; constructor(id) { this.id = id; } },
+    ThemeColor: class { constructor(id) { this.id = id; } },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    StatusBarAlignment: { Left: 1 },
+    EventEmitter: class {
+        events = new EventEmitter();
+        event = listener => {
+            this.events.on('change', listener);
+            return { dispose: () => this.events.off('change', listener) };
+        };
+        fire(value) { this.events.emit('change', value); }
+        dispose() { this.events.removeAllListeners(); }
+    },
+    workspace: {
+        textDocuments: [],
+        getWorkspaceFolder: uri => vscode.workspace.workspaceFolders?.find(folder => {
+            const relative = path.relative(folder.uri.fsPath, uri.fsPath);
+            return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+        }),
+        fs: {
+            delete: async (uri, options) => {
+                deletionCalls.push({ path: uri.fsPath, ...options });
+                await fs.rm(uri.fsPath, { recursive: options.recursive });
+            },
+            rename: async (from, to) => fs.rename(from.fsPath, to.fsPath)
+        }
+    },
+    window: {
+        showQuickPick: async items => items[1],
+        showInputBox: async () => 'renamed.c',
+        createTreeView: () => ({ dispose() {} }),
+        createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} })
+    }
+};
+const originalLoad = Module._load;
+let changeSourceOnDisk;
+let WorkbenchViews;
+try {
+    Module._load = function (request, parent, isMain) {
+        return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain);
+    };
+    ({ changeSourceOnDisk } = require('../out/src/sourceOperations'));
+    ({ WorkbenchViews } = require('../out/src/workbenchViews'));
+} finally {
+    Module._load = originalLoad;
+}
+const { readProjectSnapshot } = require('../out/src/projectFiles');
+
+const base = { targetName: 'Board', cwd: '/workspace/board', executable: '/workspace/board/Objects/board.axf' };
+
+test('new J-Link debug bindings keep the exact flash serial and transport', () => {
+    const config = createDebugConfiguration({
+        ...base, server: 'jlink', device: 'STM32F103C8', probe: '123456789', transport: 'jtag', speed: 1200
+    });
+    assert.equal(config.serialNumber, '123456789');
+    assert.equal(config.interface, 'jtag');
+    assert.deepEqual(config.serverArgs, ['-speed', '1200']);
+});
+
+test('new OpenOCD bindings pin the adapter before initialization and reuse the selected server', () => {
+    const config = createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: ['interface/cmsis-dap.cfg', 'target/stm32f1x.cfg'],
+        probe: 'DAP-123', transport: 'swd', speed: 4000, serverpath: '/tools/openocd'
+    });
+    assert.deepEqual(config.configFiles, ['target/stm32f1x.cfg']);
+    assert.deepEqual(config.openOCDPreConfigLaunchCommands, [
+        'source [find "interface/cmsis-dap.cfg"]', 'adapter serial "DAP-123"', 'transport select swd', 'adapter speed 4000'
+    ]);
+    assert.deepEqual(config.openOCDLaunchCommands, ['adapter serial "DAP-123"', 'adapter speed 4000'],
+        'the serial and speed are reapplied after target scripts override adapter defaults');
+    assert.equal(config.serverpath, '/tools/openocd');
+});
+
+test('OpenOCD debug binding rejects an empty configuration instead of sourcing undefined', () => {
+    assert.throws(() => createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: [], probe: 'DAP-123'
+    }), /configuration/i);
+});
+
+test('OpenOCD debug serial cannot inject a second Tcl command', () => {
+    assert.throws(() => createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: ['target/stm32f1x.cfg'], probe: '123}; shutdown; #'
+    }), /serial/i);
+});
+
+test('J-Link debug serial cannot select another command-line device', () => {
+    assert.throws(() => createDebugConfiguration({
+        ...base, server: 'jlink', device: 'STM32F103C8', probe: '123 -USB 456'
+    }), /serial/i);
+});
+
+test('new attach bindings reuse serial without adding firmware downloads', () => {
+    const config = createDebugConfiguration({
+        ...base, request: 'attach', server: 'jlink', device: 'STM32F103C8', probe: '123456789', transport: 'swd'
+    });
+    assert.equal(config.serialNumber, '123456789');
+    assert.deepEqual(config.loadFiles, []);
+});
+
+async function sourceFixture(t) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-source-operation-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    await fs.mkdir(path.join(root, 'src'));
+    const source = path.join(root, 'src', 'main.c');
+    await fs.writeFile(source, 'int main(void) { return 0; }\n');
+    const file = path.join(root, 'Board.uvprojx');
+    const xml = `<Project><Targets>${['Debug', 'Release'].map(name => `<Target><TargetName>${name}</TargetName>
+<TargetOption><TargetArmAds><Cads><VariousControls><IncludePath>.\\src</IncludePath></VariousControls></Cads></TargetArmAds></TargetOption>
+<Groups><Group><GroupName>Sources</GroupName><Files><File><FileName>main.c</FileName><FileType>1</FileType>
+<FilePath>.\\src\\main.c</FilePath></File></Files></Group></Groups></Target>`).join('')}</Targets></Project>`;
+    await fs.writeFile(file, xml);
+    const snapshot = await readProjectSnapshot(file);
+    vscode.workspace.workspaceFolders = [{ uri: vscode.Uri.file(root) }];
+    vscode.workspace.textDocuments = [];
+    return { root, source, file, snapshot, xml };
+}
+
+function workbench(state) {
+    const views = Object.create(WorkbenchViews.prototype);
+    views.state = () => state;
+    views.t = key => key;
+    return views;
+}
+
+test('source tree protects root and external disk actions without losing ordinary source operations', async t => {
+    const { root, snapshot } = await sourceFixture(t);
+    const external = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-external-source-'));
+    t.after(() => fs.rm(external, { recursive: true, force: true }));
+    vscode.workspace.workspaceFolders.push({ uri: vscode.Uri.file(external) });
+    const target = snapshot.project.targets[0];
+    target.groups.push({ name: 'External', files: [{ name: 'external.c', path: path.join(external, 'external.c'), type: 1 }] });
+    const views = workbench({ snapshot, target, revision: 1 });
+    const targetItem = views.activeProjectItems()[0];
+    const roots = views.activeProjectItems(targetItem);
+    const sourceRoot = roots.find(item => item.path === root);
+    const externalRoot = roots.find(item => item.path === external);
+    assert.equal(sourceRoot.contextValue, 'sourceDirectoryProtected');
+    assert.equal(externalRoot.contextValue, 'sourceDirectoryProtected');
+    const directory = views.activeProjectItems(sourceRoot)[0];
+    assert.equal(directory.contextValue, 'sourceDirectory');
+    assert.equal(views.activeProjectItems(directory)[0].contextValue, 'sourceFile');
+    assert.equal(views.activeProjectItems(externalRoot)[0].contextValue, 'sourceFileProtected');
+    target.groups.at(-1).files[0].excluded = true;
+    assert.equal(views.activeProjectItems(externalRoot)[0].contextValue, 'sourceFileExcludedProtected');
+});
+
+test('Utilities compiler action follows the shared compiler capability', () => {
+    const state = { target: { product: 'ARM', toolchain: 'AC6' }, installation: 'C:\\Keil\\UV4.exe',
+        windows: true, trusted: true, busy: false, canSelectCompiler: false };
+    const views = workbench(state);
+    const rows = () => {
+        const root = views.toolItems();
+        const group = root.find(item => item.id === 'toolGroup:environment');
+        return group ? [...root, ...views.toolItems(group)] : root;
+    };
+    const compiler = () => rows().find(item => item.id === 'keilTargetToolchain');
+    assert.equal(compiler().command, undefined);
+    state.canSelectCompiler = true;
+    assert.equal(compiler().command.command, 'keilUtility.selectCompiler');
+});
+
+test('Utilities tree keeps diagnostic commands attached across busy and idle updates', () => {
+    const state = { projects: [], revision: 7, windows: true, trusted: true, busy: false,
+        buildKind: 'ready', buildStatus: 'Ready', environment: [
+            { id: 'uv4', label: 'Keil uVision', status: 'missing' },
+            { id: 'compiler', label: 'Compiler', status: 'missing' }
+        ] };
+    const createTreeView = vscode.window.createTreeView;
+    let tools;
+    let views;
+    try {
+        vscode.window.createTreeView = (id, options) => {
+            if (id === 'keilUtility.tools') tools = options.treeDataProvider;
+            return createTreeView(id, options);
+        };
+        views = new WorkbenchViews(() => state, key => key);
+    } finally {
+        vscode.window.createTreeView = createTreeView;
+    }
+    try {
+        assert(tools, 'the real Utilities tree provider is registered');
+        const commands = [
+            ['environmentCheck', 'keilUtility.checkEnvironment'],
+            ['keilInstallationCheck', 'keilUtility.detectInstallation'],
+            ['keilInstallationFolder', 'keilUtility.configureInstallation'],
+            ['environment:uv4', 'keilUtility.configureInstallation'],
+            ['environment:compiler', 'keilUtility.configureInstallation']
+        ];
+        for (const busy of [false, true, false]) {
+            state.busy = busy;
+            views.update();
+            const root = tools.getChildren();
+            const group = root.find(item => item.id === 'toolGroup:environment');
+            const rows = group ? [...root, ...tools.getChildren(group)] : root;
+            for (const [id, command] of commands) {
+                const row = rows.find(item => item.id === id);
+                assert.equal(row?.command?.command, command, `${id} stays dispatchable while busy is ${busy}`);
+                assert.equal(row.command.arguments[0].revision, 7);
+            }
+        }
+    } finally {
+        views.dispose();
+    }
+});
+
+test('status-only updates preserve source tree handles until source or workspace context changes', async t => {
+    const { snapshot } = await sourceFixture(t);
+    const state = { snapshot, target: snapshot.project.targets[0], revision: 1, busy: false,
+        trusted: true, windows: true, buildKind: 'ready', buildStatus: 'Ready' };
+    let language = 'en';
+    const views = new WorkbenchViews(() => state, key => `${language}:${key}`);
+    t.after(() => views.dispose());
+    let changes = 0;
+    const listener = views.activeProjectTree.onDidChangeTreeData(() => changes++);
+    t.after(() => listener.dispose());
+
+    views.update();
+    assert.equal(changes, 1);
+    state.busy = true;
+    state.buildKind = 'running';
+    state.buildStatus = 'Building';
+    views.update();
+    state.busy = false;
+    state.buildKind = 'success';
+    views.update();
+    assert.equal(changes, 1, 'build and admission updates must not discard the row behind an open context menu');
+
+    state.revision++;
+    views.update();
+    assert.equal(changes, 2, 'native source edits refresh the tree');
+    state.target = snapshot.project.targets[1];
+    views.update();
+    assert.equal(changes, 3, 'switching targets refreshes the tree');
+    state.snapshot = { ...snapshot };
+    views.update();
+    assert.equal(changes, 4, 'reloading project metadata refreshes the tree');
+    language = 'zh-CN';
+    views.update();
+    assert.equal(changes, 5, 'changing language refreshes the labels');
+    vscode.workspace.workspaceFolders = [{ uri: { toString: () => 'file:///different-workspace' } }];
+    views.update();
+    assert.equal(changes, 6, 'workspace membership updates directory capabilities');
+    views.update(true);
+    assert.equal(changes, 7, 'explicit refresh rechecks physical directory capabilities');
+});
+
+test('disk deletion uses Trash and removes source membership from every target', async t => {
+    const { source, file, snapshot } = await sourceFixture(t);
+    const next = await changeSourceOnDisk(snapshot, snapshot.project.targets[0], source, 'file', false,
+        [snapshot], key => key, () => {});
+    assert(next);
+    assert.deepEqual(deletionCalls.at(-1), { path: source, recursive: false, useTrash: true });
+    assert.equal(await fs.stat(source).then(() => true, () => false), false);
+    const saved = await readProjectSnapshot(file);
+    assert(saved.project.targets.every(target => target.groups.every(group => group.files.length === 0)));
+});
+
+test('failed Trash operation restores the original native XML without deleting the source', async t => {
+    const { source, file, snapshot, xml } = await sourceFixture(t);
+    const remove = vscode.workspace.fs.delete;
+    vscode.workspace.fs.delete = async () => { throw new Error('Trash is unavailable'); };
+    try {
+        await assert.rejects(changeSourceOnDisk(snapshot, snapshot.project.targets[0], source, 'file', false,
+            [snapshot], key => key, () => {}), /sourceOperationFailed/);
+    } finally {
+        vscode.workspace.fs.delete = remove;
+    }
+    assert.equal(await fs.readFile(file, 'utf8'), xml);
+    assert.match(await fs.readFile(source, 'utf8'), /main/);
+});
+
+test('physical rename updates native source references in every target', async t => {
+    const { root, source, file, snapshot } = await sourceFixture(t);
+    const next = await changeSourceOnDisk(snapshot, snapshot.project.targets[0], source, 'file', true,
+        [snapshot], key => key, () => {});
+    assert(next);
+    assert.equal(await fs.stat(source).then(() => true, () => false), false);
+    assert.match(await fs.readFile(path.join(root, 'src', 'renamed.c'), 'utf8'), /main/);
+    const saved = await readProjectSnapshot(file);
+    assert(saved.project.targets.every(target => path.basename(target.groups[0].files[0].path) === 'renamed.c'));
+});
+
+test('dirty source buffers block a destructive operation before metadata is edited', async t => {
+    const { source, file, snapshot, xml } = await sourceFixture(t);
+    vscode.workspace.textDocuments = [{ isDirty: true, uri: vscode.Uri.file(source) }];
+    await assert.rejects(changeSourceOnDisk(snapshot, snapshot.project.targets[0], source, 'file', false,
+        [snapshot], key => key, () => {}), /sourceDirtyFile/);
+    assert.equal(await fs.readFile(file, 'utf8'), xml);
+    vscode.workspace.textDocuments = [];
+});
+
+test('a file changed during confirmation is not deleted and metadata is restored', async t => {
+    const { source, file, snapshot, xml } = await sourceFixture(t);
+    let checks = 0;
+    await assert.rejects(changeSourceOnDisk(snapshot, snapshot.project.targets[0], source, 'file', false,
+        [snapshot], key => key, () => {
+            if (++checks === 3) fsSync.appendFileSync(source, '/* a concurrent edit */');
+        }), /sourcePathChanged/);
+    assert.match(await fs.readFile(source, 'utf8'), /a concurrent edit/);
+    assert.equal(await fs.readFile(file, 'utf8'), xml);
+});

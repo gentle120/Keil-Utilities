@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<Project>
+  <Targets>
+    <Target>
+      <TargetName>Debug</TargetName>
+      <TargetOption><TargetArmAds/></TargetOption>
+      <Groups>
+        <Group>
+          <GroupName>Debug Sources</GroupName>
+          <Files><File><FileName>debug.c</FileName><FilePath>.\debug.c</FilePath></File></Files>
+        </Group>
+      </Groups>
+    </Target>
+    <Target>
+      <TargetName>Release</TargetName>
+      <TargetOption><TargetArmAds/></TargetOption>
+      <Groups>
+        <Group>
+          <GroupName>Release Sources</GroupName>
+          <Files><File><FileName>release.c</FileName><FilePath>.\release.c</FilePath></File></Files>
+        </Group>
+      </Groups>
+    </Target>
+  </Targets>
+</Project>

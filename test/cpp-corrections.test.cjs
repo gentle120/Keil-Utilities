@@ -1,0 +1,518 @@
+const assert = require('node:assert/strict');
+const { readdirSync } = require('node:fs');
+const fs = require('node:fs/promises');
+const Module = require('node:module');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { parseKeilProject } = require('../out/src/KeilProjectDocument');
+const { browsePaths, sourceConfiguration, targetConfiguration } = require('../out/src/intellisense');
+const { readKeilInstallation, toolchainEnvironment } = require('../out/src/keilInstallation');
+const { inspectSourceOptions } = require('../out/src/sourceOptions');
+
+const sourceOptionsView = (() => {
+    const load = Module._load;
+    try {
+        Module._load = function (request, ...args) {
+            return request === 'vscode' ? {} : load.call(this, request, ...args);
+        };
+        return require('../out/src/sourceOptionsView');
+    } finally {
+        Module._load = load;
+    }
+})();
+
+const root = path.resolve('Boards');
+const armOptions = body => `<TargetArmAds><Cads><VariousControls>${body}</VariousControls></Cads></TargetArmAds>`;
+const project = (file, name, options, groups = '', ac6 = true) => parseKeilProject(file,
+    `<Project><Targets><Target><TargetName>${name}</TargetName><uAC6>${+ac6}</uAC6>
+    <TargetOption>${options}</TargetOption><Groups>${groups}</Groups></Target></Targets></Project>`);
+const group = (files, controls = '', assemblerControls = '') => `<Group><GroupName>Native</GroupName>
+    <GroupOption><GroupArmAds><Cads><VariousControls>${controls}</VariousControls></Cads>
+    ${assemblerControls ? `<Aads><VariousControls>${assemblerControls}</VariousControls></Aads>` : ''}</GroupArmAds></GroupOption>
+    <Files>${files}</Files></Group>`;
+const source = (file, controls = '') => `<File><FilePath>${file}</FilePath>
+    <FileOption><FileArmAds><Cads><VariousControls>${controls}</VariousControls></Cads></FileArmAds></FileOption></File>`;
+const board = name => path.join(root, name, 'board.uvprojx');
+const uri = file => ({ fsPath: file, scheme: 'file', toString: () => file });
+
+function providerClass() {
+    const vscode = {
+        Uri: { file: uri, joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
+        workspace: {
+            isTrusted: true,
+            textDocuments: [],
+            fs: {
+                readFile: file => fs.readFile(file.fsPath).catch(error => {
+                    if (error.code === 'ENOENT') error.code = 'FileNotFound';
+                    throw error;
+                }),
+                createDirectory: folder => fs.mkdir(folder.fsPath, { recursive: true }),
+                writeFile: (file, bytes) => fs.writeFile(file.fsPath, bytes),
+                rename: async (file, destination, { overwrite }) => {
+                    if (overwrite) return fs.rename(file.fsPath, destination.fsPath);
+                    await fs.link(file.fsPath, destination.fsPath);
+                    await fs.unlink(file.fsPath);
+                },
+                delete: file => fs.unlink(file.fsPath)
+            },
+            getWorkspaceFolder: file => ['A', 'B'].map(name => path.join(root, name))
+                .filter(folder => file.fsPath.startsWith(folder + path.sep)).map(folder => ({ uri: uri(folder) }))[0]
+        }
+    };
+    const load = Module._load;
+    try {
+        Module._load = function (request, ...args) {
+            return request === 'vscode' ? vscode : load.call(this, request, ...args);
+        };
+        return require('../out/src/cppProvider').KeilCppProvider;
+    } finally {
+        Module._load = load;
+    }
+}
+
+test('a folder plan superseded while staging its C/C++ profile does not publish that profile', async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-cpp-plan-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const settings = path.join(directory, '.vscode');
+    await fs.mkdir(settings);
+    const folder = uri(directory);
+    const doc = await project(path.join(directory, 'board.uvprojx'), 'Native', armOptions('<Define>NATIVE_BOARD</Define>'));
+    const targets = [{ project: doc, target: doc.targets[0], tools: {} }];
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => targets);
+    let superseded = false;
+    const isCurrent = () => {
+        superseded ||= readdirSync(settings).length > 0;
+        return !superseded;
+    };
+
+    await provider.prepareNewFolders([folder], [folder], targets, isCurrent);
+    assert.deepEqual(await fs.readdir(settings), [], 'a superseded plan must not leave a profile or its temporary file');
+    assert(superseded, 'the plan became stale after its profile was staged');
+});
+
+test('the source root gets a C/C++ profile when MDK-ARM is already a separate workspace folder', async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-cpp-roots-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const metadata = path.join(directory, 'MDK-ARM');
+    await fs.mkdir(metadata);
+    const sourceFolder = uri(directory);
+    const doc = await project(path.join(metadata, 'board.uvprojx'), 'Native', armOptions('<Define>NATIVE_BOARD</Define>'));
+    const targets = [{ project: doc, target: doc.targets[0], tools: {} }];
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => targets);
+
+    await provider.prepareNewFolders([uri(metadata), sourceFolder], [sourceFolder], targets, () => true);
+    const { configurations } = JSON.parse(await fs.readFile(path.join(directory, '.vscode', 'c_cpp_properties.json'), 'utf8'));
+    assert.equal(configurations[0].configurationProvider, 'test.keil');
+    assert.deepEqual(configurations[0].defines, ['NATIVE_BOARD']);
+    assert.deepEqual(await fs.readdir(metadata), [], 'preparation writes only the new source root, not existing roots');
+});
+
+test('a separate MDK-ARM folder does not apply its C/C++ profile to a wider workspace ancestor', async t => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-cpp-ancestor-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const metadata = path.join(directory, 'Firmware', 'MDK-ARM');
+    await fs.mkdir(metadata, { recursive: true });
+    const ancestor = uri(directory);
+    const doc = await project(path.join(metadata, 'board.uvprojx'), 'Native', armOptions('<Define>NATIVE_BOARD</Define>'));
+    const targets = [{ project: doc, target: doc.targets[0], tools: {} }];
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => targets);
+
+    await provider.prepareNewFolders([uri(metadata), ancestor], [ancestor], targets, () => true);
+    assert.deepEqual(await fs.readdir(directory), ['Firmware'], 'preparing the board must not configure an unrelated ancestor');
+});
+
+test('the active target owns a shared translation unit even inside another project workspace folder', async () => {
+    const a = await project(board('A'), 'Active', armOptions('<Define>BOARD_A</Define>'),
+        group(source('../B/shared.c') + source('../Outside/only-a.c')));
+    const b = await project(board('B'), 'Other', armOptions('<Define>BOARD_B</Define>'), group(source('shared.c')));
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [a, b].map(project => ({
+        project, target: project.targets[0], tools: {}
+    })));
+    const files = [uri(path.join(root, 'B', 'shared.c')), uri(path.join(root, 'Outside', 'only-a.c'))];
+    assert.deepEqual((await provider.provideConfigurations(files)).map(row => row.configuration.defines),
+        [['BOARD_A'], ['BOARD_A']]);
+    const inspected = inspectSourceOptions(b, b.targets[0], { group: 0, file: 0 }, file => provider.sourceProjection(uri(file)));
+    assert.equal(inspected.projectPath, b.path);
+    assert.equal(inspected.target.controls.define, 'BOARD_B');
+    assert.equal(inspected.editor.projectPath, a.path);
+    assert.equal(inspected.editor.targetName, 'Active');
+    assert.deepEqual(inspected.editor.configuration.defines, ['BOARD_A']);
+});
+
+test('an explicit header owner takes precedence over an active project directory match', async () => {
+    const a = await project(board('A'), 'Active', armOptions('<Define>BOARD_A</Define>'));
+    const b = await project(board('B'), 'Other', armOptions('<Define>BOARD_B</Define>'),
+        group(source('../A/shared.h', '<Define>EXPLICIT_HEADER</Define>')));
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [a, b].map(project => ({
+        project, target: project.targets[0], tools: {}
+    })));
+    const [result] = await provider.provideConfigurations([uri(path.join(root, 'A', 'shared.h'))]);
+    assert.deepEqual(result.configuration.defines, ['BOARD_B', 'EXPLICIT_HEADER']);
+});
+
+test('the AC5 project claims an unlisted standalone header beside MDK-ARM', async () => {
+    const folder = path.join(root, 'A');
+    const file = path.join(folder, 'MDK-ARM', 'board.uvprojx');
+    const doc = await project(file, 'STM32F1', armOptions('<Define>STM32F103xB</Define>'), '', false);
+    const armccHeader = path.join(root, 'extension', 'keil-armcc-intellisense.h');
+    const toolchainInclude = path.join(root, 'Keil', 'ARMCC', 'include');
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [{
+        project: doc, target: doc.targets[0], tools: { armccHeader, toolchainInclude }
+    }]);
+    const header = uri(path.join(folder, 'Drivers', 'HAL', 'Inc', 'board_hal.h'));
+    const unrelated = uri(path.join(root, 'B', 'other.h'));
+    const [result, ...others] = await provider.provideConfigurations([header, unrelated]);
+    assert.equal(result?.uri, header);
+    assert.deepEqual(others, []);
+    assert.deepEqual(result.configuration, {
+        includePath: [path.dirname(file), toolchainInclude],
+        defines: ['STM32F103xB'],
+        compilerPath: '',
+        intelliSenseMode: 'clang-arm',
+        forcedInclude: [armccHeader]
+    });
+});
+
+test('a nested project match wins over the parent of MDK-ARM', async () => {
+    const folder = path.join(root, 'A');
+    const outer = await project(path.join(folder, 'MDK-ARM', 'board.uvprojx'), 'Active',
+        armOptions('<Define>OUTER_BOARD</Define>'));
+    const inner = await project(path.join(folder, 'SubBoard', 'board.uvprojx'), 'Nested',
+        armOptions('<Define>INNER_BOARD</Define>'));
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [outer, inner].map(project => ({
+        project, target: project.targets[0], tools: {}
+    })));
+    const [header] = await provider.provideConfigurations([uri(path.join(folder, 'SubBoard', 'Inc', 'board.h'))]);
+    assert.deepEqual(header.configuration.defines, ['INNER_BOARD']);
+});
+
+test('source options keeps both native row identities when IntelliSense uses an earlier duplicate', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const compiler = armOptions(`<IncludePath>Target INC</IncludePath><Define>LEVEL=0,TARGET</Define>
+        <Undefine>SUPPRESS</Undefine><MiscControls>--not-projected -mthumb</MiscControls>`);
+    const common = '<TargetCommonOption><IncludePath>Common INC</IncludePath><Cpu>CPUTYPE("Cortex-M4")</Cpu></TargetCommonOption>';
+    const first = group(source('src/shared.c', `<Define>FIRST_FILE</Define><Undefine>FIRST_GROUP</Undefine>
+        <MiscControls>-I"First File" -DFLAG=1</MiscControls>`), '<IncludePath>First Group</IncludePath><Define>LEVEL=1 FIRST_GROUP</Define>');
+    const second = group(source('other.c') + source('src/shared.c', `<IncludePath>Local File</IncludePath><Define>LEVEL=3,LOCAL_FILE</Define>
+        <Undefine>TARGET</Undefine><MiscControls>-mcpu=cortex-m33</MiscControls>`), `<IncludePath>Second Group</IncludePath>
+        <Define>LEVEL=2,SECOND_GROUP</Define><Undefine>IGNORED</Undefine><MiscControls>-DSECOND_MISC</MiscControls>`);
+    const doc = await project(file, 'Duplicate', common + compiler, first + second);
+    const [target] = doc.targets;
+    const armclang = path.join(root, 'Keil', 'armclang.exe');
+    const toolchainInclude = path.join(root, 'Keil', 'include');
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [{ project: doc, target, tools: { armclang, toolchainInclude } }]);
+    const resolveEditor = file => provider.sourceProjection(uri(file));
+    const inspected = inspectSourceOptions(doc, target, { group: 1, file: 1 }, resolveEditor);
+    const sourcePath = path.join(folder, 'src', 'shared.c');
+
+    assert.deepEqual(inspected, {
+        projectPath: file,
+        target: {
+            name: 'Duplicate', product: 'ARM', toolchain: 'AC6', projectIncludePath: 'Common INC',
+            controls: { includePath: 'Target INC', define: 'LEVEL=0,TARGET', undefine: 'SUPPRESS', misc: '--not-projected -mthumb' }
+        },
+        group: {
+            index: 1, name: 'Native',
+            controls: { includePath: 'Second Group', define: 'LEVEL=2,SECOND_GROUP', undefine: 'IGNORED', misc: '-DSECOND_MISC' }
+        },
+        file: {
+            index: 1, name: 'shared.c', path: sourcePath,
+            controls: { includePath: 'Local File', define: 'LEVEL=3,LOCAL_FILE', undefine: 'TARGET', misc: '-mcpu=cortex-m33' }
+        },
+        editor: {
+            projectPath: file,
+            targetName: 'Duplicate',
+            group: { index: 0, name: 'Native', fileIndex: 0 },
+            configuration: {
+                includePath: [folder, path.join(folder, 'Target INC'), path.join(folder, 'First Group'), path.join(folder, 'First File'),
+                    path.join(folder, 'Common INC'), toolchainInclude],
+                defines: ['LEVEL=1', 'TARGET', 'FIRST_FILE', 'FLAG=1'],
+                compilerPath: armclang,
+                compilerArgs: ['--target=arm-arm-none-eabi', '-mcpu=cortex-m4', '-mthumb', '-USUPPRESS', '-UFIRST_GROUP'],
+                intelliSenseMode: 'clang-arm'
+            }
+        }
+    });
+    const [supplied] = await provider.provideConfigurations([uri(sourcePath)]);
+    assert.deepEqual(inspected.editor.configuration, supplied.configuration);
+});
+
+test('group source options shows declarations without projecting an arbitrary member file', async () => {
+    const doc = await project(board('A'), 'Group scope', armOptions('<Define>BOARD</Define>'),
+        group(source('main.c', '<Define>FILE</Define>'), '<Define>GROUP</Define>'));
+    const inspected = inspectSourceOptions(doc, doc.targets[0], { group: 0 }, () => assert.fail('A group is not a URI'));
+    assert.equal(inspected.target.controls.define, 'BOARD');
+    assert.deepEqual(inspected.group, {
+        index: 0,
+        name: 'Native',
+        controls: { includePath: '', define: 'GROUP', undefine: '', misc: '' }
+    });
+    assert.equal(inspected.file, undefined);
+    assert.equal(inspected.editor, undefined);
+});
+
+test('source options rejects invalid native row indices without falling back to group scope', async () => {
+    const doc = await project(board('A'), 'Rows', armOptions(''), group(source('main.c')));
+    for (const reference of [{ group: -1 }, { group: 0.5 }, { group: 1 }, { group: 0, file: -1 }, { group: 0, file: 1 }]) {
+        assert.equal(inspectSourceOptions(doc, doc.targets[0], reference, () => assert.fail('Invalid row')), undefined);
+    }
+});
+
+test('source options preserves native declarations for a file with no editor projection', async () => {
+    const doc = await project(board('A'), 'Assembly', armOptions('<Define>BOARD</Define>'),
+        group(source('startup.s', '<MiscControls>native only</MiscControls>')));
+    const [target] = doc.targets;
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [{ project: doc, target, tools: {} }]);
+    const inspected = inspectSourceOptions(doc, target, { group: 0, file: 0 }, file => provider.sourceProjection(uri(file)));
+    assert.equal(inspected.file.name, 'startup.s');
+    assert.equal(inspected.file.controls.misc, 'native only');
+    assert.equal(inspected.editor, undefined);
+});
+
+test('source options reports parsed assembler controls at target, group, and file scope', async () => {
+    const targetOptions = `<TargetArmAds><Cads><VariousControls><Define>C_TARGET</Define></VariousControls></Cads>
+        <Aads><VariousControls><IncludePath>Target Asm</IncludePath><Define>ASM_TARGET</Define>
+        <Undefine>REMOVE_TARGET</Undefine><MiscControls>--target-asm</MiscControls></VariousControls></Aads></TargetArmAds>`;
+    const fileOptions = `<File><FilePath>startup.s</FilePath><FileOption><FileArmAds>
+        <Cads><VariousControls><Define>C_FILE</Define></VariousControls></Cads>
+        <Aads><VariousControls><IncludePath>File Asm</IncludePath><Define>ASM_FILE</Define>
+        <MiscControls>--file-asm</MiscControls></VariousControls></Aads>
+        </FileArmAds></FileOption></File>`;
+    const doc = await project(board('A'), 'Assembly', targetOptions,
+        group(fileOptions, '<Define>C_GROUP</Define>',
+            '<IncludePath>Group Asm</IncludePath><Undefine>REMOVE_ASM</Undefine>'));
+    const inspected = inspectSourceOptions(doc, doc.targets[0], { group: 0, file: 0 }, () => undefined);
+
+    assert.deepEqual(inspected.target.assemblerControls, {
+        includePath: 'Target Asm', define: 'ASM_TARGET', undefine: 'REMOVE_TARGET', misc: '--target-asm'
+    });
+    assert.deepEqual(inspected.group.assemblerControls, {
+        includePath: 'Group Asm', define: '', undefine: 'REMOVE_ASM', misc: ''
+    });
+    assert.deepEqual(inspected.file.assemblerControls, {
+        includePath: 'File Asm', define: 'ASM_FILE', undefine: '', misc: '--file-asm'
+    });
+
+    const rendered = sourceOptionsView.formatSourceOptionsInspection(inspected, key => key);
+    assert.match(rendered, /assemblerIncludePath: Target Asm/);
+    const sections = rendered.split('\nsourceOptionsAssembler\n');
+    assert.equal(sections.length, 4, 'target, group and file assembly options have separate labeled sections');
+    assert.match(sections[1], /assemblerIncludePath: Target Asm/);
+    assert.match(sections[1], /defines: ASM_TARGET/);
+    assert.match(sections[1], /undefines: REMOVE_TARGET/);
+    assert.match(sections[1], /compilerArguments: --target-asm/);
+    assert.match(sections[2], /assemblerIncludePath: Group Asm/);
+    assert.match(sections[2], /undefines: REMOVE_ASM/);
+    assert.match(sections[3], /assemblerIncludePath: File Asm/);
+    assert.match(sections[3], /defines: ASM_FILE/);
+    assert.match(sections[3], /compilerArguments: --file-asm/);
+});
+
+test('native paths and arguments project through target, group and file without losing order or overrides', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const common = '<TargetCommonOption><IncludePath>../Custom INC</IncludePath></TargetCommonOption>';
+    const compiler = armOptions(`<Define>OLD=0, EXISTING=1</Define><IncludePath>Board</IncludePath>
+        <MiscControls>-D TARGET=1 -DOLD=1 -I"Target Headers" --preinclude bogus.h</MiscControls>`);
+    const files = group(source('main.c', `<Define>FILE=1</Define>
+        <MiscControls>-U OLD -D OLD=3 -U GROUP -I"File Headers"</MiscControls>`),
+    `<Define>GROUP=0</Define><MiscControls>-DGROUP=1 -U EXISTING -DQUOTED="\\&quot;a b\\&quot;" -I ".\\Group Headers" -D OLD=2</MiscControls>`);
+    const [target] = (await project(file, 'Active', common + compiler, files)).targets;
+    const effective = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
+    assert.deepEqual(effective.defines, ['TARGET=1', 'QUOTED="a b"', 'FILE=1', 'OLD=3']);
+    const includes = [folder, path.join(folder, 'Board'), path.join(folder, 'Target Headers'),
+        path.join(folder, 'Group Headers'), path.join(folder, 'File Headers'), path.join(root, 'Custom INC')];
+    assert.deepEqual(effective.includePath, includes);
+    assert.deepEqual(new Set(browsePaths(folder, target, {})), new Set(includes));
+    assert.deepEqual(sourceConfiguration(folder, target, path.join(root, 'Custom INC', 'custom.h')).defines,
+        ['OLD=1', 'EXISTING=1', 'TARGET=1']);
+});
+
+test('AC6 probing uses the concrete CPU, including an explicit source override', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const armclang = path.join(root, 'Keil', 'ARMCLANG', 'bin', 'armclang.exe');
+    const env = { armclang, toolchainInclude: path.resolve(armclang, '../../include') };
+    const options = `<TargetCommonOption><Cpu>IRAM(0x20000000,0x10000) CPUTYPE("Cortex-M4")</Cpu></TargetCommonOption>
+        <TargetArmAds><ArmAdsMisc><AdsCpuType>"Cortex-M3"</AdsCpuType></ArmAdsMisc><Cads><VariousControls>
+        <MiscControls>-mfpu=fpv4-sp-d16 -mfloat-abi=hard</MiscControls></VariousControls></Cads></TargetArmAds>`;
+    const [target] = (await project(file, 'Known CPU', options,
+        group(source('secure.c', '<MiscControls>-mcpu cortex-m33</MiscControls>')))).targets;
+    const config = targetConfiguration(folder, target, env);
+    assert.equal(config.compilerPath, armclang);
+    assert.deepEqual(config.compilerArgs,
+        ['--target=arm-arm-none-eabi', '-mcpu=cortex-m4', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard']);
+    assert(sourceConfiguration(folder, target, path.join(folder, 'secure.c'), env).compilerArgs.includes('-mcpu=cortex-m33'));
+});
+
+test('only AC5 with local runtime headers uses ARMCC editor compatibility', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const armccHeader = path.join(root, 'extension', 'keil-armcc-intellisense.h');
+    const toolchainInclude = path.join(root, 'Keil', 'ARMCC', 'include');
+    const options = armOptions('<Define>BOARD=1</Define>');
+    const [ac5] = (await project(file, 'AC5', options, '', false)).targets;
+    const [ac6] = (await project(file, 'AC6', options)).targets;
+    assert.deepEqual(targetConfiguration(folder, ac5, { armccHeader, toolchainInclude }), {
+        includePath: [folder, toolchainInclude],
+        defines: ['BOARD=1'],
+        compilerPath: '',
+        intelliSenseMode: 'clang-arm',
+        forcedInclude: [armccHeader]
+    });
+    assert.equal(targetConfiguration(folder, ac5, { armccHeader }).forcedInclude, undefined);
+    assert.equal(targetConfiguration(folder, ac6, { armccHeader, toolchainInclude }).forcedInclude, undefined);
+});
+
+test('AC6 keeps its local includes without probing an unknown CPU as ARM7TDMI', async () => {
+    const folder = path.dirname(board('A'));
+    const env = { armclang: path.join(root, 'armclang.exe'), toolchainInclude: path.join(root, 'include') };
+    const [target] = (await project(board('A'), 'Unknown CPU',
+        armOptions('<MiscControls>--target=arm-arm-none-eabi</MiscControls>'))).targets;
+    const config = targetConfiguration(folder, target, env);
+    assert.equal(config.compilerPath, '');
+    assert.equal(config.compilerArgs, undefined);
+    assert(config.includePath.includes(env.toolchainInclude));
+});
+
+test('an explicit AC6 architecture permits probing when device CPU metadata is unavailable', async () => {
+    const folder = path.dirname(board('A'));
+    const armclang = path.join(root, 'armclang.exe');
+    const [target] = (await project(board('A'), 'Architecture',
+        armOptions('<MiscControls>-march armv8-m.main -U __EXAMPLE__</MiscControls>'))).targets;
+    const config = targetConfiguration(folder, target, { armclang });
+    assert.equal(config.compilerPath, armclang);
+    assert.deepEqual(config.compilerArgs, ['--target=arm-arm-none-eabi', '-march=armv8-m.main', '-U__EXAMPLE__']);
+});
+
+test('C51 and C251 keep their legacy configuration and configured local includes', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const legacyHeader = path.join(root, 'keil-8051-intellisense.h');
+    const toolchainInclude = path.join(root, 'Keil', 'INC');
+    for (const [tag, product] of [['51', 'C51'], ['251', 'C251']]) {
+        const [target] = (await project(file, product,
+            `<TargetCommonOption><IncludePath>Custom INC</IncludePath></TargetCommonOption><Target${tag}/>`,
+            group(source('main.c')), false)).targets;
+        const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'), { toolchainInclude, legacyHeader });
+        assert.deepEqual(config, {
+            includePath: [folder, path.join(folder, 'Custom INC'), toolchainInclude],
+            defines: [`__${product}__`],
+            compilerPath: '',
+            forcedInclude: [legacyHeader],
+            intelliSenseMode: 'gcc-x86',
+            standard: 'c89'
+        });
+    }
+});
+
+test('C51 and C251 add existing vendor headers after project includes without accepting path fragments', async t => {
+    const installation = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-vendor-headers-'));
+    t.after(() => fs.rm(installation, { recursive: true, force: true }));
+    const binary = path.join(installation, 'UV4');
+    await fs.mkdir(binary);
+    const executable = path.join(binary, 'UV4.exe');
+    await fs.writeFile(executable, '');
+    const tools = await readKeilInstallation(executable);
+    const file = board('A');
+    const folder = path.dirname(file);
+    for (const product of ['C51', 'C251']) {
+        const include = path.join(installation, product, 'INC');
+        const vendorInclude = path.join(include, 'Silicon Labs');
+        await fs.mkdir(path.join(vendorInclude, 'Nested'), { recursive: true });
+        await fs.mkdir(path.join(installation, product, 'Outside'));
+        for (const [vendor, installedInclude] of [['Silicon Labs', vendorInclude], ['Not installed', undefined],
+            ['Silicon Labs/Nested', undefined], ['../Outside', undefined], ['..\\Outside', undefined], ['..', undefined]]) {
+            const [target] = (await project(file, product, `<TargetCommonOption><Vendor>${vendor}</Vendor>
+                <IncludePath>Project Headers</IncludePath></TargetCommonOption><Target${product.slice(1)}/>`,
+                group(source('main.c')), false)).targets;
+            const expected = [folder, path.join(folder, 'Project Headers'), include];
+            if (installedInclude) expected.push(installedInclude);
+            const env = toolchainEnvironment(tools, target);
+            assert.deepEqual(sourceConfiguration(folder, target, path.join(folder, 'main.c'), env).includePath, expected, vendor);
+            assert.deepEqual(browsePaths(folder, target, env), expected, vendor);
+        }
+    }
+});
+
+test('C51 and C251 project native DEFINE and INCDIR directives through target, group and file options', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const compiler = (tag, controls) => `<${tag}><VariousControls>${controls}</VariousControls></${tag}>`;
+    for (const [tag, product, groupFileTag] of [['51', 'C51', '51'], ['251', 'C251', '251'], ['251', 'C251', '51']]) {
+        const options = `<Target${tag}>${compiler(product, `
+            <MiscControls>DEFINE (BOARD=1, BASE) INCDIR(".\\Board Headers";.\\Headers)</MiscControls>
+        `)}</Target${tag}>`;
+        const groups = `<Group><GroupName>Legacy sources</GroupName>
+            <GroupOption><Group${groupFileTag}>${compiler(product, `
+                <MiscControls>df(BOARD=2, GROUP) INCDIR(../Group)</MiscControls>
+            `)}</Group${groupFileTag}></GroupOption>
+            <Files><File><FilePath>main.c</FilePath><FileOption><File${groupFileTag}>${compiler(product, `
+                <Undefine>GROUP</Undefine><MiscControls>DEFINE(LOCAL=3) incdir(./Local)</MiscControls>
+            `)}</File${groupFileTag}></FileOption></File></Files>
+        </Group>`;
+        const [target] = (await project(file, product, options, groups, false)).targets;
+        const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
+        assert.deepEqual(config.defines, [`__${product}__`, 'BOARD=2', 'BASE', 'LOCAL=3']);
+        assert.deepEqual(config.includePath, [folder, path.join(folder, 'Board Headers'), path.join(folder, 'Headers'),
+            path.join(root, 'Group'), path.join(folder, 'Local')]);
+    }
+});
+
+test('C251 file includes replace group includes while target and inherited INCDIR arguments remain', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const compiler = controls => `<C251><VariousControls>${controls}</VariousControls></C251>`;
+    for (const scope of ['251', '51']) {
+        for (const [fileControls, includeFolders] of [
+            [undefined, ['Group', 'Target', 'TargetArgs', 'GroupArgs']],
+            ['', ['Target', 'TargetArgs', 'GroupArgs']],
+            ['<IncludePath>File</IncludePath><MiscControls>INCDIR(FileArgs)</MiscControls>',
+                ['File', 'Target', 'TargetArgs', 'GroupArgs', 'FileArgs']]
+        ]) {
+            const options = `<Target251>${compiler('<IncludePath>Target</IncludePath><Define>BOARD</Define>' +
+                '<MiscControls>INCDIR(TargetArgs)</MiscControls>')}</Target251>`;
+            const groups = `<Group><GroupName>Sources</GroupName><GroupOption><Group${scope}>` +
+                compiler('<IncludePath>Group</IncludePath><Define>GROUP</Define><MiscControls>INCDIR(GroupArgs)</MiscControls>') +
+                `</Group${scope}></GroupOption><Files><File><FilePath>main.c</FilePath>` +
+                (fileControls === undefined ? '' : `<FileOption><File${scope}>${compiler(fileControls)}</File${scope}></FileOption>`) +
+                '</File></Files></Group>';
+            const [target] = (await project(file, 'C251', options, groups, false)).targets;
+            const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
+            assert.deepEqual(config.includePath, [folder, ...includeFolders.map(name => path.join(folder, name))]);
+            assert.deepEqual(config.defines, ['__C251__', 'BOARD', 'GROUP']);
+        }
+    }
+});
+
+test('project parsing leaves unset listing directories blank and honors library-only output', async () => {
+    for (const options of [
+        '<ListingPath> </ListingPath><CreateLib>1</CreateLib>',
+        '<CreateExecutable>0</CreateExecutable>'
+    ]) {
+        const [target] = (await project(board('A'), 'Library',
+            '<TargetCommonOption><OutputName>board</OutputName>' + options + '</TargetCommonOption><TargetArmAds/>')).targets;
+        assert.equal(target.listing, undefined);
+        assert.equal(target.executableDisabled, true);
+        assert.equal(target.executable, undefined);
+    }
+});
+
+test('project parsing identifies targets that delegate native programming to an external tool', async () => {
+    for (const enabled of [true, false]) {
+        const [target] = (await project(board('A'), 'Board',
+            `<TargetArmAds/><Utilities><Flash1><UseExternalTool>${+enabled}</UseExternalTool></Flash1></Utilities>`)).targets;
+        assert.equal(target.externalFlash, enabled ? true : undefined);
+    }
+});

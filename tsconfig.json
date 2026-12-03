@@ -1,24 +1,20 @@
 {
-	"compilerOptions": {
-		"module": "commonjs",
-		"target": "es2018",
-		"outDir": "out",
-		"lib": [ "ES2018" ],
-		"sourceMap": true,
-		//"rootDir": "./",
-		"strict": true,   /* enable all strict type-checking options */
-		"types": ["node"], /* 引入 Node.js 类型定义 */
-		"moduleResolution": "node", /* 明确模块解析策略 */
-		"useUnknownInCatchVariables": false,
-		/* Additional Checks */
-		// "noImplicitReturns": true, /* Report error when not all code paths in function return a value. */
-		// "noFallthroughCasesInSwitch": true, /* Report errors for fallthrough cases in switch statement. */
-		// "noUnusedParameters": true,  /* Report errors on unused parameters. */
-	},
-	"exclude": [
-		"./test",
-		"src/html",
-		"node_modules",
-		".vscode-test"
-	]
+  "compilerOptions": {
+    "module": "commonjs",
+    "target": "es2022",
+    "rootDir": ".",
+    "outDir": "out",
+    "sourceMap": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/webview/**"
+  ]
 }

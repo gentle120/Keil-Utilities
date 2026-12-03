@@ -1,0 +1,464 @@
+import * as vscode from 'vscode';
+import { basename, dirname } from 'path';
+import { isDeepStrictEqual } from 'util';
+import { keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
+import { createDebugConfiguration, debugArtifactToCheck, debuggerExtensionId, DebugConnectionContext, DebugRequest,
+    DebugSelection, effectiveDebugConfiguration, LaunchDebugProfile, ProbeServer, pyOcdExecutableForPython,
+    resolveDebugSelection, SavedDebugProfile, savedDebugSelection, supportedDebugConfigurations } from './debugConfig';
+import { confirmOperation } from './projectCommands';
+import { DebugExportError, readDebugExport, writeDebugExport } from './debugExport';
+import { TextKey } from './strings';
+
+type Text = (key: TextKey, value?: string) => string;
+
+async function awaitUnlessCancelled<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T | undefined> {
+    if (!signal) return Promise.resolve(operation);
+    if (signal.aborted) return undefined;
+    let abort: (() => void) | undefined;
+    const cancelled = new Promise<undefined>(resolve => {
+        abort = () => resolve(undefined);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+    });
+    try {
+        return await Promise.race([Promise.resolve(operation), cancelled]);
+    } finally {
+        if (abort) signal.removeEventListener('abort', abort);
+    }
+}
+
+export interface TargetDebugStatus {
+    profile?: string;
+    source?: 'folder' | 'workspace' | 'probe';
+    issue?: 'extension' | 'configuration' | 'artifact';
+    reason?: string;
+}
+
+type DebugResult = 'started' | 'cancelled' | 'failed' | 'build';
+
+async function available(uri: vscode.Uri, signal?: AbortSignal): Promise<boolean> {
+    return awaitUnlessCancelled(vscode.workspace.fs.stat(uri), signal)
+        .then(stat => !!stat && !!(stat.type & vscode.FileType.File), () => false);
+}
+
+function launchProfiles(folder: vscode.WorkspaceFolder | undefined, request: DebugRequest): LaunchDebugProfile[] {
+    const config = vscode.workspace.getConfiguration('launch', folder?.uri).inspect<unknown[]>('configurations');
+    const hasWorkspaceFile = !!vscode.workspace.workspaceFile;
+    const folderConfigs = folder && (config?.workspaceFolderValue ?? (hasWorkspaceFile ? undefined : config?.workspaceValue));
+    const workspaceConfigs = hasWorkspaceFile ? config?.workspaceValue : undefined;
+    return [
+        ...supportedDebugConfigurations(Array.isArray(folderConfigs) ? folderConfigs : [], request)
+            .map(configuration => ({ scope: 'folder' as const, configuration })),
+        ...supportedDebugConfigurations(Array.isArray(workspaceConfigs) ? workspaceConfigs : [], request)
+            .map(configuration => ({ scope: 'workspace' as const, configuration }))
+    ];
+}
+
+function binding(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest, state: vscode.Memento) {
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.path));
+    const directory = dirname(project.path);
+    const key = `keilUtility.debugBinding:${JSON.stringify([keilPathKey(project.path), target.name, request])}`;
+    const saved = state.get<unknown>(key) ?? state.get<unknown>(`keilUtility.debug:${project.path}:${target.name}:${request}`);
+    return {
+        folder, directory, request, saved,
+        entries: () => launchProfiles(folder, request),
+        resolve: (selection: DebugSelection, entries?: readonly LaunchDebugProfile[]) => resolveDebugSelection(selection,
+            selection.kind === 'probe' ? [] : entries ?? launchProfiles(folder, request), request, target.executable, directory),
+        save: (selection: DebugSelection) => state.update(key, selection)
+    };
+}
+
+export function readTargetDebugConfiguration(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento): vscode.DebugConfiguration | undefined {
+    const current = binding(project, target, request, state);
+    const selection = savedDebugSelection(current.saved, request);
+    return selection ? current.resolve(selection)?.configuration : undefined;
+}
+
+const servers: Record<ProbeServer, string> = { jlink: 'J-Link', openocd: 'OpenOCD', pyocd: 'pyOCD' };
+function serverName(configuration: vscode.DebugConfiguration): string | undefined {
+    const server: unknown = effectiveDebugConfiguration(configuration).servertype;
+    return typeof server === 'string' && server.trim() ?
+        Object.hasOwn(servers, server) ? servers[server as ProbeServer] : server : undefined;
+}
+
+function targetArtifactCheck(configuration: vscode.DebugConfiguration, target: KeilTarget) {
+    const check = debugArtifactToCheck(configuration);
+    return {
+        check,
+        activeArtifact: check.kind === 'file' && !!target.executable && keilPathKey(check.path) === keilPathKey(target.executable)
+    };
+}
+
+export function readTargetDebugStatus(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento, artifacts: readonly string[], t: Text): TargetDebugStatus {
+    if (!vscode.extensions.getExtension(debuggerExtensionId)) return { issue: 'extension', reason: t('missingCortex') };
+    const current = binding(project, target, request, state);
+    const selection = savedDebugSelection(current.saved, request);
+    const resolved = selection && current.resolve(selection);
+    if (!resolved || !selection) return {
+        issue: 'configuration', reason: t(current.saved === undefined ? 'debugProfileRequired' : 'debugProfileUnavailable')
+    };
+    const { configuration } = resolved;
+    const profile = selection.kind === 'launch' ? configuration.name : serverName(configuration) ?? configuration.name;
+    const source = selection.kind === 'launch' ? selection.scope : 'probe';
+    const { check, activeArtifact } = targetArtifactCheck(configuration, target);
+    if (check.kind === 'missing') return { profile, source, issue: 'configuration', reason: t('missingArtifact') };
+    if (check.kind === 'file') {
+        if (artifacts.some(path => keilPathKey(path) === keilPathKey(check.path))) return { profile, source };
+        if (activeArtifact) return { profile, source, issue: 'artifact', reason: t('missingArtifact') };
+    }
+    return { profile, source, reason: t('debugArtifactUnverified') };
+}
+
+async function chooseExecutable(target: KeilTarget, directory: string, t: Text, signal?: AbortSignal): Promise<{
+    path: string; artifact: SavedDebugProfile['artifact'];
+} | undefined> {
+    if (target.executable) {
+        const use = { label: t('useArtifact', basename(target.executable)), description: target.executable };
+        const other = { label: t('pickArtifact'), description: '' };
+        const result = await awaitUnlessCancelled(vscode.window.showQuickPick([use, other], {
+            placeHolder: t('selectArtifact')
+        }), signal);
+        if (!result || result === use) {
+            return result ? { path: target.executable, artifact: 'target' } : undefined;
+        }
+    }
+    const file = (await awaitUnlessCancelled(vscode.window.showOpenDialog({
+        title: t('selectArtifact'), defaultUri: vscode.Uri.file(directory),
+        canSelectFiles: true, canSelectMany: false, filters: { [t('artifactType')]: ['axf', 'elf', 'out'] }
+    }), signal))?.[0];
+    return file?.scheme === 'file' ? { path: file.fsPath, artifact: 'custom' } : undefined;
+}
+
+async function configure(cwd: string, target: KeilTarget, request: DebugRequest, t: Text,
+    connection?: DebugConnectionContext, signal?: AbortSignal): Promise<SavedDebugProfile | undefined> {
+    const executable = await chooseExecutable(target, cwd, t, signal);
+    if (signal?.aborted) return;
+    if (!executable) {
+        return;
+    }
+    const base = { targetName: target.name, cwd, executable: executable.path, request };
+    const profile = (configuration: vscode.DebugConfiguration): SavedDebugProfile =>
+        ({ configuration, artifact: executable.artifact });
+    const picked = await awaitUnlessCancelled(vscode.window.showQuickPick(Object.entries(servers)
+        .map(([server, label]) => ({ label, server: server as ProbeServer })), { placeHolder: t('pickProbe') }), signal);
+    if (signal?.aborted) return;
+    let reuse = false;
+    if (picked && (!connection?.backend || connection.backend === picked.server) &&
+        (connection?.probe?.trim() || connection?.target?.trim() || connection?.configFiles?.length)) {
+        const choice = await awaitUnlessCancelled(vscode.window.showQuickPick([
+            { label: t('debugReuseFlash'), reuse: true,
+                description: [connection.backend, connection.target, connection.probe].filter(Boolean).join(' · ') },
+            { label: t('debugSeparateConnection'), reuse: false }
+        ], { placeHolder: t('debugConnectionChoice') }), signal);
+        if (signal?.aborted) return;
+        if (!choice) return;
+        reuse = choice.reuse;
+    }
+    if (picked?.server === 'pyocd') {
+        const python = connection?.python?.trim();
+        if (python) {
+            const executable = pyOcdExecutableForPython(python);
+            if (!executable) {
+                void vscode.window.showWarningMessage(t('flashPythonPath'));
+                return;
+            }
+            const exists = await available(vscode.Uri.file(executable), signal);
+            if (signal?.aborted) return;
+            if (!exists) {
+                void vscode.window.showWarningMessage(t('debugPyOcdExecutableMissing', executable));
+                return;
+            }
+        }
+        const targetId = (await awaitUnlessCancelled(vscode.window.showInputBox({
+            prompt: t('pyocdTarget'), value: reuse ? connection?.target || target.device : target.device
+        }), signal))?.trim();
+        if (signal?.aborted) return;
+        if (targetId) {
+            return profile(createDebugConfiguration({
+                ...base, server: 'pyocd', targetId, python,
+                ...(reuse && connection?.probe?.trim() && { probe: connection.probe.trim() })
+            }));
+        }
+    } else if (picked?.server === 'jlink') {
+        const value = (await awaitUnlessCancelled(vscode.window.showInputBox({
+            prompt: t('probeDevice'), value: reuse ? connection?.target || target.device : target.device
+        }), signal))?.trim();
+        if (signal?.aborted) return;
+        if (value) {
+            return profile(createDebugConfiguration({
+                ...base, server: 'jlink', device: value,
+                ...(reuse && { probe: connection?.probe, transport: connection?.transport, speed: connection?.speed })
+            }));
+        }
+    } else if (picked?.server === 'openocd') {
+        if (reuse && connection?.configFiles?.length) {
+            return profile(createDebugConfiguration({
+                ...base, server: 'openocd', configFiles: connection.configFiles,
+                probe: connection.probe, transport: connection.transport, speed: connection.speed,
+                adapter: connection.adapter, serverpath: connection.serverpath
+            }));
+        }
+        const files = await awaitUnlessCancelled(vscode.window.showOpenDialog({
+            title: t('openOcdFiles'), defaultUri: vscode.Uri.file(cwd), canSelectFiles: true, canSelectMany: true,
+            filters: { [t('cfgFiles')]: ['cfg'] }
+        }), signal);
+        if (signal?.aborted) return;
+        if (files?.length && files.every(file => file.scheme === 'file')) {
+            return profile(createDebugConfiguration({ ...base, server: 'openocd', configFiles: files.map(file => file.fsPath) }));
+        }
+    }
+}
+
+async function requireDebugger(t: Text, signal?: AbortSignal) {
+    if (signal?.aborted) return false;
+    if (vscode.extensions.getExtension(debuggerExtensionId)) return true;
+    const action = t('extensionDetails');
+    if (await awaitUnlessCancelled(vscode.window.showWarningMessage(t('missingCortex'), action), signal) !== action ||
+        signal?.aborted) {
+        return false;
+    }
+    await awaitUnlessCancelled(vscode.commands.executeCommand('extension.open', debuggerExtensionId), signal);
+    return false;
+}
+
+async function chooseProfile(current: ReturnType<typeof binding>, target: KeilTarget, t: Text, reason?: string,
+    connection?: DebugConnectionContext, signal?: AbortSignal):
+    Promise<DebugSelection | undefined> {
+    type Item = vscode.QuickPickItem & ({ action: 'select'; selection: DebugSelection } |
+        { action: 'new' } | { action: 'open'; uri: vscode.Uri });
+    const entries = current.entries();
+    const options = entries.flatMap<Item>(({ scope, configuration }) => {
+        const selection: DebugSelection = { kind: 'launch', scope, name: configuration.name };
+        if (!current.resolve(selection, entries)) return [];
+        const location = scope === 'folder' ? 'launch.json' : vscode.workspace.workspaceFile &&
+            basename(vscode.workspace.workspaceFile.path);
+        const description = [serverName(configuration), location].filter(Boolean).join(' · ');
+        return [{ label: configuration.name, description, action: 'select', selection }];
+    });
+    options.push({ label: t('newDebug'), action: 'new' });
+    if (current.folder) {
+        const uri = vscode.Uri.joinPath(current.folder.uri, '.vscode', 'launch.json');
+        if (await available(uri, signal)) options.push({ label: t('debugOpenLaunch'), action: 'open', uri });
+        if (signal?.aborted) return;
+    }
+    const title = t(current.request === 'launch' ? 'debugLaunch' : 'debugAttach');
+    const chosen: Item | undefined = await awaitUnlessCancelled(vscode.window.showQuickPick(options, {
+        title, placeHolder: reason ?? t('pickDebug')
+    }), signal);
+    if (signal?.aborted) return;
+    if (chosen?.action === 'select') return chosen.selection;
+    if (chosen?.action === 'open') {
+        const document = await awaitUnlessCancelled(vscode.workspace.openTextDocument(chosen.uri), signal);
+        if (!document || signal?.aborted) return;
+        await awaitUnlessCancelled(vscode.window.showTextDocument(document), signal);
+        return;
+    }
+    if (chosen?.action === 'new') {
+        const profile = await configure(current.directory, target, current.request, t, connection, signal);
+        if (signal?.aborted) return;
+        return profile && { kind: 'probe', profile };
+    }
+}
+
+export async function configureTargetDebug(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento, t: Text, beforeSave: () => Promise<void>, connection?: DebugConnectionContext): Promise<void> {
+    if (!await requireDebugger(t)) return;
+    const current = binding(project, target, request, state);
+    const chosen = await chooseProfile(current, target, t, undefined, connection);
+    if (!chosen) return;
+    await beforeSave();
+    if (!current.resolve(chosen)) {
+        void vscode.window.showWarningMessage(t('debugProfileChanged'));
+        return;
+    }
+    await current.save(chosen);
+}
+
+class DebugExportStateError extends Error {
+    constructor(readonly key: TextKey) {
+        super(key);
+    }
+}
+
+export async function exportTargetDebugProfile(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento, t: Text, beforeWrite: () => Promise<void>, beforeCommit?: () => void): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage(t('editTrust'));
+        return;
+    }
+    const current = binding(project, target, request, state);
+    if (!current.folder || current.folder.uri.scheme !== 'file') {
+        void vscode.window.showWarningMessage(t('debugExportLocal'));
+        return;
+    }
+    const selected = savedDebugSelection(current.saved, request);
+    const resolved = selected && current.resolve(selected);
+    if (!selected || !resolved) {
+        void vscode.window.showWarningMessage(t(current.saved === undefined ? 'debugProfileRequired' : 'debugProfileUnavailable'));
+        return;
+    }
+    const selection = structuredClone(selected);
+    const configuration = structuredClone(resolved.configuration);
+    const folder = current.folder.uri;
+    try {
+        const document = await readDebugExport(folder);
+        const names = new Set(document.names);
+        const preferred = `Keil Utility: ${target.name} (${request})`;
+        let suggested = preferred;
+        for (let suffix = 2; names.has(suggested); suffix++) suggested = `${preferred} (${suffix})`;
+        const validateInput = (value: string): string | undefined => {
+            const name = value.trim();
+            if (!name || /[\u0000-\u001f\u007f]/.test(value)) return t('debugExportNameInvalid');
+            if (names.has(name)) return t('debugExportDuplicate', name);
+            return undefined;
+        };
+        const entered = await vscode.window.showInputBox({
+            title: t(request === 'launch' ? 'debugExportLaunch' : 'debugExportAttach'),
+            prompt: t('debugExportName'), value: suggested, validateInput
+        });
+        if (entered === undefined) return;
+        const invalid = validateInput(entered);
+        if (invalid) {
+            void vscode.window.showErrorMessage(invalid);
+            return;
+        }
+        const checkSelection = () => {
+            if (!vscode.workspace.isTrusted) throw new DebugExportStateError('editTrust');
+            const latest = binding(project, target, request, state);
+            const latestSelection = savedDebugSelection(latest.saved, request);
+            if (latest.folder?.uri.toString() !== folder.toString() ||
+                !isDeepStrictEqual(latestSelection, selection) ||
+                !latestSelection || !isDeepStrictEqual(latest.resolve(latestSelection)?.configuration, configuration)) {
+                throw new DebugExportStateError('debugProfileChanged');
+            }
+        };
+        await writeDebugExport(document, { ...configuration, name: entered.trim() }, async () => {
+            checkSelection();
+            await beforeWrite();
+            checkSelection();
+        }, () => {
+            checkSelection();
+            beforeCommit?.();
+        });
+        void vscode.window.showInformationMessage(t('debugExported', document.uri.fsPath));
+    } catch (error) {
+        if (error instanceof DebugExportStateError) {
+            void vscode.window.showWarningMessage(t(error.key));
+        } else if (error instanceof DebugExportError) {
+            const keys: Record<DebugExportError['problem'], TextKey> = {
+                invalid: 'debugExportInvalid', dirty: 'debugExportDirty',
+                changed: 'debugExportChanged', duplicate: 'debugExportDuplicate'
+            };
+            const key = keys[error.problem];
+            void vscode.window.showErrorMessage(error.problem === 'invalid' || error.problem === 'duplicate'
+                ? t(key, error.value) : t(key));
+        } else {
+            throw error;
+        }
+    }
+}
+
+async function missingArtifact(configuration: vscode.DebugConfiguration, signal?: AbortSignal) {
+    const check = debugArtifactToCheck(configuration);
+    if (check.kind === 'missing') return true;
+    if (check.kind === 'file') return !await available(vscode.Uri.file(check.path), signal);
+    return false;
+}
+
+async function recoverArtifact(t: Text, canBuild: boolean, signal?: AbortSignal):
+    Promise<'configure' | 'build' | 'cancelled'> {
+    const configure = t('debugConfigure');
+    const build = t('debugBuildNow');
+    const result = await awaitUnlessCancelled(vscode.window.showWarningMessage(t('missingArtifact'),
+        ...(canBuild ? [build, configure] : [configure])), signal);
+    if (signal?.aborted) return 'cancelled';
+    return result === build ? 'build' : result === configure ? 'configure' : 'cancelled';
+}
+
+export async function startTargetDebug(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento, t: Text, beforeStart: () => Promise<void>, canBuild = false,
+    connection?: DebugConnectionContext, signal?: AbortSignal): Promise<DebugResult> {
+    if (signal?.aborted || !await requireDebugger(t, signal) || signal?.aborted) return 'cancelled';
+    const current = binding(project, target, request, state);
+    let selected = savedDebugSelection(current.saved, request);
+    let needsSave = false;
+    let choiceReason = current.saved === undefined ? undefined : t('debugProfileUnavailable');
+    for (;;) {
+        if (signal?.aborted) return 'cancelled';
+        let resolved = selected && current.resolve(selected);
+        if (!selected || !resolved) {
+            selected = await chooseProfile(current, target, t, choiceReason, connection, signal);
+            if (!selected || signal?.aborted) return 'cancelled';
+            resolved = current.resolve(selected);
+            if (!resolved) {
+                void vscode.window.showWarningMessage(t('debugProfileChanged'));
+                return 'cancelled';
+            }
+            needsSave = true;
+        }
+        const { configuration } = resolved;
+        const { activeArtifact } = targetArtifactCheck(configuration, target);
+        const missing = await missingArtifact(configuration, signal);
+        if (signal?.aborted) return 'cancelled';
+        if (missing) {
+            const recover = await recoverArtifact(t, canBuild && activeArtifact, signal);
+            if (signal?.aborted) return 'cancelled';
+            if (recover === 'build') {
+                if (needsSave) {
+                    await current.save(selected);
+                    if (signal?.aborted) return 'cancelled';
+                }
+                return 'build';
+            }
+            if (recover !== 'configure') return 'cancelled';
+            selected = undefined;
+            needsSave = false;
+            choiceReason = undefined;
+            continue;
+        }
+        const settings = effectiveDebugConfiguration(configuration);
+        const proceed = t(request === 'attach' ? 'attach' : 'debug');
+        const detail = [`${t(request === 'attach' ? 'debugAttach' : 'debugLaunch')}: ${configuration.name}`];
+        const server = serverName(configuration);
+        if (server) detail.push(server);
+        if (typeof settings.executable === 'string') detail.push(t('debugArtifact', settings.executable));
+        const loads = Array.isArray(settings.loadFiles) && settings.loadFiles.length;
+        if (loads) detail.push(t('debugConfiguredLoads', settings.loadFiles.join(', ')));
+        const warning = request === 'launch' || settings.preLaunchTask || loads ? t('debugMayFlash') : undefined;
+        const confirmed = await awaitUnlessCancelled(confirmOperation(t('debugConfirm', target.name), proceed,
+            t('cancelOperation'), detail.join(' · '), warning), signal);
+        if (!confirmed || signal?.aborted) return 'cancelled';
+        const disappeared = await missingArtifact(configuration, signal);
+        if (signal?.aborted) return 'cancelled';
+        if (disappeared) {
+            const recover = await recoverArtifact(t, canBuild && activeArtifact, signal);
+            if (signal?.aborted) return 'cancelled';
+            if (recover === 'build') {
+                if (needsSave) {
+                    await current.save(selected);
+                    if (signal?.aborted) return 'cancelled';
+                }
+                return 'build';
+            }
+            if (recover !== 'configure') return 'cancelled';
+            selected = undefined;
+            needsSave = false;
+            choiceReason = undefined;
+            continue;
+        }
+        await awaitUnlessCancelled(beforeStart(), signal);
+        if (signal?.aborted) return 'cancelled';
+        if (!isDeepStrictEqual(current.resolve(selected)?.configuration, configuration)) {
+            void vscode.window.showWarningMessage(t('debugProfileChanged'));
+            return 'cancelled';
+        }
+        if (needsSave) {
+            await current.save(selected);
+            if (signal?.aborted) return 'cancelled';
+        }
+        if (signal?.aborted) return 'cancelled';
+        return await vscode.debug.startDebugging(current.folder, configuration) ? 'started' : 'failed';
+    }
+}

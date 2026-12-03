@@ -1,0 +1,166 @@
+import type { KeilProduct } from './KeilProjectDocument';
+import { element, value, XmlNode } from './keilXml';
+import type { TextKey } from './strings';
+
+type Architecture = { product: KeilProduct; target: string; assembler: string };
+export type NativeValue = string | boolean;
+type FieldKind = 'paths' | 'directory' | 'file' | 'text' | 'address' | 'boolean' | 'choice';
+export interface NativeField {
+    id: string;
+    label: TextKey;
+    kind: FieldKind;
+    value: NativeValue;
+    choices?: { value: string; label: string }[];
+}
+type MemorySection = 'internalRom' | 'internalRam' | 'externalRom' | 'externalRam' | 'internalMemory' | 'externalMemory';
+interface MemoryGroup<T> {
+    name?: string;
+    section?: MemorySection;
+    fields: T[];
+}
+export interface NativeTargetOptions {
+    paths: NativeField[];
+    memory: MemoryGroup<NativeField>[];
+}
+
+interface Binding {
+    field: NativeField;
+    node: XmlNode;
+    tag: string;
+}
+
+const armRom = ['ROM1', 'ROM2', 'ROM3', 'IROM1', 'IROM2'];
+const armRam = ['RAM1', 'RAM2', 'RAM3', 'IRAM1', 'IRAM2'];
+const armEnabled = ['Ro1Chk', 'Ro2Chk', 'Ro3Chk', 'Ir1Chk', 'Ir2Chk', 'Ra1Chk', 'Ra2Chk', 'Ra3Chk', 'Im1Chk', 'Im2Chk'];
+const choices = (labels: string[]) => labels.map((label, i) => ({ value: String(i), label }));
+const c51Models = ['SMALL', 'COMPACT', 'LARGE'];
+const c251Models = ['TINY', 'XTINY', 'SMALL', 'XSMALL', 'LARGE'];
+const c251RomModels = ['SMALL', 'MEDIUM', 'COMPACT', 'LARGE', 'HUGE'];
+const legacyRegions = new Map([
+    ['IRO', 'IROM'], ['IRA', 'IRAM'], ['XRA', 'XRAM'], ['XRA512', 'XRAM2'], ['XRA513', 'XRAM3'],
+    ['IROM512', 'IROM2'], ['IROM513', 'IROM3'], ['IROM', 'IROM'], ['IRAM', 'IRAM'], ['XRAM', 'XRAM']
+]);
+
+function bind(node: XmlNode | undefined, tag: string, id: string, label: TextKey, kind: FieldKind,
+    choices?: NativeField['choices']): Binding[] {
+    if (!node) return [];
+    const raw = value(node, tag);
+    const initial = kind === 'boolean' ? (id === 'useTargetMemory' && node.name === 'LDads' ? raw !== '0' : raw === '1') : raw ?? '';
+    return [{ node, tag, field: { id, label, kind, value: initial, ...(choices && { choices }) } }];
+}
+
+function region(node: XmlNode, id: string) {
+    return [
+        ...bind(node, 'StartAddress', `${id}-start`, 'memoryStart', 'address'),
+        ...bind(node, 'Size', `${id}-size`, 'memorySize', 'address')
+    ];
+}
+
+function bindings(settings: XmlNode | undefined, architecture: Architecture) {
+    const { product, target, assembler } = architecture;
+    const arm = product === 'ARM';
+    const c251 = product === 'C251';
+    const own = element(settings, target);
+    const misc = element(own, arm ? 'ArmAdsMisc' : `${target}Misc`);
+    const store = element(misc, 'OnChipMemories');
+    const linker = element(own, arm ? 'LDads' : 'Lx51');
+    const paths = [
+        ...bind(element(own, assembler, 'VariousControls'), 'IncludePath', 'assemblerIncludePath', 'assemblerIncludePath', 'paths'),
+        ...bind(element(settings, 'TargetCommonOption'), 'ListingPath', 'listingDirectory', 'listingDirectory', 'directory'),
+        ...bind(linker, arm ? 'Misc' : 'MiscControls', 'linkerArguments', 'linkerArguments', 'text'),
+        ...bind(linker, arm ? 'ScatterFile' : 'LinkerCmdFile', 'linkerFile', arm ? 'scatterFile' : 'linkerCommandFile', 'file'),
+        ...(arm ? bind(linker, 'IncludeLibsPath', 'libraryPath', 'libraryPath', 'paths')
+            : bind(linker, 'useFile', 'useLinkerFile', 'useLinkerFile', 'boolean'))
+    ];
+    const memory: MemoryGroup<Binding>[] = [];
+    const globalOptions = [
+        ...bind(linker, arm ? 'umfTarg' : 'UseMemoryFromTarget', 'useTargetMemory', 'useTargetMemory', 'boolean'),
+        ...(arm && element(misc, 'StupSel') ? bind(misc, 'StupSel', 'memoryStartup', 'memoryStartup', 'choice',
+            armRom.map((label, i) => ({ value: String(2 ** i), label }))) : [])
+    ];
+    if (!arm) {
+        const rom = c251 ? 'uocRom' : 'UseOnchipRom';
+        const xram = c251 ? 'uocXRAM' : 'UseOnchipXram';
+        globalOptions.push(
+            ...bind(element(misc, 'MemoryModel') && misc, 'MemoryModel', 'memoryModel', 'memoryModel', 'choice',
+                choices(c251 ? c251Models : c51Models)),
+            ...bind(element(misc, 'RomSize') && misc, 'RomSize', 'romMode', 'romMode', 'choice',
+                choices(c251 ? c251RomModels : [...c51Models, 'D512K', 'D16M'])),
+            ...bind(element(misc, rom) && misc, rom, 'useOnChipRom', 'useOnChipRom', 'boolean'),
+            ...bind(element(misc, xram) && misc, xram, 'useOnChipXram', 'useOnChipXram', 'boolean')
+        );
+    }
+    if (globalOptions.length) memory.push({ fields: globalOptions });
+    if (arm) {
+        [...armRom, ...armRam].forEach((name, index) => {
+            const node = element(store, `OCR_RVCT${index + 1}`);
+            if (!node) return;
+            const ram = index >= armRom.length;
+            const internal = name.startsWith('I');
+            const section = ram ? (internal ? 'internalRam' : 'externalRam') : (internal ? 'internalRom' : 'externalRom');
+            memory.push({ name, section, fields: [
+                ...region(node, name),
+                ...bind(misc, armEnabled[index], `${name}-enabled`, 'memoryEnabled', 'boolean'),
+                ...(ram ? bind(misc, `NoZi${index - armRom.length + 1}`, `${name}-noInit`, 'memoryNoInit', 'boolean') : [])
+            ] });
+        });
+    } else {
+        for (const node of store?.children ?? []) {
+            const internal = legacyRegions.get(node.name);
+            if (!internal && !(c251 ? /^Ocm[1-6]$/ : /^Oc[rm][1-3]$/).test(node.name)) continue;
+            const index = node.name.slice(-1);
+            const name = internal ?? (c251 ? node.name : `${node.name.startsWith('Ocr') ? 'CODE' : 'XDATA'} ${index}`);
+            memory.push({ name, section: internal ? 'internalMemory' : 'externalMemory', fields: [
+                ...region(node, node.name),
+                ...(c251 && !internal ? bind(node, 'Type', `${node.name}-type`, 'memoryType', 'choice',
+                    [{ value: '0', label: 'RAM' }, { value: '1', label: 'ROM' }]) : [])
+            ] });
+        }
+    }
+    return { paths, memory };
+}
+
+export function readNativeTargetOptions(settings: XmlNode | undefined, architecture: Architecture): NativeTargetOptions {
+    const { paths, memory } = bindings(settings, architecture);
+    return {
+        paths: paths.map(({ field }) => field),
+        memory: memory.map(({ fields, ...group }) => ({ ...group, fields: fields.map(({ field }) => field) }))
+    };
+}
+
+export class InvalidNativeOption extends Error {}
+
+export function nativeTargetChanges(settings: XmlNode, architecture: Architecture, input: Partial<Record<string, NativeValue>>) {
+    const { paths, memory } = bindings(settings, architecture);
+    const byId = new Map([...paths, ...memory.flatMap(item => item.fields)].map(binding => [binding.field.id, binding]));
+    const result = new Map<XmlNode, Record<string, string>>();
+    for (const [id, next] of Object.entries(input)) {
+        const binding = byId.get(id);
+        if (!binding || next === undefined || typeof next !== typeof binding.field.value) {
+            throw new InvalidNativeOption('Invalid native Keil option.');
+        }
+        const { node, tag, field } = binding;
+        if (field.value === next) continue;
+        let raw: string;
+        if (typeof next === 'boolean') {
+            raw = next ? '1' : '0';
+        } else {
+            raw = next.trim();
+            if (field.kind === 'address') {
+                if (!/^(?:0x[0-9a-f]+|\d+)$/i.test(raw) || Number(raw) > 0xFFFFFFFF) {
+                    throw new InvalidNativeOption('Invalid Keil memory address or size.');
+                }
+                raw = /^0x/i.test(raw) ? `0x${raw.slice(2)}` : `0x${Number(raw).toString(16)}`;
+            }
+            if (field.choices && !field.choices.some(choice => choice.value === raw)) {
+                throw new InvalidNativeOption('Invalid Keil memory option.');
+            }
+            if (/[\u0000-\u001f]/.test(raw)) throw new InvalidNativeOption('Invalid native Keil option.');
+            if (field.kind === 'directory' && raw && !/[\\/]$/.test(raw)) raw += '\\';
+        }
+        const fields = result.get(node) ?? {};
+        fields[tag] = raw;
+        result.set(node, fields);
+    }
+    return result;
+}
