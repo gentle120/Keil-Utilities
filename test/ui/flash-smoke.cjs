@@ -38,6 +38,7 @@ const fixture = {
     const html = () => `<!doctype html><html><head><meta charset="utf-8">
         <link rel="stylesheet" href="${origin}/src/webview/shared/base.css">
         <link rel="stylesheet" href="${origin}/src/webview/shared/panel.css">
+        <style>:root { --vscode-font-size: 13px; }</style>
         </head><body class="ku-flash"><script type="module" src="${origin}/src/webview/flash/index.js"></script></body></html>`;
     const http = createServer((request, response) => {
         const url = decodeURIComponent((request.url ?? '/').split('?')[0]);
@@ -74,7 +75,7 @@ const fixture = {
     await page.waitForSelector('.ku-card');
     if (failures.length) console.error('page errors:', failures);
 
-    assert.equal(await page.locator('.ku-tab').count(), 5, 'five tabs');
+    assert.equal(await page.locator('.ku-tab').count(), 6, 'six tabs');
     assert.ok(await page.locator('.ku-card').count() >= 1, 'overview renders cards');
     await page.screenshot({ path: require('node:path').join(require('node:path').resolve(__dirname, '..', '..'), 'dist', 'validation', 'flash-debug-overview-dark.png') });
     assert.equal(await page.locator('button.ku-button-primary').count(), 1, 'one primary flash action');
@@ -96,9 +97,15 @@ const fixture = {
         message.action === 'setFlashBackend' && message.value === 'openocd')), 'backend change is posted');
     await page.screenshot({ path: require('node:path').join(require('node:path').resolve(__dirname, '..', '..'), 'dist', 'validation', 'flash-debug-flash-dark.png') });
     await page.locator('.ku-tab').nth(3).click();
+    await page.waitForSelector('.ku-card');
+    assert.ok(await page.locator('.ku-card').count() >= 2, 'probe tab renders probe and chip cards');
+    await page.screenshot({ path: require('node:path').join(require('node:path').resolve(__dirname, '..', '..'), 'dist', 'validation', 'flash-debug-probe-dark.png') });
+    await page.locator('.ku-tab').nth(4).click();
     await page.waitForSelector('.ku-debug-card');
     assert.equal(await page.locator('.ku-debug-card').count(), 2, 'launch and attach cards');
-    await page.locator('.ku-tab').nth(4).click();
+    assert.ok(await page.locator('button', { hasText: '一键调试' }).count() >= 1, 'quick debug action is offered');
+    await page.screenshot({ path: require('node:path').join(require('node:path').resolve(__dirname, '..', '..'), 'dist', 'validation', 'flash-debug-debug-dark.png') });
+    await page.locator('.ku-tab').nth(5).click();
     await page.waitForSelector('.ku-page .ku-card');
     assert.equal(await page.locator('.ku-card').count(), 1, 'output tab shows one card');
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

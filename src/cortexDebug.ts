@@ -379,7 +379,7 @@ async function recoverArtifact(t: Text, canBuild: boolean, signal?: AbortSignal)
 
 export async function startTargetDebug(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
     state: vscode.Memento, t: Text, beforeStart: () => Promise<void>, canBuild = false,
-    connection?: DebugConnectionContext, signal?: AbortSignal): Promise<DebugResult> {
+    connection?: DebugConnectionContext, signal?: AbortSignal, confirm = true): Promise<DebugResult> {
     if (signal?.aborted || !await requireDebugger(t, signal) || signal?.aborted) return 'cancelled';
     const current = binding(project, target, request, state);
     let selected = savedDebugSelection(current.saved, request);
@@ -427,9 +427,11 @@ export async function startTargetDebug(project: KeilProjectDocument, target: Kei
         const loads = Array.isArray(settings.loadFiles) && settings.loadFiles.length;
         if (loads) detail.push(t('debugConfiguredLoads', settings.loadFiles.join(', ')));
         const warning = request === 'launch' || settings.preLaunchTask || loads ? t('debugMayFlash') : undefined;
-        const confirmed = await awaitUnlessCancelled(confirmOperation(t('debugConfirm', target.name), proceed,
-            t('cancelOperation'), detail.join(' · '), warning), signal);
-        if (!confirmed || signal?.aborted) return 'cancelled';
+        if (confirm) {
+            const confirmed = await awaitUnlessCancelled(confirmOperation(t('debugConfirm', target.name), proceed,
+                t('cancelOperation'), detail.join(' · '), warning), signal);
+            if (!confirmed || signal?.aborted) return 'cancelled';
+        }
         const disappeared = await missingArtifact(configuration, signal);
         if (signal?.aborted) return 'cancelled';
         if (disappeared) {
@@ -461,4 +463,61 @@ export async function startTargetDebug(project: KeilProjectDocument, target: Kei
         if (signal?.aborted) return 'cancelled';
         return await vscode.debug.startDebugging(current.folder, configuration) ? 'started' : 'failed';
     }
+}
+
+/** Builds a cortex-debug configuration from the current flash profile and starts it without a wizard. */
+export async function startTargetDebugQuick(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
+    state: vscode.Memento, t: Text, beforeStart: () => Promise<void>, canBuild = false,
+    connection?: DebugConnectionContext, signal?: AbortSignal): Promise<DebugResult> {
+    if (!await requireDebugger(t, signal) || signal?.aborted) return 'cancelled';
+    if (!connection?.backend) {
+        void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
+        return 'cancelled';
+    }
+    if (!target.executable) {
+        void vscode.window.showWarningMessage(t('missingArtifact'));
+        return 'cancelled';
+    }
+    const base = { targetName: target.name, cwd: dirname(project.path), executable: target.executable, request };
+    let configuration: vscode.DebugConfiguration;
+    try {
+        if (connection.backend === 'pyocd') {
+            const targetId = connection.target?.trim() || target.device?.trim().toLowerCase();
+            if (!targetId) {
+                void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
+                return 'cancelled';
+            }
+            configuration = createDebugConfiguration({ ...base, server: 'pyocd', targetId,
+                ...(connection.probe?.trim() && { probe: connection.probe.trim() }), ...(connection.python && { python: connection.python }) });
+        } else if (connection.backend === 'openocd') {
+            const configFiles = connection.configFiles ?? [];
+            if (!configFiles.length) {
+                void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
+                return 'cancelled';
+            }
+            configuration = createDebugConfiguration({ ...base, server: 'openocd', configFiles,
+                ...(connection.probe?.trim() && { probe: connection.probe.trim() }), adapter: connection.adapter,
+                transport: connection.transport, speed: connection.speed, serverpath: connection.serverpath });
+        } else {
+            const device = connection.target?.trim() || target.device?.trim();
+            if (!device) {
+                void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
+                return 'cancelled';
+            }
+            configuration = createDebugConfiguration({ ...base, server: 'jlink', device,
+                ...(connection.probe?.trim() && { probe: connection.probe.trim() }),
+                transport: connection.transport, speed: connection.speed });
+        }
+    } catch (error) {
+        void vscode.window.showWarningMessage(error instanceof Error ? error.message : t('debugQuickNeedsProbe'));
+        return 'cancelled';
+    }
+    const current = binding(project, target, request, state);
+    const selection: DebugSelection = { kind: 'probe', profile: { configuration, artifact: 'target' } };
+    if (!current.resolve(selection)) {
+        void vscode.window.showWarningMessage(t('debugProfileChanged'));
+        return 'cancelled';
+    }
+    await current.save(selection);
+    return startTargetDebug(project, target, request, state, t, beforeStart, canBuild, connection, signal, false);
 }

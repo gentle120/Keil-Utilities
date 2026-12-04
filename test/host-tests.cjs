@@ -403,7 +403,7 @@ async function verifySourceOptionsEditing(project) {
     const { FlashPanel } = require('../out/src/flashPanel');
     const originalPrompt = commands.promptSourceControls;
     const originalUpdate = FlashPanel.prototype.update;
-    const originalChanged = KeilCppProvider.prototype.changed;
+    const originalSyncProperties = KeilCppProvider.prototype.syncProperties;
     const originalBytes = await fs.readFile(project);
     let operations;
     let provider;
@@ -413,9 +413,9 @@ async function verifySourceOptionsEditing(project) {
             operations = this.readState();
             return originalUpdate.call(this);
         };
-        KeilCppProvider.prototype.changed = function () {
+        KeilCppProvider.prototype.syncProperties = function () {
             provider = this;
-            return originalChanged.call(this);
+            return originalSyncProperties.call(this);
         };
         commands.promptSourceControls = async () => requested;
         await vscode.commands.executeCommand('keilUtility.refresh');
@@ -434,13 +434,13 @@ async function verifySourceOptionsEditing(project) {
         const target = updated.project.targets.find(target => target.name === operations.project.target);
         assert.equal(target.groups[0].files[0].controls.define, 'HOST_SOURCE_OPTION=1');
         assert(provider, 'source option save refreshes the C/C++ provider');
-        const projected = await provider.provideConfigurations([vscode.Uri.file(target.groups[0].files[0].path)]);
-        assert(projected[0].configuration.defines.includes('HOST_SOURCE_OPTION=1'),
+        const projected = provider.sourceProjection(vscode.Uri.file(target.groups[0].files[0].path));
+        assert(projected?.configuration.defines.includes('HOST_SOURCE_OPTION=1'),
             'saved per-file controls reach the live IntelliSense configuration');
     } finally {
         commands.promptSourceControls = originalPrompt;
         FlashPanel.prototype.update = originalUpdate;
-        KeilCppProvider.prototype.changed = originalChanged;
+        KeilCppProvider.prototype.syncProperties = originalSyncProperties;
         await fs.writeFile(project, originalBytes);
         await vscode.commands.executeCommand('keilUtility.refresh');
     }
@@ -457,7 +457,7 @@ async function verifyCmsisWithoutRteFiles(root, previous) {
     const header = path.join(deviceInclude, 'host_device.h');
     const configuration = vscode.workspace.getConfiguration('keilUtility');
     const previousRoots = configuration.inspect('cmsisPackRoots')?.globalValue;
-    const originalChanged = KeilCppProvider.prototype.changed;
+    const originalSyncProperties = KeilCppProvider.prototype.syncProperties;
     let provider;
     try {
         await fs.mkdir(deviceInclude, { recursive: true });
@@ -483,9 +483,9 @@ async function verifyCmsisWithoutRteFiles(root, previous) {
             const parsed = await readProjectSnapshot(project);
             assert(!parsed.project.targets[0].rte?.length, `${name} has no RTE file entries`);
         }
-        KeilCppProvider.prototype.changed = function () {
+        KeilCppProvider.prototype.syncProperties = function () {
             provider = this;
-            return originalChanged.call(this);
+            return originalSyncProperties.call(this);
         };
         await configuration.update('cmsisPackRoots', [packRoot], vscode.ConfigurationTarget.Global);
         for (const [name, project] of projects) {
@@ -493,9 +493,9 @@ async function verifyCmsisWithoutRteFiles(root, previous) {
             await vscode.commands.executeCommand('keilUtility.useProject', project);
             await vscode.commands.executeCommand('keilUtility.refresh');
             assert(provider, 'the controller refreshes the live C/C++ provider');
-            const projected = await provider.provideConfigurations([vscode.Uri.file(header)]);
-            assert.equal(projected.length, 1, `${name} supplies a configuration for its pack header`);
-            const config = projected[0].configuration;
+            const projected = provider.sourceProjection(vscode.Uri.file(header));
+            assert(projected, `${name} supplies a configuration for its pack header`);
+            const config = projected.configuration;
             assert(config.includePath.includes(deviceInclude), `${name} resolves its PDSC device includes`);
             for (const define of ['FOO=1', 'foo=1', 'MODE="Fast"', 'MODE="fast"']) {
                 assert(config.defines.includes(define), `${name} preserves the exact CMSIS definition ${define}`);
@@ -510,7 +510,7 @@ async function verifyCmsisWithoutRteFiles(root, previous) {
             }
         }
     } finally {
-        KeilCppProvider.prototype.changed = originalChanged;
+        KeilCppProvider.prototype.syncProperties = originalSyncProperties;
         await configuration.update('cmsisPackRoots', previousRoots, vscode.ConfigurationTarget.Global);
         await vscode.commands.executeCommand('keilUtility.useProject', previous);
         for (const [, project] of projects) await vscode.commands.executeCommand('keilUtility.exitProject', project);
@@ -530,7 +530,7 @@ async function verifyNativeCommandGuards(root, project, source) {
     const originalReadFile = fs.readFile;
     const originalAssert = projectFiles.assertProjectSnapshot;
     const originalUpdate = FlashPanel.prototype.update;
-    const originalChanged = KeilCppProvider.prototype.changed;
+    const originalSyncProperties = KeilCppProvider.prototype.syncProperties;
     const originalSaveDialog = vscode.window.showSaveDialog;
     const trustDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'isTrusted');
     const previousTrusted = vscode.workspace.isTrusted;
@@ -569,9 +569,9 @@ async function verifyNativeCommandGuards(root, project, source) {
             operations = this.readState();
             return originalUpdate.call(this);
         };
-        KeilCppProvider.prototype.changed = function () {
+        KeilCppProvider.prototype.syncProperties = function () {
             provider = this;
-            return originalChanged.call(this);
+            return originalSyncProperties.call(this);
         };
         projectFiles.assertProjectSnapshot = async (...args) => {
             await originalAssert(...args);
@@ -594,7 +594,7 @@ async function verifyNativeCommandGuards(root, project, source) {
         await vscode.commands.executeCommand('keilUtility.detectInstallation');
         await vscode.commands.executeCommand('keilUtility.buildFlash');
         assert(provider, 'the local compiler fixture refreshes the real C/C++ provider');
-        assert.equal((await provider.provideConfigurations([vscode.Uri.file(source)]))[0]?.configuration.compilerPath, compiler);
+        assert.equal(provider.sourceProjection(vscode.Uri.file(source))?.configuration.compilerPath, compiler);
         assert.equal(await compile(), true, 'a trusted source reaches the single-file execution boundary');
         assert.equal(await fs.readFile(spawned, 'utf8'), source);
         await fs.unlink(spawned);
@@ -696,7 +696,7 @@ async function verifyNativeCommandGuards(root, project, source) {
         fs.readFile = originalReadFile;
         projectFiles.assertProjectSnapshot = originalAssert;
         FlashPanel.prototype.update = originalUpdate;
-        KeilCppProvider.prototype.changed = originalChanged;
+        KeilCppProvider.prototype.syncProperties = originalSyncProperties;
         vscode.window.showSaveDialog = originalSaveDialog;
         if (trustDescriptor) Object.defineProperty(vscode.workspace, 'isTrusted', trustDescriptor);
         else delete vscode.workspace.isTrusted;
@@ -1315,7 +1315,7 @@ async function run() {
     try {
         await vscode.commands.executeCommand('keilUtility.discover');
         assert(controllerProvider, 'discovery updates the active IntelliSense provider');
-        const [header, shared] = await controllerProvider.provideConfigurations(discoveredFiles.map(vscode.Uri.file));
+        const [header, shared] = discoveredFiles.map(file => controllerProvider.sourceProjection(vscode.Uri.file(file)));
         assert(header?.configuration.defines.includes('DISCOVERED_OWNER'), 'discovery supplies explicit header ownership');
         assert(shared?.configuration.defines.includes('KEIL_GROUP'), 'the active target owns the shared source');
         assert.equal(await fs.readFile(alternateFile, 'utf8'), alternateBeforeDiscovery,

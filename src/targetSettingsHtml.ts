@@ -63,6 +63,9 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, baseCss, js, 
                         <h1 id="target" class="page-title"></h1>
                         <p id="metadata" class="page-subtitle"></p>
                     </div>
+                    <div class="ku-header-actions">
+                        <span id="settings-status" class="status status-info" hidden></span>
+                    </div>
                 </header>
                 <div id="disk-change" hidden>
                     <span id="disk-change-message" role="status"></span>
@@ -71,7 +74,7 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, baseCss, js, 
                 <div class="settings-tabs ku-tabbar" role="tablist" aria-label="Target options" data-aria="targetSettings">
                     ${([['compiler', 'compilerOptions'], ['paths', 'pathSettings'], ['memory', 'memorySettings'],
                         ['output', 'outputOptions']] as const).map(([id, label]) =>
-                        `<button id="${id}-tab" type="button" role="tab" aria-controls="${id}" aria-selected="false" tabindex="-1" data-text="${label}"></button>`).join('')}
+                        `<button id="${id}-tab" class="ku-tab" type="button" role="tab" aria-controls="${id}" aria-selected="false" tabindex="-1" data-text="${label}"></button>`).join('')}
                 </div>
                 <section id="compiler" role="tabpanel" aria-labelledby="compiler-tab" class="ku-card" hidden>
                     <div class="fields">${field('define', 'defines', 'definesHint', textarea('define', 3))
@@ -85,6 +88,7 @@ export function targetSettingsHtml({ nonce, source, css, panelCss, baseCss, js, 
                         }${field('name', 'outputName', 'outputNameHint', input('name', ' required'))}
                         <div id="output-paths"></div>
                         <p class="field-note" data-text="outputListingHint"></p>
+                        <div id="build-commands"></div>
                         <div class="field" data-field="hex">
                             <div class="field-heading">
                                 <div class="check"><input id="hex" name="hex" type="checkbox"><label for="hex" data-text="hex"></label></div>

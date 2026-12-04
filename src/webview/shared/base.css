@@ -245,23 +245,23 @@ code {
 }
 
 .status-banner.status-success {
-  background-color: color-mix(in srgb, var(--vscode-terminal-ansiGreen) 15%, var(--vscode-editor-background));
-  color: var(--vscode-terminal-ansiGreen);
+  background-color: color-mix(in srgb, var(--vscode-terminal-ansiGreen, #3fb950) 15%, var(--vscode-editor-background, #1e1e1e));
+  color: var(--vscode-terminal-ansiGreen, #3fb950);
 }
 
 .status-banner.status-warning {
-  background-color: color-mix(in srgb, var(--vscode-terminal-ansiYellow) 15%, var(--vscode-editor-background));
-  color: var(--vscode-terminal-ansiYellow);
+  background-color: color-mix(in srgb, var(--vscode-terminal-ansiYellow, #d29922) 15%, var(--vscode-editor-background, #1e1e1e));
+  color: var(--vscode-terminal-ansiYellow, #d29922);
 }
 
 .status-banner.status-error {
-  background-color: color-mix(in srgb, var(--vscode-terminal-ansiRed) 15%, var(--vscode-editor-background));
-  color: var(--vscode-terminal-ansiRed);
+  background-color: color-mix(in srgb, var(--vscode-terminal-ansiRed, #f85149) 15%, var(--vscode-editor-background, #1e1e1e));
+  color: var(--vscode-terminal-ansiRed, #f85149);
 }
 
 .status-banner.status-info {
-  background-color: color-mix(in srgb, var(--vscode-terminal-ansiBlue) 15%, var(--vscode-editor-background));
-  color: var(--vscode-terminal-ansiBlue);
+  background-color: color-mix(in srgb, var(--vscode-terminal-ansiBlue, #3794ff) 15%, var(--vscode-editor-background, #1e1e1e));
+  color: var(--vscode-terminal-ansiBlue, #3794ff);
 }
 
 /* ===================================================================

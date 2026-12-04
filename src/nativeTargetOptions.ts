@@ -21,6 +21,7 @@ interface MemoryGroup<T> {
 export interface NativeTargetOptions {
     paths: NativeField[];
     memory: MemoryGroup<NativeField>[];
+    commands: NativeField[];
 }
 
 interface Binding {
@@ -72,6 +73,18 @@ function bindings(settings: XmlNode | undefined, architecture: Architecture) {
         ...(arm ? bind(linker, 'IncludeLibsPath', 'libraryPath', 'libraryPath', 'paths')
             : bind(linker, 'useFile', 'useLinkerFile', 'useLinkerFile', 'boolean'))
     ];
+    // µVision BeforeMake / AfterMake each expose two user programs. Surface the first of each as a
+    // build command pair (enabled flag + command text); the second stays untouched.
+    const commands = (['BeforeMake', 'AfterMake'] as const).flatMap(block => {
+        const node = element(element(settings, 'TargetCommonOption'), block);
+        const before = block === 'BeforeMake';
+        return [
+            ...bind(node, 'RunUserProg1', before ? 'beforeBuildEnabled' : 'afterBuildEnabled',
+                before ? 'beforeBuildEnabled' : 'afterBuildEnabled', 'boolean'),
+            ...bind(node, 'UserProg1Name', before ? 'beforeBuildCommand' : 'afterBuildCommand',
+                before ? 'beforeBuildCommand' : 'afterBuildCommand', 'text')
+        ];
+    });
     const memory: MemoryGroup<Binding>[] = [];
     const globalOptions = [
         ...bind(linker, arm ? 'umfTarg' : 'UseMemoryFromTarget', 'useTargetMemory', 'useTargetMemory', 'boolean'),
@@ -117,22 +130,24 @@ function bindings(settings: XmlNode | undefined, architecture: Architecture) {
             ] });
         }
     }
-    return { paths, memory };
+    return { paths, memory, commands };
 }
 
 export function readNativeTargetOptions(settings: XmlNode | undefined, architecture: Architecture): NativeTargetOptions {
-    const { paths, memory } = bindings(settings, architecture);
+    const { paths, memory, commands } = bindings(settings, architecture);
     return {
         paths: paths.map(({ field }) => field),
-        memory: memory.map(({ fields, ...group }) => ({ ...group, fields: fields.map(({ field }) => field) }))
+        memory: memory.map(({ fields, ...group }) => ({ ...group, fields: fields.map(({ field }) => field) })),
+        commands: commands.map(({ field }) => field)
     };
 }
 
 export class InvalidNativeOption extends Error {}
 
 export function nativeTargetChanges(settings: XmlNode, architecture: Architecture, input: Partial<Record<string, NativeValue>>) {
-    const { paths, memory } = bindings(settings, architecture);
-    const byId = new Map([...paths, ...memory.flatMap(item => item.fields)].map(binding => [binding.field.id, binding]));
+    const { paths, memory, commands } = bindings(settings, architecture);
+    const byId = new Map([...paths, ...memory.flatMap(item => item.fields), ...commands]
+        .map(binding => [binding.field.id, binding]));
     const result = new Map<XmlNode, Record<string, string>>();
     for (const [id, next] of Object.entries(input)) {
         const binding = byId.get(id);

@@ -1,5 +1,4 @@
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path';
-import type { SourceFileConfiguration } from 'vscode-cpptools';
 import { KeilControls, KeilTarget, keilPathKey, resolveKeilPath } from './KeilProjectDocument';
 import { includeDirectoryLines } from './settingsPaths';
 
@@ -15,6 +14,16 @@ export interface EditorEnvironment {
         defines?: string[];
         forcedInclude?: string[];
     };
+}
+
+export interface SourceFileConfiguration {
+    includePath?: string[];
+    defines?: string[];
+    compilerPath?: string;
+    compilerArgs?: string[];
+    forcedInclude?: string[];
+    intelliSenseMode?: string;
+    standard?: string;
 }
 
 export interface SourceConfigurationProjection {

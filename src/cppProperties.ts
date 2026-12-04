@@ -65,8 +65,8 @@ function parseConfigurations(text: string) {
 }
 
 function isKeilProfile(entry: CppProfile | null, provider: string): entry is CppProfile & { name: string } {
-    if (entry?.configurationProvider !== provider || typeof entry.name !== 'string' ||
-        !/^Keil Utility(?: \(\d+\))?$/.test(entry.name)) return false;
+    if (!entry || typeof entry.name !== 'string' || !/^Keil Utility(?: \(\d+\))?$/.test(entry.name)) return false;
+    if (entry.configurationProvider !== undefined && entry.configurationProvider !== provider) return false;
     const { includePath, defines, compilerPath, cStandard, cppStandard, browse } = entry;
     const options = browse as Record<string, unknown> | undefined;
     // A user can select this provider on any profile, even one with the same name.
@@ -165,8 +165,8 @@ function insertEntry(text: string, entry: string | CppProfile, first = false) {
 
 export async function writeCppProperties(folder: vscode.Uri, provider: string, profile?: CppProfile,
     originals: readonly CppProfile[] = [], {
-        onlyIfMissing = false, isCurrent = () => true
-    }: { onlyIfMissing?: boolean; isCurrent?: () => boolean } = {}): Promise<string | undefined> {
+        onlyIfMissing = false, isCurrent = () => true, embedProvider = true
+    }: { onlyIfMissing?: boolean; isCurrent?: () => boolean; embedProvider?: boolean } = {}): Promise<string | undefined> {
     const directory = vscode.Uri.joinPath(folder, '.vscode');
     const uri = cppPropertiesUri(folder);
     const bytes = await readProperties(uri);
@@ -216,7 +216,7 @@ export async function writeCppProperties(folder: vscode.Uri, provider: string, p
             name = cppProfile;
             for (let suffix = 2; names.has(name); suffix++) name = `${cppProfile} (${suffix})`;
         }
-        entry = { name, configurationProvider: provider, ...profile };
+        entry = { name, ...(embedProvider ? { configurationProvider: provider } : {}), ...profile };
     }
     const keep = !!entry && index >= 0 && !external.some(position => position > index && !removed.has(position));
     if (index >= 0 && !keep) removed.add(index);

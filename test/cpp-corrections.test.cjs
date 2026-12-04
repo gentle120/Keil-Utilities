@@ -36,6 +36,13 @@ const source = (file, controls = '') => `<File><FilePath>${file}</FilePath>
 const board = name => path.join(root, name, 'board.uvprojx');
 const uri = file => ({ fsPath: file, scheme: 'file', toString: () => file });
 
+function projectConfigurations(provider, uris) {
+    return uris.flatMap(uri => {
+        const projection = provider.sourceProjection(uri);
+        return projection ? [{ uri, ...projection }] : [];
+    });
+}
+
 function providerClass() {
     const vscode = {
         Uri: { file: uri, joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
@@ -105,7 +112,7 @@ test('the source root gets a C/C++ profile when MDK-ARM is already a separate wo
 
     await provider.prepareNewFolders([uri(metadata), sourceFolder], [sourceFolder], targets, () => true);
     const { configurations } = JSON.parse(await fs.readFile(path.join(directory, '.vscode', 'c_cpp_properties.json'), 'utf8'));
-    assert.equal(configurations[0].configurationProvider, 'test.keil');
+    assert.equal(configurations[0].configurationProvider, undefined);
     assert.deepEqual(configurations[0].defines, ['NATIVE_BOARD']);
     assert.deepEqual(await fs.readdir(metadata), [], 'preparation writes only the new source root, not existing roots');
 });
@@ -134,7 +141,7 @@ test('the active target owns a shared translation unit even inside another proje
         project, target: project.targets[0], tools: {}
     })));
     const files = [uri(path.join(root, 'B', 'shared.c')), uri(path.join(root, 'Outside', 'only-a.c'))];
-    assert.deepEqual((await provider.provideConfigurations(files)).map(row => row.configuration.defines),
+    assert.deepEqual(projectConfigurations(provider, files).map(row => row.configuration.defines),
         [['BOARD_A'], ['BOARD_A']]);
     const inspected = inspectSourceOptions(b, b.targets[0], { group: 0, file: 0 }, file => provider.sourceProjection(uri(file)));
     assert.equal(inspected.projectPath, b.path);
@@ -152,7 +159,7 @@ test('an explicit header owner takes precedence over an active project directory
     const provider = new KeilCppProvider('test.keil', '', () => [a, b].map(project => ({
         project, target: project.targets[0], tools: {}
     })));
-    const [result] = await provider.provideConfigurations([uri(path.join(root, 'A', 'shared.h'))]);
+    const [result] = projectConfigurations(provider, [uri(path.join(root, 'A', 'shared.h'))]);
     assert.deepEqual(result.configuration.defines, ['BOARD_B', 'EXPLICIT_HEADER']);
 });
 
@@ -168,7 +175,7 @@ test('the AC5 project claims an unlisted standalone header beside MDK-ARM', asyn
     }]);
     const header = uri(path.join(folder, 'Drivers', 'HAL', 'Inc', 'board_hal.h'));
     const unrelated = uri(path.join(root, 'B', 'other.h'));
-    const [result, ...others] = await provider.provideConfigurations([header, unrelated]);
+    const [result, ...others] = projectConfigurations(provider, [header, unrelated]);
     assert.equal(result?.uri, header);
     assert.deepEqual(others, []);
     assert.deepEqual(result.configuration, {
@@ -190,7 +197,7 @@ test('a nested project match wins over the parent of MDK-ARM', async () => {
     const provider = new KeilCppProvider('test.keil', '', () => [outer, inner].map(project => ({
         project, target: project.targets[0], tools: {}
     })));
-    const [header] = await provider.provideConfigurations([uri(path.join(folder, 'SubBoard', 'Inc', 'board.h'))]);
+    const [header] = projectConfigurations(provider, [uri(path.join(folder, 'SubBoard', 'Inc', 'board.h'))]);
     assert.deepEqual(header.configuration.defines, ['INNER_BOARD']);
 });
 
@@ -243,8 +250,8 @@ test('source options keeps both native row identities when IntelliSense uses an 
             }
         }
     });
-    const [supplied] = await provider.provideConfigurations([uri(sourcePath)]);
-    assert.deepEqual(inspected.editor.configuration, supplied.configuration);
+    const supplied = provider.sourceProjection(uri(sourcePath));
+    assert.deepEqual(inspected.editor.configuration, supplied?.configuration);
 });
 
 test('group source options shows declarations without projecting an arbitrary member file', async () => {

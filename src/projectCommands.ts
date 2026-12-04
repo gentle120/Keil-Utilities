@@ -5,7 +5,7 @@ import type { ImportSkipReason, PreparedImport } from './importPreview';
 import { keilPathKey, KeilProduct, KeilSourceGroup, KeilTarget, KeilControls } from './KeilProjectDocument';
 import { ProjectEdit, sourceGroupNameKey, SourceControlsEdit } from './projectFiles';
 import { projectSourceRoot } from './projectRoots';
-import { planSourceDirectoryImport, scanSourceDirectory, SourceCreationError, sourceGroupChoices, sourceScanExclusions,
+import { planSourceDirectoryImport, scanSourceDirectory, sourceGroupChoices, sourceScanExclusions,
     unregisteredSourceFiles, validSourceName } from './sourceFileCreation';
 import { sourcePathParts } from './sourceTree';
 import { TextKey } from './strings';
@@ -163,14 +163,6 @@ export async function chooseMoveTargetGroup(target: KeilTarget, sourceGroup: num
     return (await vscode.window.showQuickPick(choices, {
         title: t('moveFileGroup'), matchOnDescription: true, ignoreFocusOut: true
     }))?.group;
-}
-
-export async function promptSourceFile(parent: string, t: Text): Promise<string | undefined> {
-    const defaultUri = vscode.Uri.file(join(parent, 'new.c'));
-    const uri = await vscode.window.showSaveDialog({ title: t('createFile'), saveLabel: t('createFile'), defaultUri });
-    if (!uri) return;
-    if (uri.scheme !== 'file') throw new SourceCreationError('invalidSourceFile', uri.toString());
-    return uri.fsPath;
 }
 
 export function promptSourceFolder(parent: string, t: Text) {

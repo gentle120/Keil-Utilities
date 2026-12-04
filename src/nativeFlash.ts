@@ -1,6 +1,6 @@
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
-import { constants, createReadStream, createWriteStream } from 'fs';
+import { constants, createReadStream, createWriteStream, readdirSync } from 'fs';
 import { access, mkdtemp, open, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'path';
@@ -121,7 +121,33 @@ export async function resolveNativeFlashExecutable(backend: 'openocd' | 'jlink',
             if (await usable(candidate)) return candidate;
         }
     }
-    throw new NativeFlashError('executable', `${backend === 'openocd' ? 'OpenOCD' : 'J-Link'} was not found on PATH.`);
+    if (process.platform === 'win32') {
+        const folders = (root: string | undefined, pattern: RegExp) => {
+            if (!root) return [];
+            try {
+                return readdirSync(root, { withFileTypes: true })
+                    .filter(entry => entry.isDirectory() && pattern.test(entry.name))
+                    .map(entry => join(root, entry.name));
+            } catch { return []; }
+        };
+        const programFiles = environment.ProgramFiles ?? 'C:\\Program Files';
+        const programFilesX86 = environment['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
+        const candidates = backend === 'openocd'
+            ? [
+                ...folders(programFiles, /^OpenOCD/i), ...folders(programFilesX86, /^OpenOCD/i),
+                ...folders(environment.LOCALAPPDATA, /^OpenOCD/i), ...folders('C:\\', /^OpenOCD/i),
+                join('C:\\msys64', 'mingw64'), join('C:\\msys64', 'mingw32')
+            ]
+            : [
+                ...folders(join(programFiles, 'SEGGER'), /^JLink/i),
+                ...folders(join(programFilesX86, 'SEGGER'), /^JLink/i)
+            ];
+        for (const directory of candidates) {
+            const candidate = backend === 'openocd' ? join(directory, 'bin', 'openocd.exe') : join(directory, 'JLink.exe');
+            if (await usable(candidate)) return candidate;
+        }
+    }
+    throw new NativeFlashError('executable', `${backend === 'openocd' ? 'OpenOCD' : 'J-Link'} was not found on PATH or in its default installation folder.`);
 }
 
 export type NativeFlashInterruption = 'aborted' | 'timeout';

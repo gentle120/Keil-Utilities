@@ -13,8 +13,8 @@ export type PanelAction =
     | 'project' | 'target' | 'build' | 'rebuild' | 'clean'
     | 'flash' | 'buildAndProgram' | 'stop'
     | 'openArtifact' | 'openOutputFolder' | 'refreshArtifacts' | 'output' | 'problems'
-    | 'setFlashBackend' | 'setFlashProbe' | 'setFlashChip' | 'scanProbes' | 'detectChip' | 'installFlashTool'
-    | 'openKeil' | 'pythonSettings' | 'debug' | 'attach'
+    | 'setFlashBackend' | 'setFlashProbe' | 'setFlashChip' | 'scanProbes' | 'detectChip' | 'detectAnyChip'
+    | 'installFlashTool' | 'openKeil' | 'pythonSettings' | 'debug' | 'debugQuick' | 'attach'
     | 'configureInstallation' | 'configureLaunch' | 'configureAttach' | 'debuggerDetails'
     | 'configureFlash' | 'flashToolSettings' | 'selectCompiler' | 'recoverLaunch' | 'recoverAttach';
 export interface BuildFlashMessage { action: PanelAction; revision: number; value?: unknown; requestId?: number; viewEpoch?: number; }
@@ -64,5 +64,10 @@ export interface BuildFlashState {
         canConfigure: boolean;
         probes?: (FlashProbe & { ambiguous: boolean })[];
         probeNote?: string;
+        probeScanning: boolean;
+        probeScanError?: string;
+        chipDetection?: { family?: string; core?: string; deviceId?: string };
+        chipDetecting: boolean;
+        chipDetectError?: string;
     };
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
 import { basename, dirname, extname, join, relative } from 'path';
 import type { Uri } from 'vscode';
@@ -228,8 +229,8 @@ async function applyDelta(memory: NonNullable<ReportData['memory']>, storage: Ur
     const snapshot = snapshotOf(memory);
     if (!storage) return;
     const directory = join(storage.fsPath, 'builds');
-    const file = join(directory, `${basename(project.path, extname(project.path))}-${safe(target.name)}.json`);
-    const previous = await readFile(file, 'utf8').then(text => {
+    const { file, legacy } = baselineFiles(directory, project, target);
+    const previous = await readFile(file, 'utf8').catch(() => readFile(legacy, 'utf8')).then(text => {
         try {
             const parsed = JSON.parse(text) as Partial<MapSnapshot> | undefined;
             return parsed && typeof parsed === 'object' && parsed.modules && typeof parsed.modules === 'object'
@@ -243,4 +244,11 @@ async function applyDelta(memory: NonNullable<ReportData['memory']>, storage: Ur
 
 function safe(value: string): string {
     return value.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80) || 'target';
+}
+
+/** Baseline snapshot location; the path hash keeps same-named projects in different folders apart. */
+export function baselineFiles(directory: string, project: KeilProjectDocument, target: KeilTarget): { file: string; legacy: string } {
+    const stem = `${basename(project.path, extname(project.path))}-${safe(target.name)}`;
+    const pathHash = createHash('sha256').update(keilPathKey(project.path)).digest('hex').slice(0, 12);
+    return { file: join(directory, `${stem}-${pathHash}.json`), legacy: join(directory, `${stem}.json`) };
 }

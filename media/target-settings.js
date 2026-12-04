@@ -175,6 +175,7 @@
         for (const item of tabs) {
             const selected = item === tab;
             item.setAttribute('aria-selected', String(selected));
+            item.classList.toggle('ku-tab-active', selected);
             item.tabIndex = selected ? 0 : -1;
             get(item.getAttribute('aria-controls')).hidden = !selected;
         }
@@ -298,6 +299,13 @@
         if (message.textContent !== notice) message.textContent = notice;
         get('dirty').hidden = !count;
         get('dirty').textContent = count ? settings.text.unsavedCount.replace('{0}', String(count)) : '';
+        if (settings) {
+            const status = get('settings-status');
+            status.hidden = false;
+            status.className = `status ${pending ? 'status-info' : diskChanged || unavailable || count ? 'status-warning' : 'status-success'}`;
+            status.textContent = pending ? settings.text.settingsSaving : diskChanged || unavailable ? settings.text.settingsDiskChanged
+                : count ? settings.text.settingsUnsaved : settings.text.settingsReady;
+        }
         persistDraft();
     }
 
@@ -489,6 +497,7 @@
     function renderNative(data) {
         const paths = data?.paths ?? [];
         const memory = data?.memory ?? [];
+        const commands = data?.commands ?? [];
         const pathGroupsElements = ['search-paths', 'linker-paths'].map(get);
         const memoryFields = get('memory-fields');
         const memoryOptions = get('memory-options');
@@ -505,6 +514,9 @@
         for (const group of memory.filter(group => !group.name)) {
             for (const field of group.fields) renderField(memoryOptions, field);
         }
+        const commandHost = get('build-commands');
+        commandHost.replaceChildren();
+        for (const field of commands) renderField(commandHost, field);
         get('memory-hint').hidden = !regions.length;
         if (regions.length) renderMemoryTable(memoryFields, regions);
     }

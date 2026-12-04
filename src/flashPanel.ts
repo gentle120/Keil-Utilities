@@ -109,12 +109,22 @@ export class FlashPanel {
                 backend: state.flash.profile.backend,
                 backends: [...state.flash.backends],
                 probe: state.flash.probeSummary ?? state.flash.profile.probe,
-                chip: state.flash.profile.target,
+                chip: state.project?.device ?? state.flash.profile.target,
                 rows: state.flash.connectionDetails ?? [],
                 profileRows: profileRows(state.flash.profile, state.language),
                 reason: state.flash.reason ?? state.flash.firmwareReason ?? state.flash.probeReason,
                 canProgram: state.flash.canProgram,
                 canBuildAndProgram: state.flash.canBuildAndProgram
+            },
+            probe: {
+                scanning: state.flash.probeScanning,
+                probes: (state.flash.probes ?? []).map(probe => ({
+                    id: probe.id, name: probe.name, ambiguous: probe.ambiguous
+                })),
+                error: state.flash.probeScanError,
+                detecting: state.flash.chipDetecting,
+                chip: state.flash.chipDetection,
+                chipError: state.flash.chipDetectError
             },
             debug: state.debug && {
                 launch: { label: state.debug.launch.label, reason: state.debug.launch.reason, enabled: state.debug.canStart },

@@ -125,6 +125,8 @@ export class WorkbenchViews implements vscode.Disposable {
     private sourceTreeState?: readonly [ProjectSnapshot | undefined, KeilTarget | undefined, number, string, string];
     private projectSignature?: string;
     private toolSignature?: string;
+    private writableCache?: Map<string, boolean>;
+    private writableCacheKey?: string;
 
     constructor(private readonly state: () => WorkbenchState, private readonly t: Text, private readonly icons?: vscode.Uri) {
         this.targetStatus.command = 'keilUtility.selectTarget';
@@ -182,6 +184,22 @@ export class WorkbenchViews implements vscode.Disposable {
     private activeProjectItems(parent?: WorkbenchItem): vscode.ProviderResult<WorkbenchItem[]> {
         const { snapshot, target, revision } = this.state();
         if (!snapshot || !target || (parent && parent.revision !== revision)) return [];
+        // realpath and stat are per-directory syscalls; cache them until the project revision or folders change.
+        const cacheKey = `${revision}\0${JSON.stringify(vscode.workspace.workspaceFolders?.map(folder => folder.uri.toString()) ?? [])}`;
+        if (cacheKey !== this.writableCacheKey || !this.writableCache) {
+            this.writableCacheKey = cacheKey;
+            this.writableCache = new Map();
+        }
+        const cache = this.writableCache;
+        const writable = (directory: string) => {
+            const key = keilPathKey(directory);
+            let value = cache.get(key);
+            if (value === undefined) {
+                value = canUseSourceDirectory(snapshot.project.path, directory);
+                cache.set(key, value);
+            }
+            return value;
+        };
         const node = (label: string, icon: string | vscode.ThemeIcon, options: Omit<ConstructorParameters<typeof WorkbenchItem>[2], 'revision'>) =>
             new WorkbenchItem(label, icon, { revision, ...options });
         const t = this.t;
@@ -199,7 +217,7 @@ export class WorkbenchViews implements vscode.Disposable {
             const path = source.directory;
             const item = node(label, 'folder', {
                 id: `${id}:folder:${keilPathKey(path)}`,
-                context: canUseSourceDirectory(snapshot.project.path, path)
+                context: writable(path)
                     ? localSource(path) ? 'sourceDirectory' : 'sourceDirectoryProtected' : 'sourceDirectoryReadOnly',
                 path, source, state: source.folders.size || source.files.length ? expanded ? Expanded : Collapsed : None
             });

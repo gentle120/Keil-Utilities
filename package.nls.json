@@ -104,5 +104,6 @@
     "command.showEnvironment": "Toolchain environment",
     "command.flashDebug": "Flash and Debug panel",
     "config.outputMirror": "Copy the linked image, map and listing into a per-target output folder after a successful build.",
-    "config.outputMirrorDirectory": "Folder that receives the copied build artifacts, relative to the project folder."
+    "config.outputMirrorDirectory": "Folder that receives the copied build artifacts, relative to the project folder.",
+    "command.intellisenseReport": "Diagnose C/C++ configuration"
 }

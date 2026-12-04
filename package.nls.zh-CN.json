@@ -104,5 +104,6 @@
     "command.showEnvironment": "工具链环境",
     "command.flashDebug": "打开烧录与调试面板",
     "config.outputMirror": "编译成功后把 axf/map 等产物复制到每个目标的输出目录（EIDE 风格）。",
-    "config.outputMirrorDirectory": "产物复制目录，相对于工程文件夹。"
+    "config.outputMirrorDirectory": "产物复制目录，相对于工程文件夹。",
+    "command.intellisenseReport": "诊断 C/C++ 配置"
 }

@@ -56,29 +56,7 @@ header.ku-panel-header {
     background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
 }
 
-.settings-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 2px;
-    margin: 0 0 14px;
-    border-bottom: 1px solid var(--line);
-}
-.settings-tabs button {
-    padding: 8px 12px 7px;
-    border: 0;
-    border-bottom: 1px solid transparent;
-    border-radius: 0;
-    background: transparent;
-    color: var(--muted);
-    text-align: left;
-}
-.settings-tabs button:hover { color: var(--vscode-editor-foreground); }
-.settings-tabs button[aria-selected="true"] {
-    border-bottom-color: var(--vscode-tab-activeBorderTop, var(--focus));
-    color: var(--vscode-editor-foreground);
-    font-weight: 400;
-}
-
+/* Tab bar and tab styling come from the shared panel shell (.ku-tabbar / .ku-tab). */
 section.ku-card {
     margin: 0;
     padding: 14px 16px 16px;
@@ -140,10 +118,9 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 /* Compiler and output tabs: report-like rows inside one card. */
 #compiler > .fields, #output > .fields { display: block; }
 #compiler .field, #output .field {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(180px, 320px);
-    align-items: start;
-    gap: 2px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     padding: 12px 0;
     border-top: 1px solid var(--line);
     border-left: 0;
@@ -153,18 +130,13 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 #compiler .field[data-modified], #output .field[data-modified] {
     box-shadow: inset 3px 0 0 var(--vscode-settings-modifiedItemIndicator, var(--focus));
 }
-#compiler .field > .field-heading, #output .field > .field-heading { grid-column: 1; }
-#compiler .field > .hint, #output .field > .hint { grid-column: 1; margin: 0; font-size: 12px; }
 #compiler .field > input, #compiler .field > textarea,
 #compiler .field > select, #output .field > input,
-#output .field > select, #output .field > .path-control { grid-column: 2; width: 100%; }
-#compiler .field > .field-error, #output .field > .field-error { grid-column: 2; }
-#compiler .field.wide, #output .field.wide { grid-template-columns: minmax(0, 1fr); }
-#compiler .field.wide > textarea { grid-column: 1; margin-top: 6px; }
-#output .field > .path-preview { grid-column: 1 / -1; margin-top: 6px; }
+#output .field > select, #output .field > .path-control { width: 100%; }
+#compiler .field > textarea { margin-top: 4px; }
+#output .field > .path-preview { margin-top: 4px; }
 #output .field-note { margin: 10px 0 14px; color: var(--muted); font-size: 12px; }
-#output .field:has(> .field-heading .check) { grid-template-columns: minmax(0, 1fr); }
-#compiler label, #output label { font-weight: 400; font-size: 13px; }
+#output .field:has(> .field-heading .check) { flex-direction: column; }#compiler label, #output label { font-weight: 400; font-size: 13px; }
 
 /* Paths and memory tabs keep their compact grouped rows. */
 .settings-group { padding: 0; }
@@ -181,20 +153,17 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 }
 #paths .settings-group h2 { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 #paths .field {
-    grid-template-columns: minmax(115px, 30%) minmax(0, 1fr);
-    align-items: start;
-    min-height: 44px;
-    column-gap: 12px;
-    padding: 7px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 0;
     border-bottom: 1px solid var(--line);
     border-left: 0;
 }
-#paths .field > .hint { grid-column: 2; grid-row: 2; }
-#paths .field > :is(.path-control, input) { grid-column: 2; grid-row: 1; }
-#paths .field > :is(.path-preview, .inactive-note) { grid-column: 2; }
-#paths .field > .field-error { grid-column: 2; }
-#paths .field:has(.check) .field-heading { grid-column: 1 / -1; }
+#paths .field > :is(.path-control, input, textarea, select) { width: 100%; }
 #paths .settings-group + .settings-group .field:last-child { border-bottom: 0; }
+.linker-context strong { font-size: 13px; font-weight: 600; }
+.linker-context .context-label { font-size: 13px; }
 
 .icon-button.path-browse { width: 28px; height: 28px; border-color: var(--line); }
 .path-preview {
@@ -262,10 +231,12 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
     font-size: 12px;
     font-weight: 600;
 }
-.memory-table thead th:first-child { width: 15%; }
+.memory-table thead th:first-child { width: 22%; }
+.memory-table thead th:nth-child(2),
+.memory-table thead th:nth-child(3) { width: 30%; }
 .memory-table thead .memory-toggle { width: 68px; }
-.memory-table thead .memory-type { width: 108px; }
-.memory-table tbody th { font-family: var(--mono); font-weight: normal; }
+.memory-table tbody th { font-family: var(--mono); font-size: 12px; font-weight: normal; }
+.memory-table td { font-size: 12px; }
 .memory-table .memory-section th {
     padding: 8px 6px 4px;
     color: var(--vscode-settings-headerForeground, var(--vscode-editor-foreground));
@@ -279,14 +250,16 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
     grid-template-columns: minmax(0, 1fr) 24px;
     align-items: center;
     min-height: 28px;
-    padding-left: 4px;
+    padding-left: 0;
 }
 .memory-field .field-heading { display: block; grid-column: 2; grid-row: 1; min-height: 0; }
 .memory-field label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 .memory-field > :is(input, select) { grid-column: 1; grid-row: 1; }
 .memory-field > .field-error { grid-column: 1 / -1; }
 .memory-field input[type="checkbox"] { width: 16px; height: 16px; margin: 0 2px; accent-color: var(--focus); }
-.memory-address input { padding-inline: 5px; }
+.memory-address input { padding-inline: 0; }
+.memory-table .memory-toggle { text-align: center; }
+.memory-table .memory-toggle .memory-field { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 
 kbd { font: 11px/1.4 var(--mono); opacity: .8; white-space: nowrap; }
 

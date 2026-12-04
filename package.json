@@ -1,1304 +1,1308 @@
 {
-  "name": "keil-utility",
-  "displayName": "Keil Utility",
-  "publisher": "keil-utility-local",
-  "description": "Edit, build, program and debug the original Keil project from VS Code.",
-  "version": "0.1.0",
-  "license": "UNLICENSED",
-  "engines": {
-    "vscode": "^1.89.0"
-  },
-  "categories": [
-    "Other"
-  ],
-  "keywords": [
-    "keil",
-    "uvproj",
-    "uvprojx",
-    "mcu",
-    "c51",
-    "arm"
-  ],
-  "capabilities": {
-    "virtualWorkspaces": false,
-    "untrustedWorkspaces": {
-      "supported": "limited",
-      "description": "Editing project metadata, running Keil tools and debugging require a trusted workspace."
-    }
-  },
-  "main": "./out/src/keilUtility.js",
-  "activationEvents": [
-    "workspaceContains:**/*.{[uU][vV][pP][rR][oO][jJ],[uU][vV][pP][rR][oO][jJ][xX],[uU][vV][mM][pP][wW]}"
-  ],
-  "scripts": {
-    "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && node scripts/stage-icons.cjs && node scripts/stage-webview.cjs",
-    "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node --test test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs",
-    "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs",
-    "test:host": "npm run compile && node test/run-host.cjs",
-    "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
-    "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
-  },
-  "devDependencies": {
-    "@types/node": "^18.18.2",
-    "@types/vscode": "^1.89.0",
-    "@vscode/test-electron": "^3.1.0",
-    "@vscode/vsce": "^4.1.1",
-    "lucide-static": "^1.85.0",
-    "playwright-core": "^1.65.1",
-    "typescript": "^5.8.2"
-  },
-  "dependencies": {
-    "iconv-lite": "^0.7.0",
-    "jsonc-parser": "^3.3.1",
-    "saxes": "^6.0.0",
-    "vscode-cpptools": "^7.1.1"
-  },
-  "contributes": {
-    "configuration": {
-      "title": "Keil Utility",
-      "properties": {
-        "keilUtility.installDirectory": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "%setting.installDirectory%"
-        },
-        "keilUtility.pyocdPython": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "%setting.pyocdPython%"
-        },
-        "keilUtility.openocdPath": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "%setting.openocdPath%"
-        },
-        "keilUtility.jlinkPath": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "%setting.jlinkPath%"
-        },
-        "keilUtility.cmsisPackRoots": {
-          "type": "array",
-          "default": [],
-          "scope": "machine",
-          "items": {
-            "type": "string"
-          },
-          "description": "%setting.cmsisPackRoots%"
-        },
-        "keilUtility.openReportAfterBuild": {
-          "type": "boolean",
-          "default": false,
-          "description": "%setting.openReportAfterBuild%"
-        },
-        "keilUtility.memoryDelta": {
-          "type": "boolean",
-          "default": true,
-          "description": "%setting.memoryDelta%"
-        },
-        "keilUtility.outputMirror": {
-          "type": "boolean",
-          "default": true,
-          "description": "%config.outputMirror%"
-        },
-        "keilUtility.outputMirrorDirectory": {
-          "type": "string",
-          "default": "out",
-          "description": "%config.outputMirrorDirectory%"
-        }
-      }
+    "name": "keil-utility",
+    "displayName": "Keil Utility",
+    "publisher": "keil-utility-local",
+    "description": "Edit, build, program and debug the original Keil project from VS Code.",
+    "version": "0.1.0",
+    "license": "UNLICENSED",
+    "engines": {
+        "vscode": "^1.89.0"
     },
-    "commands": [
-      {
-        "command": "keilUtility.import",
-        "title": "%command.import%",
-        "category": "Keil Utility",
-        "icon": "$(new-folder)"
-      },
-      {
-        "command": "keilUtility.importC251",
-        "title": "%command.importC251%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.importC51",
-        "title": "%command.importC51%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.importARM",
-        "title": "%command.importARM%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.discover",
-        "title": "%command.discover%",
-        "category": "Keil Utility",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "keilUtility.useProject",
-        "title": "%command.useProject%",
-        "category": "Keil Utility",
-        "icon": "$(check)",
-        "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.exitProject",
-        "title": "%command.exitProject%",
-        "category": "Keil Utility",
-        "icon": "$(close)",
-        "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.restoreProject",
-        "title": "%command.restoreProject%",
-        "category": "Keil Utility",
-        "icon": "$(discard)",
-        "enablement": "keilUtility.hasClosedProjects && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.revealProjectFolder",
-        "title": "%command.revealProjectFolder%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.hasProject && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.selectTarget",
-        "title": "%command.target%",
-        "category": "Keil Utility",
-        "icon": "$(list-selection)",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.createTarget",
-        "title": "%command.createTarget%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.deleteTarget",
-        "title": "%command.deleteTarget%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.workspaceBuild",
-        "title": "%command.workspaceBuild%",
-        "category": "Keil Utility",
-        "icon": "$(tools)",
-        "enablement": "keilUtility.canWorkspaceBuild"
-      },
-      {
-        "command": "keilUtility.workspaceRebuild",
-        "title": "%command.workspaceRebuild%",
-        "category": "Keil Utility",
-        "icon": "$(sync)",
-        "enablement": "keilUtility.canWorkspaceBuild"
-      },
-      {
-        "command": "keilUtility.refresh",
-        "title": "%command.refresh%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.openProject",
-        "title": "%command.openProject%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.openKeil",
-        "title": "%command.openKeil%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canBuild"
-      },
-      {
-        "command": "keilUtility.targetSettings",
-        "title": "%command.targetSettings%",
-        "category": "Keil Utility",
-        "icon": "$(settings-gear)",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.selectCompiler",
-        "title": "%command.selectCompiler%",
-        "category": "Keil Utility",
-        "icon": "$(tools)",
-        "enablement": "keilUtility.canSelectCompiler"
-      },
-      {
-        "command": "keilUtility.exportCompilationDatabase",
-        "title": "%command.exportCompilationDatabase%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.compileFile",
-        "title": "%command.compileFile%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.addGroup",
-        "title": "%command.addGroup%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.createFolder",
-        "title": "%command.createFolder%",
-        "category": "Keil Utility",
-        "icon": "$(new-folder)",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.renameGroup",
-        "title": "%command.renameGroup%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.removeGroup",
-        "title": "%command.removeGroup%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.createFile",
-        "title": "%command.createFile%",
-        "category": "Keil Utility",
-        "icon": "$(new-file)",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.addFolder",
-        "title": "%command.addFolder%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.addFiles",
-        "title": "%command.addFiles%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.includeSource",
-        "title": "%command.includeSource%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.excludeSource",
-        "title": "%command.excludeSource%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.removeFile",
-        "title": "%command.removeFile%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.moveFile",
-        "title": "%command.moveFile%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.deleteFile",
-        "title": "%command.deleteFile%",
-        "category": "Keil Utility",
-        "icon": "$(trash)",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.deleteFolder",
-        "title": "%command.deleteFolder%",
-        "category": "Keil Utility",
-        "icon": "$(trash)",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.renameFile",
-        "title": "%command.renameFile%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.renameFolder",
-        "title": "%command.renameFolder%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.openArtifact",
-        "title": "%command.openArtifact%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.revealArtifact",
-        "title": "%command.revealArtifact%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.copyArtifactPath",
-        "title": "%command.copyArtifactPath%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.refreshOutput",
-        "title": "%command.refreshOutput%",
-        "category": "Keil Utility",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "keilUtility.renameSelection",
-        "title": "%command.renameSelection%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.deleteSelection",
-        "title": "%command.deleteSelection%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.revealSource",
-        "title": "%command.revealSource%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.inspectSourceOptions",
-        "title": "%command.inspectSourceOptions%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.editSourceOptions",
-        "title": "%command.editSourceOptions%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.build",
-        "title": "%command.build%",
-        "category": "Keil Utility",
-        "icon": "$(tools)",
-        "enablement": "keilUtility.canBuild"
-      },
-      {
-        "command": "keilUtility.stop",
-        "title": "%command.stop%",
-        "category": "Keil Utility",
-        "icon": "$(debug-stop)",
-        "enablement": "keilUtility.canStop"
-      },
-      {
-        "command": "keilUtility.checkEnvironment",
-        "title": "%command.checkEnvironment%",
-        "category": "Keil Utility",
-        "icon": "$(checklist)",
-        "enablement": "isWorkspaceTrusted && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.pythonSettings",
-        "title": "%command.pythonSettings%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.debuggerSettings",
-        "title": "%command.debuggerSettings%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.debuggerDetails",
-        "title": "%command.debuggerDetails%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.buildFlash",
-        "title": "%command.buildFlash%",
-        "category": "Keil Utility",
-        "icon": "$(tools)"
-      },
-      {
-        "command": "keilUtility.buildAndProgram",
-        "title": "%command.buildAndProgram%",
-        "category": "Keil Utility",
-        "icon": "$(cloud-download)",
-        "enablement": "keilUtility.canBuildAndProgram"
-      },
-      {
-        "command": "keilUtility.rebuild",
-        "title": "%command.rebuild%",
-        "category": "Keil Utility",
-        "icon": "$(sync)",
-        "enablement": "keilUtility.canBuild"
-      },
-      {
-        "command": "keilUtility.clean",
-        "title": "%command.clean%",
-        "category": "Keil Utility",
-        "icon": "$(clear-all)",
-        "enablement": "keilUtility.canBuild"
-      },
-      {
-        "command": "keilUtility.flash",
-        "title": "%command.flash%",
-        "category": "Keil Utility",
-        "icon": "$(cloud-download)",
-        "enablement": "keilUtility.canFlash"
-      },
-      {
-        "command": "keilUtility.selectFlashBackend",
-        "title": "%command.selectFlashBackend%",
-        "category": "Keil Utility",
-        "icon": "$(settings-gear)",
-        "enablement": "keilUtility.canConfigureFlash"
-      },
-      {
-        "command": "keilUtility.selectFlashProbe",
-        "title": "%command.selectFlashProbe%",
-        "category": "Keil Utility",
-        "icon": "$(plug)",
-        "enablement": "keilUtility.canConfigureFlash"
-      },
-      {
-        "command": "keilUtility.configureFlash",
-        "title": "%command.configureFlash%",
-        "category": "Keil Utility",
-        "icon": "$(settings-gear)",
-        "enablement": "keilUtility.canConfigureFlash"
-      },
-      {
-        "command": "keilUtility.flashToolSettings",
-        "title": "%command.flashToolSettings%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.debug",
-        "title": "%command.debug%",
-        "category": "Keil Utility",
-        "icon": "$(debug-alt)",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.attach",
-        "title": "%command.attach%",
-        "category": "Keil Utility",
-        "icon": "$(plug)",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.configureLaunch",
-        "title": "%command.configureLaunch%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.configureAttach",
-        "title": "%command.configureAttach%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.exportLaunch",
-        "title": "%command.exportLaunch%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.exportAttach",
-        "title": "%command.exportAttach%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.canDebug"
-      },
-      {
-        "command": "keilUtility.output",
-        "title": "%command.output%",
-        "category": "Keil Utility",
-        "icon": "$(output)"
-      },
-      {
-        "command": "keilUtility.problems",
-        "title": "%command.problems%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.openOutputFolder",
-        "title": "%command.openOutputFolder%",
-        "category": "Keil Utility",
-        "icon": "$(folder-opened)",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.settings",
-        "title": "%command.settings%",
-        "category": "Keil Utility",
-        "icon": "$(folder-opened)",
-        "enablement": "isWindows"
-      },
-      {
-        "command": "keilUtility.configureInstallation",
-        "title": "%command.configureInstallation%",
-        "category": "Keil Utility",
-        "icon": "$(settings-gear)",
-        "enablement": "isWindows && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.detectInstallation",
-        "title": "%command.detectInstallation%",
-        "category": "Keil Utility",
-        "enablement": "isWindows && keilUtility.canChangeProject"
-      },
-      {
-        "command": "keilUtility.setupCpp",
-        "title": "%command.setupCpp%",
-        "category": "Keil Utility",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.language",
-        "title": "%command.language%",
-        "category": "Keil Utility"
-      },
-      {
-        "command": "keilUtility.flashDebug",
-        "title": "%command.flashDebug%",
-        "category": "Keil Utility",
-        "icon": "$(zap)",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.buildReport",
-        "title": "%command.buildReport%",
-        "category": "Keil Utility",
-        "icon": "$(graph)",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.flashOrBuild",
-        "title": "%command.flashOrBuild%",
-        "category": "Keil Utility",
-        "icon": "$(zap)",
-        "enablement": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.showEnvironment",
-        "title": "%command.showEnvironment%",
-        "category": "Keil Utility",
-        "icon": "$(checklist)",
-        "enablement": "keilUtility.hasProject"
-      }
+    "categories": [
+        "Other"
     ],
-    "submenus": [
-      {
-        "id": "keilUtility.importArchitecture",
-        "label": "%command.import%"
-      }
+    "keywords": [
+        "keil",
+        "uvproj",
+        "uvprojx",
+        "mcu",
+        "c51",
+        "arm"
     ],
-    "menus": {
-      "explorer/context": [
-        {
-          "submenu": "keilUtility.importArchitecture",
-          "when": "resourceScheme == file && resourceExtname =~ /\\.(uvprojx?|uvmpw)$/i",
-          "group": "navigation"
+    "capabilities": {
+        "virtualWorkspaces": false,
+        "untrustedWorkspaces": {
+            "supported": "limited",
+            "description": "Editing project metadata, running Keil tools and debugging require a trusted workspace."
         }
-      ],
-      "keilUtility.importArchitecture": [
-        {
-          "command": "keilUtility.importC251",
-          "group": "navigation@1"
-        },
-        {
-          "command": "keilUtility.importC51",
-          "group": "navigation@2"
-        },
-        {
-          "command": "keilUtility.importARM",
-          "group": "navigation@3"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "keilUtility.import",
-          "when": "view == keilUtility.projects",
-          "group": "navigation@1"
-        },
-        {
-          "command": "keilUtility.discover",
-          "when": "view == keilUtility.projects",
-          "group": "navigation@2"
-        },
-        {
-          "command": "keilUtility.restoreProject",
-          "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
-          "group": "navigation@3"
-        },
-        {
-          "command": "keilUtility.useProject",
-          "when": "view == keilUtility.projects && keilUtility.hasProjects",
-          "group": "1_project@1"
-        },
-        {
-          "command": "keilUtility.restoreProject",
-          "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
-          "group": "1_project@2"
-        },
-        {
-          "command": "keilUtility.language",
-          "when": "view == keilUtility.projects",
-          "group": "2_settings"
-        },
-        {
-          "command": "keilUtility.stop",
-          "when": "view == keilUtility.activeProject && keilUtility.canStop",
-          "group": "navigation@0"
-        },
-        {
-          "command": "keilUtility.showEnvironment",
-          "when": "view == keilUtility.tools",
-          "group": "navigation@1"
-        },
-        {
-          "command": "keilUtility.buildFlash",
-          "when": "view == keilUtility.activeProject",
-          "group": "navigation@1"
-        },
-        {
-          "command": "keilUtility.targetSettings",
-          "when": "view == keilUtility.activeProject && keilUtility.hasTargetSettings",
-          "group": "navigation@2"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "keilUtility.build",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "inline@1"
-        },
-        {
-          "command": "keilUtility.createTarget",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "1_target@3"
-        },
-        {
-          "command": "keilUtility.deleteTarget",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
-          "group": "1_target@4"
-        },
-        {
-          "command": "keilUtility.flash",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "inline@2"
-        },
-        {
-          "command": "keilUtility.debug",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
-          "group": "inline@3"
-        },
-        {
-          "command": "keilUtility.rebuild",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "2_build@1"
-        },
-        {
-          "command": "keilUtility.buildAndProgram",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "2_build@2"
-        },
-        {
-          "command": "keilUtility.clean",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "2_build@3"
-        },
-        {
-          "command": "keilUtility.attach",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
-          "group": "3_debug"
-        },
-        {
-          "command": "keilUtility.exportLaunch",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
-          "group": "3_debug@3"
-        },
-        {
-          "command": "keilUtility.exportAttach",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
-          "group": "3_debug@4"
-        },
-        {
-          "command": "keilUtility.useProject",
-          "when": "view == keilUtility.projects && viewItem == project",
-          "group": "1_project"
-        },
-        {
-          "command": "keilUtility.useProject",
-          "when": "view == keilUtility.projects && viewItem == project",
-          "group": "inline@1"
-        },
-        {
-          "command": "keilUtility.exitProject",
-          "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
-          "group": "1_project@3"
-        },
-        {
-          "command": "keilUtility.exitProject",
-          "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
-          "group": "inline@2"
-        },
-        {
-          "command": "keilUtility.openKeil",
-          "when": "view == keilUtility.projects && viewItem == activeProject",
-          "group": "1_project@1"
-        },
-        {
-          "command": "keilUtility.openProject",
-          "when": "view == keilUtility.projects && viewItem == activeProject",
-          "group": "1_project@2"
-        },
-        {
-          "command": "keilUtility.revealProjectFolder",
-          "when": "view == keilUtility.projects && viewItem == activeProject",
-          "group": "1_project@4"
-        },
-        {
-          "command": "keilUtility.selectTarget",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "1_target@1"
-        },
-        {
-          "command": "keilUtility.selectTarget",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
-          "group": "inline@4"
-        },
-        {
-          "command": "keilUtility.selectCompiler",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "1_target@2"
-        },
-        {
-          "command": "keilUtility.configureFlash",
-          "when": "view == keilUtility.activeProject && viewItem == activeTarget",
-          "group": "3_debug@2"
-        },
-        {
-          "command": "keilUtility.addGroup",
-          "when": "view == keilUtility.activeProject && viewItem == sourceGroups",
-          "group": "3_groups"
-        },
-        {
-          "command": "keilUtility.createFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "inline"
-        },
-        {
-          "command": "keilUtility.createFolder",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "2_sources@1"
-        },
-        {
-          "command": "keilUtility.createFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "2_sources@2"
-        },
-        {
-          "command": "keilUtility.addFolder",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "2_sources@3"
-        },
-        {
-          "command": "keilUtility.addFiles",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "2_sources@4"
-        },
-        {
-          "command": "keilUtility.createFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
-          "group": "2_sources@1"
-        },
-        {
-          "command": "keilUtility.addFiles",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
-          "group": "2_sources@2"
-        },
-        {
-          "command": "keilUtility.addFolder",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
-          "group": "2_sources@3"
-        },
-        {
-          "command": "keilUtility.openArtifact",
-          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
-          "group": "1_open"
-        },
-        {
-          "command": "keilUtility.revealArtifact",
-          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
-          "group": "1_open@2"
-        },
-        {
-          "command": "keilUtility.copyArtifactPath",
-          "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
-          "group": "2_copy"
-        },
-        {
-          "command": "keilUtility.refreshOutput",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^(outputMirror|outputDirectory)$/",
-          "group": "inline"
-        },
-        {
-          "command": "keilUtility.renameFolder",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "3_modify@1"
-        },
-        {
-          "command": "keilUtility.deleteFolder",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
-          "group": "3_modify@2"
-        },
-        {
-          "command": "keilUtility.renameFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
-          "group": "3_modify@1"
-        },
-        {
-          "command": "keilUtility.deleteFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
-          "group": "3_modify@2"
-        },
-        {
-          "command": "keilUtility.renameGroup",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
-          "group": "3_groups"
-        },
-        {
-          "command": "keilUtility.removeGroup",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
-          "group": "3_remove"
-        },
-        {
-          "command": "keilUtility.includeSource",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)Excluded(Protected)?$/",
-          "group": "2_build"
-        },
-        {
-          "command": "keilUtility.excludeSource",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Protected)?$/",
-          "group": "2_build"
-        },
-        {
-          "command": "keilUtility.removeFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
-          "group": "3_remove"
-        },
-        {
-          "command": "keilUtility.moveFile",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
-          "group": "3_modify@3"
-        },
-        {
-          "command": "keilUtility.compileFile",
-          "when": "view == keilUtility.activeProject && viewItem == sourceFile",
-          "group": "2_build@2"
-        },
-        {
-          "command": "keilUtility.revealSource",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^(sourceFile(Excluded|Ambiguous)?(Protected)?|rteFile)$/",
-          "group": "1_source"
-        },
-        {
-          "command": "keilUtility.inspectSourceOptions",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
-          "group": "2_build@1"
-        },
-        {
-          "command": "keilUtility.editSourceOptions",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
-          "group": "2_build@3"
-        },
-        {
-          "command": "keilUtility.stop",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.build.busy",
-          "group": "inline@1"
-        },
-        {
-          "command": "keilUtility.rebuild",
-          "when": "view == keilUtility.activeProject && viewItem =~ /^keilAction\\.build/",
-          "group": "inline@2"
-        },
-        {
-          "command": "keilUtility.clean",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.build",
-          "group": "inline@3"
-        },
-        {
-          "command": "keilUtility.flash",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
-          "group": "inline@1"
-        },
-        {
-          "command": "keilUtility.configureFlash",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
-          "group": "inline@2"
-        },
-        {
-          "command": "keilUtility.configureLaunch",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.debug",
-          "group": "inline@1"
-        },
-        {
-          "command": "keilUtility.configureAttach",
-          "when": "view == keilUtility.activeProject && viewItem == keilAction.attach",
-          "group": "inline@1"
-        }
-      ],
-      "commandPalette": [
-        {
-          "command": "keilUtility.targetSettings",
-          "when": "keilUtility.hasProject && keilUtility.canEdit"
-        },
-        {
-          "command": "keilUtility.createTarget",
-          "when": "keilUtility.hasProject && keilUtility.canEdit"
-        },
-        {
-          "command": "keilUtility.deleteTarget",
-          "when": "keilUtility.hasMultipleTargets && keilUtility.canEdit"
-        },
-        {
-          "command": "keilUtility.workspaceBuild",
-          "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
-        },
-        {
-          "command": "keilUtility.workspaceRebuild",
-          "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
-        },
-        {
-          "command": "keilUtility.exportCompilationDatabase",
-          "when": "keilUtility.hasProject && keilUtility.canEdit"
-        },
-        {
-          "command": "keilUtility.exitProject",
-          "when": "keilUtility.hasProject"
-        },
-        {
-          "command": "keilUtility.restoreProject",
-          "when": "keilUtility.hasClosedProjects"
-        },
-        {
-          "command": "keilUtility.configureLaunch",
-          "when": "keilUtility.hasDebug"
-        },
-        {
-          "command": "keilUtility.configureAttach",
-          "when": "keilUtility.hasDebug"
-        },
-        {
-          "command": "keilUtility.exportLaunch",
-          "when": "keilUtility.hasDebug && keilUtility.canDebug"
-        },
-        {
-          "command": "keilUtility.exportAttach",
-          "when": "keilUtility.hasDebug && keilUtility.canDebug"
-        },
-        {
-          "command": "keilUtility.compileFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.moveFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.renameGroup",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.removeGroup",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.createFolder",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.createFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.addFolder",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.addFiles",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.includeSource",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.excludeSource",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.removeFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.deleteFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.deleteFolder",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.renameFile",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.renameFolder",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.revealSource",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.inspectSourceOptions",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.editSourceOptions",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.openArtifact",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.revealArtifact",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.copyArtifactPath",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.refreshOutput",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.renameSelection",
-          "when": "false"
-        },
-        {
-          "command": "keilUtility.deleteSelection",
-          "when": "false"
-        }
-      ],
-      "editor/title": [
-        {
-          "command": "keilUtility.build",
-          "when": "keilUtility.hasProject",
-          "group": "navigation@10"
-        },
-        {
-          "command": "keilUtility.flashOrBuild",
-          "when": "keilUtility.hasProject",
-          "group": "navigation@11"
-        }
-      ]
     },
-    "taskDefinitions": [
-      {
-        "type": "keil-utility",
-        "when": "isWindows",
-        "required": [
-          "operation"
+    "main": "./out/src/keilUtility.js",
+    "activationEvents": [
+        "workspaceContains:**/*.{[uU][vV][pP][rR][oO][jJ],[uU][vV][pP][rR][oO][jJ][xX],[uU][vV][mM][pP][wW]}"
+    ],
+    "scripts": {
+        "vscode:prepublish": "npm run compile",
+        "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && node scripts/stage-icons.cjs && node scripts/stage-webview.cjs",
+        "watch": "tsc -watch -p ./",
+        "test": "npm run compile && node test/ui/target-smoke.cjs && node --test test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs",
+        "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs",
+        "test:host": "npm run compile && node test/run-host.cjs",
+        "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
+        "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
+    },
+    "devDependencies": {
+        "@types/node": "^18.18.2",
+        "@types/vscode": "^1.89.0",
+        "@vscode/test-electron": "^3.1.0",
+        "@vscode/vsce": "^4.1.1",
+        "lucide-static": "^1.85.0",
+        "playwright-core": "^1.65.1",
+        "typescript": "^5.8.2"
+    },
+    "dependencies": {
+        "iconv-lite": "^0.7.0",
+        "jsonc-parser": "^3.3.1",
+        "saxes": "^6.0.0"
+    },
+    "contributes": {
+        "configuration": {
+            "title": "Keil Utility",
+            "properties": {
+                "keilUtility.installDirectory": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine",
+                    "description": "%setting.installDirectory%"
+                },
+                "keilUtility.pyocdPython": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine",
+                    "description": "%setting.pyocdPython%"
+                },
+                "keilUtility.openocdPath": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine",
+                    "description": "%setting.openocdPath%"
+                },
+                "keilUtility.jlinkPath": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine",
+                    "description": "%setting.jlinkPath%"
+                },
+                "keilUtility.cmsisPackRoots": {
+                    "type": "array",
+                    "default": [],
+                    "scope": "machine",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "%setting.cmsisPackRoots%"
+                },
+                "keilUtility.openReportAfterBuild": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "%setting.openReportAfterBuild%"
+                },
+                "keilUtility.memoryDelta": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "%setting.memoryDelta%"
+                },
+                "keilUtility.outputMirror": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "%config.outputMirror%"
+                },
+                "keilUtility.outputMirrorDirectory": {
+                    "type": "string",
+                    "default": "out",
+                    "description": "%config.outputMirrorDirectory%"
+                }
+            }
+        },
+        "commands": [
+            {
+                "command": "keilUtility.import",
+                "title": "%command.import%",
+                "category": "Keil Utility",
+                "icon": "$(new-folder)"
+            },
+            {
+                "command": "keilUtility.importC251",
+                "title": "%command.importC251%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.importC51",
+                "title": "%command.importC51%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.importARM",
+                "title": "%command.importARM%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.discover",
+                "title": "%command.discover%",
+                "category": "Keil Utility",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "keilUtility.useProject",
+                "title": "%command.useProject%",
+                "category": "Keil Utility",
+                "icon": "$(check)",
+                "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.exitProject",
+                "title": "%command.exitProject%",
+                "category": "Keil Utility",
+                "icon": "$(close)",
+                "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.restoreProject",
+                "title": "%command.restoreProject%",
+                "category": "Keil Utility",
+                "icon": "$(discard)",
+                "enablement": "keilUtility.hasClosedProjects && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.revealProjectFolder",
+                "title": "%command.revealProjectFolder%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.hasProject && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.selectTarget",
+                "title": "%command.target%",
+                "category": "Keil Utility",
+                "icon": "$(list-selection)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.createTarget",
+                "title": "%command.createTarget%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.deleteTarget",
+                "title": "%command.deleteTarget%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.workspaceBuild",
+                "title": "%command.workspaceBuild%",
+                "category": "Keil Utility",
+                "icon": "$(tools)",
+                "enablement": "keilUtility.canWorkspaceBuild"
+            },
+            {
+                "command": "keilUtility.workspaceRebuild",
+                "title": "%command.workspaceRebuild%",
+                "category": "Keil Utility",
+                "icon": "$(sync)",
+                "enablement": "keilUtility.canWorkspaceBuild"
+            },
+            {
+                "command": "keilUtility.refresh",
+                "title": "%command.refresh%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.openProject",
+                "title": "%command.openProject%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.openKeil",
+                "title": "%command.openKeil%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canBuild"
+            },
+            {
+                "command": "keilUtility.targetSettings",
+                "title": "%command.targetSettings%",
+                "category": "Keil Utility",
+                "icon": "$(settings-gear)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.selectCompiler",
+                "title": "%command.selectCompiler%",
+                "category": "Keil Utility",
+                "icon": "$(tools)",
+                "enablement": "keilUtility.canSelectCompiler"
+            },
+            {
+                "command": "keilUtility.exportCompilationDatabase",
+                "title": "%command.exportCompilationDatabase%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.compileFile",
+                "title": "%command.compileFile%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.addGroup",
+                "title": "%command.addGroup%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.createFolder",
+                "title": "%command.createFolder%",
+                "category": "Keil Utility",
+                "icon": "$(new-folder)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.renameGroup",
+                "title": "%command.renameGroup%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.removeGroup",
+                "title": "%command.removeGroup%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.createFile",
+                "title": "%command.createFile%",
+                "category": "Keil Utility",
+                "icon": "$(new-file)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.addFolder",
+                "title": "%command.addFolder%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.addFiles",
+                "title": "%command.addFiles%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.includeSource",
+                "title": "%command.includeSource%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.excludeSource",
+                "title": "%command.excludeSource%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.removeFile",
+                "title": "%command.removeFile%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.moveFile",
+                "title": "%command.moveFile%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.deleteFile",
+                "title": "%command.deleteFile%",
+                "category": "Keil Utility",
+                "icon": "$(trash)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.deleteFolder",
+                "title": "%command.deleteFolder%",
+                "category": "Keil Utility",
+                "icon": "$(trash)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.renameFile",
+                "title": "%command.renameFile%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.renameFolder",
+                "title": "%command.renameFolder%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.openArtifact",
+                "title": "%command.openArtifact%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.revealArtifact",
+                "title": "%command.revealArtifact%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.copyArtifactPath",
+                "title": "%command.copyArtifactPath%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.refreshOutput",
+                "title": "%command.refreshOutput%",
+                "category": "Keil Utility",
+                "icon": "$(refresh)"
+            },
+            {
+                "command": "keilUtility.renameSelection",
+                "title": "%command.renameSelection%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.deleteSelection",
+                "title": "%command.deleteSelection%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.revealSource",
+                "title": "%command.revealSource%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.inspectSourceOptions",
+                "title": "%command.inspectSourceOptions%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.editSourceOptions",
+                "title": "%command.editSourceOptions%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.build",
+                "title": "%command.build%",
+                "category": "Keil Utility",
+                "icon": "$(tools)",
+                "enablement": "keilUtility.canBuild"
+            },
+            {
+                "command": "keilUtility.stop",
+                "title": "%command.stop%",
+                "category": "Keil Utility",
+                "icon": "$(debug-stop)",
+                "enablement": "keilUtility.canStop"
+            },
+            {
+                "command": "keilUtility.checkEnvironment",
+                "title": "%command.checkEnvironment%",
+                "category": "Keil Utility",
+                "icon": "$(checklist)",
+                "enablement": "isWorkspaceTrusted && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.pythonSettings",
+                "title": "%command.pythonSettings%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.debuggerSettings",
+                "title": "%command.debuggerSettings%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.debuggerDetails",
+                "title": "%command.debuggerDetails%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.buildFlash",
+                "title": "%command.buildFlash%",
+                "category": "Keil Utility",
+                "icon": "$(tools)"
+            },
+            {
+                "command": "keilUtility.buildAndProgram",
+                "title": "%command.buildAndProgram%",
+                "category": "Keil Utility",
+                "icon": "$(cloud-download)",
+                "enablement": "keilUtility.canBuildAndProgram"
+            },
+            {
+                "command": "keilUtility.rebuild",
+                "title": "%command.rebuild%",
+                "category": "Keil Utility",
+                "icon": "$(sync)",
+                "enablement": "keilUtility.canBuild"
+            },
+            {
+                "command": "keilUtility.clean",
+                "title": "%command.clean%",
+                "category": "Keil Utility",
+                "icon": "$(clear-all)",
+                "enablement": "keilUtility.canBuild"
+            },
+            {
+                "command": "keilUtility.flash",
+                "title": "%command.flash%",
+                "category": "Keil Utility",
+                "icon": "$(cloud-download)",
+                "enablement": "keilUtility.canFlash"
+            },
+            {
+                "command": "keilUtility.selectFlashBackend",
+                "title": "%command.selectFlashBackend%",
+                "category": "Keil Utility",
+                "icon": "$(settings-gear)",
+                "enablement": "keilUtility.canConfigureFlash"
+            },
+            {
+                "command": "keilUtility.selectFlashProbe",
+                "title": "%command.selectFlashProbe%",
+                "category": "Keil Utility",
+                "icon": "$(plug)",
+                "enablement": "keilUtility.canConfigureFlash"
+            },
+            {
+                "command": "keilUtility.configureFlash",
+                "title": "%command.configureFlash%",
+                "category": "Keil Utility",
+                "icon": "$(settings-gear)",
+                "enablement": "keilUtility.canConfigureFlash"
+            },
+            {
+                "command": "keilUtility.flashToolSettings",
+                "title": "%command.flashToolSettings%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.debug",
+                "title": "%command.debug%",
+                "category": "Keil Utility",
+                "icon": "$(debug-alt)",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.attach",
+                "title": "%command.attach%",
+                "category": "Keil Utility",
+                "icon": "$(plug)",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.configureLaunch",
+                "title": "%command.configureLaunch%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.configureAttach",
+                "title": "%command.configureAttach%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.exportLaunch",
+                "title": "%command.exportLaunch%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.exportAttach",
+                "title": "%command.exportAttach%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.canDebug"
+            },
+            {
+                "command": "keilUtility.output",
+                "title": "%command.output%",
+                "category": "Keil Utility",
+                "icon": "$(output)"
+            },
+            {
+                "command": "keilUtility.problems",
+                "title": "%command.problems%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.openOutputFolder",
+                "title": "%command.openOutputFolder%",
+                "category": "Keil Utility",
+                "icon": "$(folder-opened)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.settings",
+                "title": "%command.settings%",
+                "category": "Keil Utility",
+                "icon": "$(folder-opened)",
+                "enablement": "isWindows"
+            },
+            {
+                "command": "keilUtility.configureInstallation",
+                "title": "%command.configureInstallation%",
+                "category": "Keil Utility",
+                "icon": "$(settings-gear)",
+                "enablement": "isWindows && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.detectInstallation",
+                "title": "%command.detectInstallation%",
+                "category": "Keil Utility",
+                "enablement": "isWindows && keilUtility.canChangeProject"
+            },
+            {
+                "command": "keilUtility.setupCpp",
+                "title": "%command.setupCpp%",
+                "category": "Keil Utility",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.language",
+                "title": "%command.language%",
+                "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.flashDebug",
+                "title": "%command.flashDebug%",
+                "category": "Keil Utility",
+                "icon": "$(zap)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.buildReport",
+                "title": "%command.buildReport%",
+                "category": "Keil Utility",
+                "icon": "$(graph)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.flashOrBuild",
+                "title": "%command.flashOrBuild%",
+                "category": "Keil Utility",
+                "icon": "$(zap)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.showEnvironment",
+                "title": "%command.showEnvironment%",
+                "category": "Keil Utility",
+                "icon": "$(checklist)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.intellisenseReport",
+                "title": "%command.intellisenseReport%",
+                "category": "Keil Utility"
+            }
         ],
-        "properties": {
-          "operation": {
-            "type": "string",
-            "enum": [
-              "build",
-              "rebuild"
+        "submenus": [
+            {
+                "id": "keilUtility.importArchitecture",
+                "label": "%command.import%"
+            }
+        ],
+        "menus": {
+            "explorer/context": [
+                {
+                    "submenu": "keilUtility.importArchitecture",
+                    "when": "resourceScheme == file && resourceExtname =~ /\\.(uvprojx?|uvmpw)$/i",
+                    "group": "navigation"
+                }
             ],
-            "description": "%task.operation%"
-          }
-        }
-      }
-    ],
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "keilUtility",
-          "title": "Keil Utility",
-          "icon": "res/icon/keil-utility-muted.svg"
-        }
-      ]
-    },
-    "views": {
-      "keilUtility": [
-        {
-          "id": "keilUtility.projects",
-          "name": "%view.projects%",
-          "initialSize": 2
+            "keilUtility.importArchitecture": [
+                {
+                    "command": "keilUtility.importC251",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "keilUtility.importC51",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "keilUtility.importARM",
+                    "group": "navigation@3"
+                }
+            ],
+            "view/title": [
+                {
+                    "command": "keilUtility.import",
+                    "when": "view == keilUtility.projects",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "keilUtility.discover",
+                    "when": "view == keilUtility.projects",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "keilUtility.restoreProject",
+                    "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "keilUtility.useProject",
+                    "when": "view == keilUtility.projects && keilUtility.hasProjects",
+                    "group": "1_project@1"
+                },
+                {
+                    "command": "keilUtility.restoreProject",
+                    "when": "view == keilUtility.projects && keilUtility.hasClosedProjects",
+                    "group": "1_project@2"
+                },
+                {
+                    "command": "keilUtility.language",
+                    "when": "view == keilUtility.projects",
+                    "group": "2_settings"
+                },
+                {
+                    "command": "keilUtility.stop",
+                    "when": "view == keilUtility.activeProject && keilUtility.canStop",
+                    "group": "navigation@0"
+                },
+                {
+                    "command": "keilUtility.showEnvironment",
+                    "when": "view == keilUtility.tools",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "keilUtility.buildFlash",
+                    "when": "view == keilUtility.activeProject",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "keilUtility.targetSettings",
+                    "when": "view == keilUtility.activeProject && keilUtility.hasTargetSettings",
+                    "group": "navigation@2"
+                }
+            ],
+            "view/item/context": [
+                {
+                    "command": "keilUtility.build",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "keilUtility.createTarget",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "1_target@3"
+                },
+                {
+                    "command": "keilUtility.deleteTarget",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
+                    "group": "1_target@4"
+                },
+                {
+                    "command": "keilUtility.flash",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "keilUtility.debug",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+                    "group": "inline@3"
+                },
+                {
+                    "command": "keilUtility.rebuild",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "2_build@1"
+                },
+                {
+                    "command": "keilUtility.buildAndProgram",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "2_build@2"
+                },
+                {
+                    "command": "keilUtility.clean",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "2_build@3"
+                },
+                {
+                    "command": "keilUtility.attach",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+                    "group": "3_debug"
+                },
+                {
+                    "command": "keilUtility.exportLaunch",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+                    "group": "3_debug@3"
+                },
+                {
+                    "command": "keilUtility.exportAttach",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasDebug",
+                    "group": "3_debug@4"
+                },
+                {
+                    "command": "keilUtility.useProject",
+                    "when": "view == keilUtility.projects && viewItem == project",
+                    "group": "1_project"
+                },
+                {
+                    "command": "keilUtility.useProject",
+                    "when": "view == keilUtility.projects && viewItem == project",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "keilUtility.exitProject",
+                    "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
+                    "group": "1_project@3"
+                },
+                {
+                    "command": "keilUtility.exitProject",
+                    "when": "view == keilUtility.projects && viewItem =~ /^(activeProject|project)$/",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "keilUtility.openKeil",
+                    "when": "view == keilUtility.projects && viewItem == activeProject",
+                    "group": "1_project@1"
+                },
+                {
+                    "command": "keilUtility.openProject",
+                    "when": "view == keilUtility.projects && viewItem == activeProject",
+                    "group": "1_project@2"
+                },
+                {
+                    "command": "keilUtility.revealProjectFolder",
+                    "when": "view == keilUtility.projects && viewItem == activeProject",
+                    "group": "1_project@4"
+                },
+                {
+                    "command": "keilUtility.selectTarget",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "1_target@1"
+                },
+                {
+                    "command": "keilUtility.selectTarget",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
+                    "group": "inline@4"
+                },
+                {
+                    "command": "keilUtility.selectCompiler",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "1_target@2"
+                },
+                {
+                    "command": "keilUtility.configureFlash",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "3_debug@2"
+                },
+                {
+                    "command": "keilUtility.addGroup",
+                    "when": "view == keilUtility.activeProject && viewItem == sourceGroups",
+                    "group": "3_groups"
+                },
+                {
+                    "command": "keilUtility.createFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "inline"
+                },
+                {
+                    "command": "keilUtility.createFolder",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "2_sources@1"
+                },
+                {
+                    "command": "keilUtility.createFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "2_sources@2"
+                },
+                {
+                    "command": "keilUtility.addFolder",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "2_sources@3"
+                },
+                {
+                    "command": "keilUtility.addFiles",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "2_sources@4"
+                },
+                {
+                    "command": "keilUtility.createFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+                    "group": "2_sources@1"
+                },
+                {
+                    "command": "keilUtility.addFiles",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+                    "group": "2_sources@2"
+                },
+                {
+                    "command": "keilUtility.addFolder",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+                    "group": "2_sources@3"
+                },
+                {
+                    "command": "keilUtility.openArtifact",
+                    "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+                    "group": "1_open"
+                },
+                {
+                    "command": "keilUtility.revealArtifact",
+                    "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+                    "group": "1_open@2"
+                },
+                {
+                    "command": "keilUtility.copyArtifactPath",
+                    "when": "view == keilUtility.activeProject && viewItem == outputArtifact",
+                    "group": "2_copy"
+                },
+                {
+                    "command": "keilUtility.refreshOutput",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(outputMirror|outputDirectory)$/",
+                    "group": "inline"
+                },
+                {
+                    "command": "keilUtility.renameFolder",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "3_modify@1"
+                },
+                {
+                    "command": "keilUtility.deleteFolder",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "group": "3_modify@2"
+                },
+                {
+                    "command": "keilUtility.renameFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
+                    "group": "3_modify@1"
+                },
+                {
+                    "command": "keilUtility.deleteFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
+                    "group": "3_modify@2"
+                },
+                {
+                    "command": "keilUtility.renameGroup",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+                    "group": "3_groups"
+                },
+                {
+                    "command": "keilUtility.removeGroup",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceGroup(Excluded)?$/",
+                    "group": "3_remove"
+                },
+                {
+                    "command": "keilUtility.includeSource",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)Excluded(Protected)?$/",
+                    "group": "2_build"
+                },
+                {
+                    "command": "keilUtility.excludeSource",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Protected)?$/",
+                    "group": "2_build"
+                },
+                {
+                    "command": "keilUtility.removeFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
+                    "group": "3_remove"
+                },
+                {
+                    "command": "keilUtility.moveFile",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
+                    "group": "3_modify@3"
+                },
+                {
+                    "command": "keilUtility.compileFile",
+                    "when": "view == keilUtility.activeProject && viewItem == sourceFile",
+                    "group": "2_build@2"
+                },
+                {
+                    "command": "keilUtility.revealSource",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(sourceFile(Excluded|Ambiguous)?(Protected)?|rteFile)$/",
+                    "group": "1_source"
+                },
+                {
+                    "command": "keilUtility.inspectSourceOptions",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
+                    "group": "2_build@1"
+                },
+                {
+                    "command": "keilUtility.editSourceOptions",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
+                    "group": "2_build@3"
+                },
+                {
+                    "command": "keilUtility.stop",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.build.busy",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "keilUtility.rebuild",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^keilAction\\.build/",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "keilUtility.clean",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.build",
+                    "group": "inline@3"
+                },
+                {
+                    "command": "keilUtility.flash",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "keilUtility.configureFlash",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
+                    "group": "inline@2"
+                },
+                {
+                    "command": "keilUtility.configureLaunch",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.debug",
+                    "group": "inline@1"
+                },
+                {
+                    "command": "keilUtility.configureAttach",
+                    "when": "view == keilUtility.activeProject && viewItem == keilAction.attach",
+                    "group": "inline@1"
+                }
+            ],
+            "commandPalette": [
+                {
+                    "command": "keilUtility.targetSettings",
+                    "when": "keilUtility.hasProject && keilUtility.canEdit"
+                },
+                {
+                    "command": "keilUtility.createTarget",
+                    "when": "keilUtility.hasProject && keilUtility.canEdit"
+                },
+                {
+                    "command": "keilUtility.deleteTarget",
+                    "when": "keilUtility.hasMultipleTargets && keilUtility.canEdit"
+                },
+                {
+                    "command": "keilUtility.workspaceBuild",
+                    "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
+                },
+                {
+                    "command": "keilUtility.workspaceRebuild",
+                    "when": "keilUtility.hasProjects && keilUtility.canWorkspaceBuild"
+                },
+                {
+                    "command": "keilUtility.exportCompilationDatabase",
+                    "when": "keilUtility.hasProject && keilUtility.canEdit"
+                },
+                {
+                    "command": "keilUtility.exitProject",
+                    "when": "keilUtility.hasProject"
+                },
+                {
+                    "command": "keilUtility.restoreProject",
+                    "when": "keilUtility.hasClosedProjects"
+                },
+                {
+                    "command": "keilUtility.configureLaunch",
+                    "when": "keilUtility.hasDebug"
+                },
+                {
+                    "command": "keilUtility.configureAttach",
+                    "when": "keilUtility.hasDebug"
+                },
+                {
+                    "command": "keilUtility.exportLaunch",
+                    "when": "keilUtility.hasDebug && keilUtility.canDebug"
+                },
+                {
+                    "command": "keilUtility.exportAttach",
+                    "when": "keilUtility.hasDebug && keilUtility.canDebug"
+                },
+                {
+                    "command": "keilUtility.compileFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.moveFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.renameGroup",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.removeGroup",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.createFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.createFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.addFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.addFiles",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.includeSource",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.excludeSource",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.removeFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.deleteFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.deleteFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.renameFile",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.renameFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.revealSource",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.inspectSourceOptions",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.editSourceOptions",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.openArtifact",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.revealArtifact",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.copyArtifactPath",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.refreshOutput",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.renameSelection",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.deleteSelection",
+                    "when": "false"
+                }
+            ],
+            "editor/title": [
+                {
+                    "command": "keilUtility.build",
+                    "when": "keilUtility.hasProject",
+                    "group": "navigation@10"
+                },
+                {
+                    "command": "keilUtility.flashOrBuild",
+                    "when": "keilUtility.hasProject",
+                    "group": "navigation@11"
+                }
+            ]
         },
-        {
-          "id": "keilUtility.activeProject",
-          "name": "%view.activeProject%",
-          "when": "keilUtility.hasProject",
-          "initialSize": 8
-        },
-        {
-          "id": "keilUtility.tools",
-          "name": "%view.tools%",
-          "when": "keilUtility.hasProject",
-          "initialSize": 5
-        }
-      ]
-    },
-    "viewsWelcome": [
-      {
-        "view": "keilUtility.projects",
-        "contents": "%welcome.projects%"
-      },
-      {
-        "view": "keilUtility.projects",
-        "contents": "%welcome.restoreProject%",
-        "when": "keilUtility.hasClosedProjects"
-      },
-      {
-        "view": "keilUtility.activeProject",
-        "contents": "%viewsWelcome.activeProject%"
-      },
-      {
-        "view": "keilUtility.tools",
-        "contents": "%viewsWelcome.tools%"
-      }
-    ],
-    "keybindings": [
-      {
-        "command": "keilUtility.build",
-        "key": "ctrl+alt+b",
-        "when": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.rebuild",
-        "key": "ctrl+alt+r",
-        "when": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.flashOrBuild",
-        "key": "ctrl+alt+f",
-        "when": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.debug",
-        "key": "ctrl+alt+d",
-        "when": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.buildReport",
-        "key": "ctrl+alt+m",
-        "when": "keilUtility.hasProject"
-      },
-      {
-        "command": "keilUtility.renameSelection",
-        "key": "f2",
-        "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
-      },
-      {
-        "command": "keilUtility.deleteSelection",
-        "key": "delete",
-        "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
-      }
-    ],
-    "problemMatchers": [
-      {
-        "name": "keilArmcc",
-        "owner": "keil",
-        "source": "ARMCC",
-        "applyTo": "all",
-        "fileLocation": [
-          "absolute",
-          "relative",
-          "autoDetect"
+        "taskDefinitions": [
+            {
+                "type": "keil-utility",
+                "when": "isWindows",
+                "required": [
+                    "operation"
+                ],
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": [
+                            "build",
+                            "rebuild"
+                        ],
+                        "description": "%task.operation%"
+                    }
+                }
+            }
         ],
-        "pattern": [
-          {
-            "regexp": "^(.+?)\\((\\d+),(\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
-            "file": 1,
-            "line": 2,
-            "column": 3,
-            "severity": 4,
-            "code": 5,
-            "message": 6
-          },
-          {
-            "regexp": "^(.+?)\\((\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
-            "file": 1,
-            "line": 2,
-            "severity": 3,
-            "code": 4,
-            "message": 5
-          }
+        "viewsContainers": {
+            "activitybar": [
+                {
+                    "id": "keilUtility",
+                    "title": "Keil Utility",
+                    "icon": "res/icon/keil-utility-muted.svg"
+                }
+            ]
+        },
+        "views": {
+            "keilUtility": [
+                {
+                    "id": "keilUtility.projects",
+                    "name": "%view.projects%",
+                    "initialSize": 2
+                },
+                {
+                    "id": "keilUtility.activeProject",
+                    "name": "%view.activeProject%",
+                    "when": "keilUtility.hasProject",
+                    "initialSize": 8
+                },
+                {
+                    "id": "keilUtility.tools",
+                    "name": "%view.tools%",
+                    "when": "keilUtility.hasProject",
+                    "initialSize": 5
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "keilUtility.projects",
+                "contents": "%welcome.projects%"
+            },
+            {
+                "view": "keilUtility.projects",
+                "contents": "%welcome.restoreProject%",
+                "when": "keilUtility.hasClosedProjects"
+            },
+            {
+                "view": "keilUtility.activeProject",
+                "contents": "%viewsWelcome.activeProject%"
+            },
+            {
+                "view": "keilUtility.tools",
+                "contents": "%viewsWelcome.tools%"
+            }
+        ],
+        "keybindings": [
+            {
+                "command": "keilUtility.build",
+                "key": "ctrl+alt+b",
+                "when": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.rebuild",
+                "key": "ctrl+alt+r",
+                "when": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.flashOrBuild",
+                "key": "ctrl+alt+f",
+                "when": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.debug",
+                "key": "ctrl+alt+d",
+                "when": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.buildReport",
+                "key": "ctrl+alt+m",
+                "when": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.renameSelection",
+                "key": "f2",
+                "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.deleteSelection",
+                "key": "delete",
+                "when": "focusedView == keilUtility.activeProject && keilUtility.canEdit"
+            }
+        ],
+        "problemMatchers": [
+            {
+                "name": "keilArmcc",
+                "owner": "keil",
+                "source": "ARMCC",
+                "applyTo": "all",
+                "fileLocation": [
+                    "absolute",
+                    "relative",
+                    "autoDetect"
+                ],
+                "pattern": [
+                    {
+                        "regexp": "^(.+?)\\((\\d+),(\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
+                        "file": 1,
+                        "line": 2,
+                        "column": 3,
+                        "severity": 4,
+                        "code": 5,
+                        "message": 6
+                    },
+                    {
+                        "regexp": "^(.+?)\\((\\d+)\\):\\s+(warning|error|fatal error)\\s+.*?(?:#(\\d+):\\s*)?(.*)$",
+                        "file": 1,
+                        "line": 2,
+                        "severity": 3,
+                        "code": 4,
+                        "message": 5
+                    }
+                ]
+            }
+        ],
+        "walkthroughs": [
+            {
+                "id": "keilUtility.gettingStarted",
+                "title": "%walkthrough.title%",
+                "description": "%walkthrough.description%",
+                "steps": [
+                    {
+                        "id": "import",
+                        "title": "%walkthrough.import%",
+                        "description": "%walkthrough.import.help%",
+                        "completionEvents": [
+                            "onCommand:keilUtility.import"
+                        ]
+                    },
+                    {
+                        "id": "target",
+                        "title": "%walkthrough.target%",
+                        "description": "%walkthrough.target.help%",
+                        "completionEvents": [
+                            "onCommand:keilUtility.selectTarget"
+                        ]
+                    },
+                    {
+                        "id": "build",
+                        "title": "%walkthrough.build%",
+                        "description": "%walkthrough.build.help%",
+                        "completionEvents": [
+                            "onCommand:keilUtility.build"
+                        ]
+                    },
+                    {
+                        "id": "flash",
+                        "title": "%walkthrough.flash%",
+                        "description": "%walkthrough.flash.help%",
+                        "completionEvents": [
+                            "onCommand:keilUtility.flashOrBuild"
+                        ]
+                    }
+                ]
+            }
         ]
-      }
-    ],
-    "walkthroughs": [
-      {
-        "id": "keilUtility.gettingStarted",
-        "title": "%walkthrough.title%",
-        "description": "%walkthrough.description%",
-        "steps": [
-          {
-            "id": "import",
-            "title": "%walkthrough.import%",
-            "description": "%walkthrough.import.help%",
-            "completionEvents": [
-              "onCommand:keilUtility.import"
-            ]
-          },
-          {
-            "id": "target",
-            "title": "%walkthrough.target%",
-            "description": "%walkthrough.target.help%",
-            "completionEvents": [
-              "onCommand:keilUtility.selectTarget"
-            ]
-          },
-          {
-            "id": "build",
-            "title": "%walkthrough.build%",
-            "description": "%walkthrough.build.help%",
-            "completionEvents": [
-              "onCommand:keilUtility.build"
-            ]
-          },
-          {
-            "id": "flash",
-            "title": "%walkthrough.flash%",
-            "description": "%walkthrough.flash.help%",
-            "completionEvents": [
-              "onCommand:keilUtility.flashOrBuild"
-            ]
-          }
-        ]
-      }
-    ]
-  }
+    }
 }

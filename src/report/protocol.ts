@@ -205,6 +205,27 @@ export interface FlashBuildView {
     artifacts: { name: string; path: string }[];
 }
 
+export interface FlashProbeView {
+    id: string;
+    name: string;
+    ambiguous: boolean;
+}
+
+export interface FlashChipView {
+    family?: string;
+    core?: string;
+    deviceId?: string;
+}
+
+export interface FlashProbePanelView {
+    scanning: boolean;
+    probes: FlashProbeView[];
+    error?: string;
+    detecting: boolean;
+    chip?: FlashChipView;
+    chipError?: string;
+}
+
 export interface FlashView {
     detail?: string;
     language: 'zh-cn' | 'en';
@@ -215,6 +236,7 @@ export interface FlashView {
     build?: FlashBuildView;
     firmware?: FlashFirmwareView;
     connection: FlashConnectionView;
+    probe: FlashProbePanelView;
     debug?: { launch: FlashReadinessView; attach: FlashReadinessView };
 }
 
