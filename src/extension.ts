@@ -22,13 +22,15 @@ import { configureTargetDebug, exportTargetDebugProfile, readTargetDebugConfigur
 import { resolveCmsisProjectConfiguration } from './cmsisIntellisense';
 import { CppTarget, KeilCppProvider } from './cppProvider';
 import { intellisenseReport } from './cppProvider';
-import { detectChip } from './chipDetect';
 import { debuggerExtensionId, DebugRequest, isProbeAdapter } from './debugConfig';
 import { debugToolRequirements, DebugToolSettings } from './debugTools';
 import { FlashGuidance, isPyOcdImage, prepareNativeFlash, preparePyOcdFlash, pyOcdTargetId, scanFlashProbes, selectFlashProbe } from './flashCommands';
 import { flashConnectionDetails, nativeFlashReason, nativeFlashToolReason, selectNativeFlashProfile } from './flashConfiguration';
 import { StateStore, WorkspaceHandoff } from './state/stateStore';
 import { asCommandMessage } from './protocol/commandMessage';
+import { createEnvironmentHandlers } from './handlers/envHandlers';
+import { createLifecycleHandlers } from './handlers/lifecycleHandlers';
+import { buildEnvelope, formatEnvelope } from './errors/errorEnvelope';
 import { FlashProbe, FlashProfile, matchingProbe, probeChangedExitCode, PyOcdExecutionError } from './flashProbes';
 import { diagnoseEnvironment, EnvironmentDiagnostic } from './environmentDiagnostics';
 import { prepareImport, PreparedWorkspace } from './importPreview';
@@ -366,7 +368,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const cpp = new KeilCppProvider(context.extension.id,
         vscode.Uri.joinPath(context.extensionUri, 'res', 'keil-8051-intellisense.h').fsPath, () => cppTargets,
         () => { void syncCpp(); });
-    const logError = (error: unknown) => output.appendLine(String(error));
+    const logError = (error: unknown) => output.appendLine(formatEnvelope(buildEnvelope(error)));
     // cpptools needs the provider registered before it builds a translation unit; waiting
     // for the first build left every header unresolved until the user compiled once.
     void cpp.syncProperties().catch(logError);
@@ -1941,6 +1943,36 @@ export async function activate(context: vscode.ExtensionContext) {
 
     const workspaceFolderKey = (folder: vscode.Uri) => folder.scheme === 'file' ? keilPathKey(folder.fsPath) : folder.toString();
 
+    const lifecycle = createLifecycleHandlers({
+        showOutput: () => output.show(true),
+        showBuildFlash: () => flashPanel.show(),
+        refreshOutput: () => views.refreshOutput(),
+        stopOperation: (fromView, seen) => {
+            if (disposed || !activeOperation || activeOperation.handedOff || (fromView && seen !== revision)) return false;
+            activeOperation.controller.abort();
+            update();
+            return true;
+        },
+    });
+    const flashEnv = createEnvironmentHandlers({
+        t,
+        extensionRoot: context.extensionUri.fsPath,
+        flashProfile: () => flashProfile(),
+        selectedTarget: () => {
+            const selected = current();
+            return selected ? { projectPath: selected.project.path, device: selected.target.device } : undefined;
+        },
+        isChipDetecting: () => chipDetecting,
+        patchChipState: state => {
+            if (state.detecting !== undefined) chipDetecting = state.detecting;
+            if ('detection' in state) chipDetection = state.detection;
+            if ('error' in state) chipDetectError = state.error;
+            update();
+        },
+        logError,
+        autoDetectFlashTools,
+    });
+
 async function receive(input: unknown, fromView = true, task?: TaskExecution, architecture?: KeilProduct): Promise<boolean | undefined> {
         const message = asCommandMessage(input);
         if (!message) return;
@@ -1951,6 +1983,11 @@ async function receive(input: unknown, fromView = true, task?: TaskExecution, ar
                 : /^sourceFile/.test(String(rawSourceContext)) ? 'File' : undefined;
             if (!kind) return false;
             action = `${action === 'renameSelection' ? 'rename' : 'delete'}${kind}`;
+        }
+        const handler = lifecycle[action] ?? flashEnv[action];
+        if (handler) {
+            const result = await handler(message, fromView);
+            return typeof result === 'boolean' ? result : undefined;
         }
         // Protected means "in the workspace but outside the source root"; it is still editable through
         // the metadata/disk paths below, so the tree action checks decide writability, not this suffix.
@@ -1966,103 +2003,6 @@ async function receive(input: unknown, fromView = true, task?: TaskExecution, ar
             nativeFlashTools.clear();
             update();
             await store.setLanguage(language);
-            return;
-        }
-        if (action === 'output') { output.show(true); return; }
-        if (action === 'stop') {
-            if (disposed || !activeOperation || activeOperation.handedOff || (fromView && seen !== revision)) return false;
-            activeOperation.controller.abort();
-            update();
-            return true;
-        }
-        if (action === 'problems') { await vscode.commands.executeCommand('workbench.actions.view.problems'); return; }
-        if (action === 'buildFlash') {
-            flashPanel?.show();
-            return;
-        }
-        if (action === 'pythonSettings') {
-            await vscode.commands.executeCommand('workbench.action.openSettings', 'keilUtility.pyocdPython');
-            return;
-        }
-        if (action === 'installFlashTool') {
-            const backend = flashProfile().backend;
-            const guide = backend === 'jlink' ? 'https://www.segger.com/downloads/jlink/'
-                : backend === 'openocd' ? 'https://github.com/openocd-org/openocd/releases'
-                    : 'https://pyocd.io/docs/installing';
-            const copy = backend === 'pyocd' ? t('flashInstallCopyCommand') : undefined;
-            const choose = backend === 'openocd' || backend === 'jlink' ? t('flashInstallChoose') : undefined;
-            const picked = await vscode.window.showInformationMessage(t('flashInstallHint'), t('flashInstallOpen'),
-                ...(choose ? [choose] : []), ...(copy ? [copy] : []));
-            if (picked === t('flashInstallOpen')) await vscode.env.openExternal(vscode.Uri.parse(guide));
-            else if (choose && picked === choose) {
-                const files = await vscode.window.showOpenDialog({
-                    title: t('flashInstallChoose'), canSelectFiles: true, canSelectMany: false,
-                    filters: backend === 'openocd' ? { OpenOCD: ['exe'] } : { 'J-Link': ['exe'] }
-                });
-                const file = files?.[0];
-                if (file?.scheme === 'file') {
-                    const setting = backend === 'openocd' ? 'openocdPath' : 'jlinkPath';
-                    await vscode.workspace.getConfiguration('keilUtility').update(setting, file.fsPath, vscode.ConfigurationTarget.Global);
-                    void vscode.window.showInformationMessage(t('flashInstallChosen', file.fsPath));
-                }
-            } else if (copy && picked === copy) {
-                await vscode.env.clipboard.writeText('python -m pip install --upgrade pyocd');
-                void vscode.window.showInformationMessage(t('flashInstallCopied'));
-            }
-            return;
-        }
-        if (action === 'detectAnyChip') {
-            if (chipDetecting) return false;
-            const selected = current();
-            chipDetecting = true;
-            chipDetectError = undefined;
-            update();
-            try {
-                const stored = flashProfile(selected);
-                const profile: FlashProfile = stored.backend === 'openocd' ? stored : {
-                    backend: 'openocd', adapter: stored.adapter, probe: stored.probe
-                };
-                const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '');
-                const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('chipDetecting') },
-                    () => detectChip({
-                        backend: 'openocd', profile, cwd: selected ? dirname(selected.project.path) : context.extensionUri.fsPath,
-                        device: undefined, configuredPath: configured
-                    }));
-                chipDetection = { family: found.family, core: found.core, deviceId: found.deviceId };
-                if (!found.family) chipDetectError = t('chipDetectFailed');
-            } catch (error) {
-                logError(error);
-                chipDetectError = error instanceof Error ? error.message : t('chipDetectFailed');
-            } finally {
-                chipDetecting = false;
-                update();
-            }
-            return true;
-        }
-        if (action === 'detectChip') {
-            const selected = current();
-            const profile = selected && flashProfile(selected);
-            if (!selected || !profile) return false;
-            if (profile.backend !== 'openocd') { void vscode.window.showWarningMessage(t('chipDetectOpenOcdOnly')); return false; }
-            try {
-                const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '');
-                const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: t('chipDetecting') },
-                    () => detectChip({ backend: 'openocd', profile, cwd: dirname(selected.project.path), device: selected.target.device, configuredPath: configured }));
-                if (found.family) void vscode.window.showInformationMessage(t('chipDetected', found.family));
-                else void vscode.window.showWarningMessage(t('chipDetectFailed'));
-            } catch (error) {
-                void vscode.window.showErrorMessage(t('chipDetectFailed') + ' ' + (error instanceof Error ? error.message : ''));
-            }
-            return;
-        }
-        if (action === 'flashToolSettings') {
-            await autoDetectFlashTools();
-            const setting = flashProfile().backend === 'jlink' ? 'jlinkPath' : 'openocdPath';
-            await vscode.commands.executeCommand('workbench.action.openSettings', `keilUtility.${setting}`);
-            return;
-        }
-        if (action === 'debuggerSettings') {
-            await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:marus25.cortex-debug');
             return;
         }
         await settleProjectRefresh();
@@ -2097,10 +2037,6 @@ async function receive(input: unknown, fromView = true, task?: TaskExecution, ar
         if (action === 'copyArtifactPath' && typeof value === 'string') {
             await vscode.env.clipboard.writeText(value);
             void vscode.window.showInformationMessage(t('artifactPathCopied'));
-            return;
-        }
-        if (action === 'refreshOutput') {
-            views.refreshOutput();
             return;
         }
         const entry = snapshot;

@@ -37,6 +37,15 @@ function collectActionLiterals(source) {
     return [...actions].sort();
 }
 
+// Handler tables (src/handlers/*.ts) declare actions as object keys at the first
+// nesting level inside create*Handlers(); the 8-space anchor keeps option literals
+// such as showOpenDialog's filters out of the inventory.
+function collectHandlerTableKeys(source) {
+    const actions = new Set();
+    for (const match of source.matchAll(/^ {8}([a-zA-Z][a-zA-Z0-9]*): (?:async )?[({]/gm)) actions.add(match[1]);
+    return [...actions];
+}
+
 // Frozen snapshot of every action literal compared against a message action,
 // across receive() and all webview panel dispatchers. Edit deliberately when
 // adding/removing behaviour — a silent diff here means dispatch was lost.
@@ -62,7 +71,10 @@ const HANDLED_ACTIONS = [
 ];
 
 test('action literal inventory matches the frozen snapshot', () => {
-    assert.deepEqual(collectActionLiterals(allSources), HANDLED_ACTIONS);
+    const tableKeys = sourceFiles(path.join(repoRoot, 'src/handlers'))
+        .map(file => fs.readFileSync(file, 'utf8')).flatMap(collectHandlerTableKeys);
+    const combined = [...new Set([...collectActionLiterals(allSources), ...tableKeys])].sort();
+    assert.deepEqual(combined, HANDLED_ACTIONS);
 });
 
 function setMembers(name) {
