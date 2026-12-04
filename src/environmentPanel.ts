@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import type { EnvironmentDiagnostic } from './environmentDiagnostics';
 import type { EnvironmentRow, EnvironmentView } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
+import { webviewMessages } from './webviewText';
 
 /**
  * Environment panel: the `checkEnvironment` output used to be plain text in the
@@ -13,7 +14,8 @@ import { webviewDocument } from './webviewHtml';
 const COMMANDS = new Set([
     'keilUtility.configureInstallation', 'keilUtility.detectInstallation', 'keilUtility.checkEnvironment',
     'keilUtility.debuggerSettings', 'keilUtility.flashToolSettings', 'keilUtility.settings',
-    'keilUtility.language', 'workbench.action.openSettings'
+    'keilUtility.language', 'keilUtility.pythonSettings', 'keilUtility.debuggerDetails',
+    'workbench.action.openSettings'
 ]);
 
 export class EnvironmentPanel {
@@ -40,12 +42,10 @@ export class EnvironmentPanel {
         panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
         panel.webview.html = webviewDocument({
             cspSource: panel.webview.cspSource,
-            script: this.uri(panel.webview, 'src/webview/environment/index.js').toString(),
-            styles: [
-                this.uri(panel.webview, 'src/webview/shared/base.css').toString(),
-                this.uri(panel.webview, 'src/webview/shared/panel.css').toString(),
-                this.uri(panel.webview, 'src/webview/environment/environment.css').toString()
-            ],
+            script: this.uri(panel.webview, 'environment/index.js').toString(),
+            styles: [this.uri(panel.webview, 'environment/index.css').toString()],
+            codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
+            messages: webviewMessages('environment', vscode.env.language),
             title: 'Keil Utility: Environment',
             bodyClass: 'ku-environment'
         });
@@ -103,7 +103,7 @@ export class EnvironmentPanel {
 
 export function environmentRows(items: readonly EnvironmentDiagnostic[]): EnvironmentRow[] {
     return items.map(item => ({
-        id: item.id, label: item.label, status: item.status,
+        id: item.id, label: item.label, status: item.status, kind: item.kind,
         path: item.path, source: item.source, version: item.version, detail: item.detail,
         action: item.id === 'python' || item.id === 'pyocd' ? 'keilUtility.pythonSettings'
             : item.id === 'cortex-debug' ? 'keilUtility.debuggerDetails'

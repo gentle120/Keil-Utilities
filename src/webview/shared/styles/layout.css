@@ -1,0 +1,224 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
+ * src/panels/dashboard_view/dashboard-panel.css, Apache License 2.0.
+ * Modified for Keil Utility: dashboard- prefix renamed to ku-, narrow-viewport
+ * collapse added. Full license text: LICENSES/Zephyr-IDE-Apache-2.0.txt.
+ */
+
+/* Two-column layout: fixed left navigation + independently scrolling content.
+ * Only panels that import this file opt in — the body itself must not scroll,
+ * otherwise the sidebar would scroll away with the content. */
+body {
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+#root {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+}
+
+ku-app-shell {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+}
+
+.ku-layout {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+}
+
+/* ---------------------------------------------------------------- sidebar */
+
+.ku-sidebar {
+    width: 200px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--vscode-panel-border);
+    overflow-y: auto;
+    background-color: var(--vscode-sideBar-background, transparent);
+    padding: 12px 0 20px;
+}
+
+.ku-sidebar-heading {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--vscode-sideBarSectionHeader-foreground, var(--vscode-descriptionForeground));
+    margin: 0 0 6px;
+    padding: 0 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ku-nav {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.ku-nav-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    user-select: none;
+    border-radius: 4px;
+    margin: 1px 6px;
+    font-size: 13px;
+    color: var(--vscode-foreground);
+    outline: none;
+    transition: background-color 0.1s ease;
+}
+
+.ku-nav-item:hover {
+    background-color: var(--vscode-list-hoverBackground);
+}
+
+.ku-nav-item:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
+    box-shadow: none;
+}
+
+.ku-nav-item[aria-selected="true"] {
+    background-color: var(--vscode-list-activeSelectionBackground);
+    color: var(--vscode-list-activeSelectionForeground);
+}
+
+.ku-nav-item .codicon {
+    font-size: 14px;
+    flex: none;
+}
+
+.ku-nav-busy {
+    margin-left: auto;
+    font-size: 11px !important;
+}
+
+.ku-nav-count {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--vscode-descriptionForeground);
+    background: rgba(127, 127, 127, 0.14);
+    border-radius: 8px;
+    padding: 0 6px;
+    height: 16px;
+    line-height: 16px;
+    flex: none;
+}
+
+.ku-nav-item[aria-selected="true"] .ku-nav-count {
+    color: inherit;
+    background: rgba(127, 127, 127, 0.25);
+}
+
+/* ---------------------------------------------------------------- content */
+
+.ku-content {
+    flex: 1;
+    /* min-width:0 keeps wide children (memory grid, tables) from forcing the
+       flex item past the available space. */
+    min-width: 0;
+    min-height: 0;
+    padding: 20px 28px 32px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+}
+
+.ku-content > * {
+    flex: none;
+}
+
+/* Flush variant: the child owns scrolling and any fixed footer. */
+.ku-content-flush {
+    padding: 0;
+    overflow: hidden;
+}
+
+.ku-content > .settings-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Page components render in light DOM and default to inline; make them block
+   so they stack like the old .ku-page sections did. */
+.ku-content > ku-report-overview,
+.ku-content > ku-report-compile,
+.ku-content > ku-report-diagnostics,
+.ku-content > ku-report-memory,
+.ku-content > ku-report-artifacts,
+.ku-content > ku-report-log,
+.ku-content > ku-flash-overview,
+.ku-content > ku-flash-build,
+.ku-content > ku-flash-flash,
+.ku-content > ku-flash-probe,
+.ku-content > ku-flash-debug,
+.ku-content > ku-flash-output,
+.ku-content > ku-environment-app,
+.ku-content > ku-settings-app {
+    display: block;
+}
+
+/* The page root inside each page component keeps the vertical card rhythm. */
+.ku-page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ku-gap, 12px);
+    min-width: 0;
+}
+
+/* Header inside the content column (replaces the old full-width header). */
+.ku-content .page-header {
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+}
+
+/* ------------------------------------------------------- narrow viewport */
+
+@media (max-width: 820px) {
+    .ku-layout {
+        flex-direction: column;
+    }
+
+    .ku-sidebar {
+        width: auto;
+        flex-shrink: 0;
+        border-right: 0;
+        border-bottom: 1px solid var(--vscode-panel-border);
+        overflow-y: visible;
+        overflow-x: auto;
+        padding: 6px 0;
+        scrollbar-width: thin;
+    }
+
+    .ku-sidebar-heading {
+        display: none;
+    }
+
+    .ku-nav {
+        display: flex;
+    }
+
+    .ku-nav-item {
+        flex: none;
+        margin: 0 2px;
+        white-space: nowrap;
+    }
+
+    .ku-content {
+        padding: 14px 16px 24px;
+    }
+}

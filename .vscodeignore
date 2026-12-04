@@ -11,8 +11,9 @@ eslint.config.mjs
 .github/**
 tsconfig*.json
 res/template/**
-!out/icons/save.svg
-!out/icons/undo-2.svg
-!out/icons/folder-open.svg
-!out/icons/folder-plus.svg
-!out/icons/chevron-right.svg
+node_modules/lit/**
+node_modules/lit-html/**
+node_modules/lit-element/**
+node_modules/@lit/**
+node_modules/@vscode-elements/**
+node_modules/@vscode/codicons/**

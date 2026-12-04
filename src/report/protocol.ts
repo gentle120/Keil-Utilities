@@ -145,6 +145,7 @@ export interface EnvironmentRow {
     id: string;
     label: string;
     status: 'ready' | 'missing' | 'error' | 'unchecked';
+    kind?: string;
     path?: string;
     source?: string;
     version?: string;

@@ -3,7 +3,6 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
 const { uiStrings } = require('../out/src/strings');
-const { targetSettingsHtml } = require('../out/src/targetSettingsHtml');
 
 const root = path.resolve(__dirname, '..');
 const origin = 'http://keil-settings.test';
@@ -86,25 +85,27 @@ async function main() {
             window.messages = [];
             window.previewRequests = [];
             window.acquireVsCodeApi = () => ({
-                postMessage: message => (message.action === 'previewPaths' ? window.previewRequests : window.messages).push(message)
+                postMessage: message => (message.action === 'previewPaths' ? window.previewRequests : window.messages).push(message),
+                getState: () => undefined,
+                setState: () => undefined
             });
         });
-        const html = targetSettingsHtml({
-            nonce: 'settings-test', source: origin, css: `${origin}/target-settings.css`,
-            panelCss: `${origin}/panel.css`, baseCss: `${origin}/base.css`,
-            js: `${origin}/target-settings.js`, textJs: `${origin}/settings-text.js`, saveIcon: `${origin}/save.svg`,
-            undoIcon: `${origin}/undo-2.svg`, folderOpenIcon: `${origin}/folder-open.svg`,
-            folderPlusIcon: `${origin}/folder-plus.svg`, chevronIcon: `${origin}/chevron-right.svg`
-        });
+        const messagesBundle = JSON.stringify({
+            ...uiStrings('zh-CN'),
+            loading: '正在读取目标设置…',
+            'init-timeout': '面板初始化超时：未收到扩展数据。请关闭后重新打开面板。'
+        }).replace(/</g, '\\u003c');
+        const html = `<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="${origin}/settings/index.css">
+<link rel="stylesheet" href="${origin}/assets/codicon.css">
+</head><body class="ku-settings"><div id="root"></div>
+<script type="application/json" id="ku-messages">${messagesBundle}</script>
+<script src="${origin}/settings/index.js"></script></body></html>`;
         const assets = new Map([
-            ['/panel.css', path.join(root, 'out', 'webview', 'src', 'webview', 'shared', 'panel.css')],
-            ['/base.css', path.join(root, 'out', 'webview', 'src', 'webview', 'shared', 'base.css')],
-            ['/target-settings.css', path.join(root, 'media', 'target-settings.css')],
-            ['/target-settings.js', path.join(root, 'media', 'target-settings.js')],
-            ['/settings-text.js', path.join(root, 'media', 'settings-text.js')],
-            ...['save', 'undo-2', 'folder-open', 'folder-plus', 'chevron-right'].map(icon => [
-                `/${icon}.svg`, path.join(root, 'out', 'icons', `${icon}.svg`)
-            ])
+            ['/settings/index.css', path.join(root, 'out', 'webview', 'settings', 'index.css')],
+            ['/settings/index.js', path.join(root, 'out', 'webview', 'settings', 'index.js')],
+            ['/assets/codicon.css', path.join(root, 'out', 'webview', 'assets', 'codicon.css')],
+            ['/assets/codicon.ttf', path.join(root, 'out', 'webview', 'assets', 'codicon.ttf')]
         ]);
         await page.route(`${origin}/**`, async route => {
             const asset = new URL(route.request().url()).pathname;
@@ -175,7 +176,6 @@ async function main() {
         });
         const theme = light => page.evaluate(light => {
             const style = document.createElement('style');
-            style.nonce = 'settings-test';
             style.textContent = `:root {
                 --vscode-editor-background: ${light ? '#ffffff' : '#1e1e1e'};
                 --vscode-editor-foreground: ${light ? '#333333' : '#cccccc'};
@@ -194,6 +194,12 @@ async function main() {
                 --vscode-errorForeground: ${light ? '#a31515' : '#f48771'};
                 --vscode-testing-iconPassed: ${light ? '#007100' : '#89d185'};
                 --vscode-editorWarning-foreground: ${light ? '#855f00' : '#cca700'};
+                --vscode-panel-border: ${light ? '#d4d4d4' : '#474747'};
+                --vscode-sideBar-background: ${light ? '#f3f3f3' : '#252526'};
+                --vscode-list-hoverBackground: ${light ? '#e8e8e8' : '#2a2d2e'};
+                --vscode-list-activeSelectionBackground: ${light ? '#0060c0' : '#04395e'};
+                --vscode-list-activeSelectionForeground: #ffffff;
+                --vscode-editorWidget-background: ${light ? '#f3f3f3' : '#252526'};
             }`;
             document.head.append(style);
             document.body.className = light ? 'vscode-light' : 'vscode-dark';
@@ -208,7 +214,7 @@ async function main() {
         assert.ok((await page.locator('#metadata').textContent()).includes(settings.name), 'target name sits in the subtitle');
         assert.equal(await page.locator('#save').isVisible(), false);
         assert.equal(await page.locator('#debug-tab').count(), 0, 'debug settings live in the simulation panel');
-        await page.locator('#compiler-tab').click();
+        await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
         const definitions = page.getByLabel('预处理宏定义', { exact: true });
         await definitions.fill('PRIMARY_DRAFT');
         await page.reload();
@@ -247,7 +253,6 @@ async function main() {
         await noOverflow();
         await page.setViewportSize({ width: 278, height: 1080 });
         await page.screenshot({ path: path.join(output, 'target-options-zh-narrow-dark.png') });
-
         await page.setViewportSize({ width: 1030, height: 740 });
         await theme(true);
         const text = uiStrings('en');
@@ -355,7 +360,7 @@ async function main() {
         await publish({ type: 'result', label: text.settingsChanged, conflict: true });
         assert.equal(await page.locator('#save').isVisible(), false);
         await publish({ type: 'projectState', state: 'changed' });
-        await page.getByText('The Keil project changed on disk.', { exact: true }).waitFor();
+        await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
         assert.equal(await name.inputValue(), 'unrelated edit');
         assert.equal((await messages()).length, preserved + 1, 'a dirty form waits before requesting a reload');
         await name.press('Control+s');

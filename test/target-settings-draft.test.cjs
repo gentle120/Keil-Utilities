@@ -1,37 +1,184 @@
+/**
+ * Target settings controller tests (M5.1 — assertions moved from source-grep
+ * on media/target-settings.js to real behavior on the extracted controller).
+ */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const ts = require('typescript');
 
 const root = path.resolve(__dirname, '..');
-const script = fs.readFileSync(path.join(root, 'media', 'target-settings.js'), 'utf8');
-const style = fs.readFileSync(path.join(root, 'media', 'target-settings.css'), 'utf8');
 
-test('target options drafts use a versioned, bounded key for a normalized project and target', () => {
-    assert.match(script, /DRAFT_VERSION\s*=\s*1/);
-    assert.match(script, /MAX_DRAFT_(?:CHARS|SIZE)/);
-    assert.match(script, /normalizeProjectPath/);
-    assert.match(script, /normalizeProjectPath\(data\.path\)/);
-    assert.match(script, /String\(data\.name/);
-    assert.match(script, /localStorage\.setItem/);
-    assert.match(script, /localStorage\.getItem/);
-    assert.match(script, /JSON\.parse/);
+function loadController() {
+    const filename = path.join(root, 'src', 'webview', 'settings', 'settings-controller.ts');
+    const source = fs.readFileSync(filename, 'utf8');
+    const output = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText;
+    const module = { exports: {} };
+    new Function('module', 'exports', 'require', output)(module, module.exports, require);
+    return module.exports;
+}
+
+function memoryStorage() {
+    const map = new Map();
+    return {
+        get length() { return map.size; },
+        key: index => [...map.keys()][index] ?? null,
+        getItem: key => map.has(key) ? map.get(key) : null,
+        setItem: (key, value) => map.set(key, String(value)),
+        removeItem: key => map.delete(key),
+        clear: () => map.clear(),
+        _map: map
+    };
+}
+
+const text = {
+    nativeOptionInvalid: 'Invalid option', nativeAddressInvalid: 'Address must be 0 to 4294967295 (0xFFFFFFFF)',
+    settingsSaving: 'Saving…', settingsDiskChanged: 'Changed on disk', settingsUnsaved: 'Unsaved', settingsReady: 'Ready',
+    settingsChanged: 'The Keil project changed on disk.'
+};
+
+function settingsData(overrides = {}) {
+    return {
+        type: 'settings', language: 'en', text, project: 'Demo', path: 'D:\\Board\\Demo.uvprojx',
+        name: 'Debug', device: 'STM32F4', toolchain: 'AC6', product: 'ARM',
+        compiler: { includePath: '../Drivers;../CMSIS', define: 'A, B(1,2)', undefine: '', misc: '-Wall' },
+        output: { directory: '.\\Objects', name: 'firmware', hex: true },
+        native: { paths: [], memory: [], commands: [] },
+        ...overrides
+    };
+}
+
+function makeController(storage = memoryStorage()) {
+    const { SettingsController } = loadController();
+    const posted = [];
+    let changes = 0;
+    const controller = new SettingsController({
+        post: message => posted.push(message),
+        onChange: () => { changes++; },
+        storage
+    });
+    return { controller, posted, storage, changes: () => changes };
+}
+
+test('drafts use a versioned, bounded key for a normalized project and target', () => {
+    const { controller, storage } = makeController();
+    controller.load(settingsData());
+    controller.setValue('misc', '-O2');
+    const keys = [...storage._map.keys()];
+    assert.equal(keys.length, 1);
+    assert.ok(keys[0].startsWith('keilUtility.targetSettings.draft.'));
+    const entry = JSON.parse(storage.getItem(keys[0]));
+    assert.equal(entry.version, 1);
+    assert.deepEqual(JSON.parse(entry.identity), ['d:\\board\\demo.uvprojx', 'Debug']);
+    assert.equal(entry.values.misc, '-O2');
+    assert.ok(Number.isFinite(entry.savedAt));
 });
 
-test('target options restore drafts but clear them after confirmed reload or successful save', () => {
-    assert.match(script, /restoreDraft/);
-    assert.match(script, /pending\?\.action\s*===\s*'reload'/);
-    assert.match(script, /data\.success/);
-    assert.match(script, /clearDraft/);
+test('draft restore is isolated by target name and cleared after reload or save', () => {
+    const { controller, storage } = makeController();
+    controller.load(settingsData());
+    controller.setValue('define', 'PRIMARY_DRAFT');
+    // Another target starts from its own baseline.
+    controller.load(settingsData({ name: 'Secondary', resetDraft: true }));
+    assert.equal(controller.values.define, 'A\nB(1,2)');
+    controller.setValue('define', 'SECONDARY_DRAFT');
+    // Back to the first target: its draft returns.
+    controller.load(settingsData());
+    assert.equal(controller.values.define, 'PRIMARY_DRAFT');
+    // Confirmed reload discards the draft.
+    controller.reload();
+    controller.load(settingsData());
+    assert.equal(controller.values.define, 'A\nB(1,2)');
+    assert.equal([...storage._map.keys()].filter(k => k.includes('Debug')).length, 0);
 });
 
-test('native option errors identify a field, explain the input rule, and focus the invalid control', () => {
-    assert.match(script, /function validateNative/);
-    assert.match(script, /field\.kind\s*===\s*'address'/);
-    assert.match(script, /field\.choices/);
-    assert.match(script, /aria-invalid/);
-    assert.match(script, /focusNativeField\(invalid\.control\)/);
-    assert.match(script, /nativeAddressInvalid/);
-    assert.match(script, /0xFFFFFFFF/);
-    assert.match(style, /\.field-error/);
+test('oversized or corrupt drafts are dropped, and the draft count is bounded', () => {
+    const { controller, storage } = makeController();
+    const { normalizeProjectPath } = loadController();
+    controller.load(settingsData());
+    const key = controller.draftKey();
+    storage.setItem(key, JSON.stringify({ version: 999, identity: controller.draftIdentity(), savedAt: 1, values: { misc: 'x' } }));
+    controller.load(settingsData());
+    assert.equal(controller.values.misc, '-Wall', 'wrong version is discarded');
+    storage.setItem(key, '{corrupt');
+    controller.load(settingsData());
+    assert.equal(controller.values.misc, '-Wall', 'corrupt payload is discarded');
+    // Bound the number of stored drafts.
+    for (let index = 0; index < 30; index++) {
+        controller.load(settingsData({ name: `Target${index}`, resetDraft: true }));
+        controller.setValue('misc', `-O${index}`);
+    }
+    assert.ok([...storage._map.keys()].length <= 24, 'draft count stays bounded');
+    assert.equal(normalizeProjectPath('D:/Board//Demo.uvprojx'), 'd:\\board\\demo.uvprojx');
+    assert.equal(normalizeProjectPath('/board/../board/demo.uvprojx'), '/board/demo.uvprojx');
+});
+
+test('native validation covers address range, choices and control characters', () => {
+    const { controller } = makeController();
+    const native = {
+        paths: [], commands: [],
+        memory: [{
+            name: 'IROM1', section: 'internalRom', fields: [
+                { id: 'IROM1-size', label: 'memorySize', kind: 'address', value: '0x10000' },
+                { id: 'IROM1-type', label: 'memoryType', kind: 'choice', value: '0', choices: [{ value: '0', label: 'Flash' }, { value: '1', label: 'RAM' }] }
+            ]
+        }]
+    };
+    controller.load(settingsData({ native }));
+    assert.deepEqual(controller.validate(), []);
+    controller.setValue('IROM1-size', '0x100000000');
+    const issues = controller.validate();
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].name, 'IROM1-size');
+    assert.match(issues[0].message, /0 to 4294967295 \(0xFFFFFFFF\)/);
+    // An invalid native field blocks save and reports the error.
+    assert.equal(controller.save(), false);
+    assert.match(controller.result.label, /0xFFFFFFFF/);
+    controller.setValue('IROM1-size', '0x10000');
+    assert.deepEqual(controller.validate(), []);
+    controller.setValue('IROM1-type', '9');
+    assert.match(controller.validate()[0].message, /Flash, RAM/);
+});
+
+test('save serializes only changed fields and keeps define formatting', () => {
+    const { controller, posted } = makeController();
+    controller.load(settingsData());
+    controller.setValue('define', 'A\nB(1,2)\nC=1');
+    controller.setValue('name', 'firmware-debug');
+    controller.save();
+    const save = posted.at(-1);
+    assert.equal(save.action, 'save');
+    assert.equal(save.compiler.define, 'A,B(1,2),C=1');
+    assert.equal(save.compiler.includePath, '../Drivers;../CMSIS', 'unchanged includePath keeps the original string');
+    assert.equal(save.output.name, 'firmware-debug');
+    assert.equal(save.output.hex, true);
+    assert.equal(save.native, undefined);
+});
+
+test('disk change with a clean form requests reload; dirty form waits', () => {
+    const { controller, posted } = makeController();
+    controller.load(settingsData());
+    controller.handleMessage({ type: 'projectState', state: 'changed' });
+    assert.deepEqual(posted.at(-1), { action: 'reload' });
+    assert.equal(controller.pending.action, 'reload');
+    // Dirty form: no automatic reload, save is disabled.
+    const second = makeController();
+    second.controller.load(settingsData());
+    second.controller.setValue('misc', '-O2');
+    second.controller.handleMessage({ type: 'projectState', state: 'changed' });
+    assert.equal(second.posted.filter(m => m.action === 'reload').length, 0);
+    assert.equal(second.controller.saveDisabled, true);
+    assert.equal(second.controller.diskChangeVisible, true);
+});
+
+test('define paste splits quote-aware commas only for single-line pastes', () => {
+    const { definesForPaste, splitDefines, serializeDefines } = loadController();
+    assert.equal(definesForPaste('STM32F429xx,PAIR(1,2),DEBUG=1'), 'STM32F429xx\nPAIR(1,2)\nDEBUG=1');
+    assert.equal(definesForPaste('A\nB'), undefined);
+    assert.equal(definesForPaste('SINGLE'), undefined);
+    assert.deepEqual(splitDefines('A, "B,C", D(1,2)'), ['A', '"B,C"', 'D(1,2)']);
+    assert.equal(serializeDefines('A\nB(1,2)', 'A, B(1,2) '), 'A, B(1,2) ', 'untouched defines keep the original formatting');
 });

@@ -5,10 +5,12 @@ import { tmpdir } from 'os';
 import { basename, delimiter, isAbsolute, join, normalize, relative } from 'path';
 
 export type EnvironmentDiagnosticStatus = 'ready' | 'missing' | 'error' | 'unchecked';
+export type EnvironmentToolKind = 'uv4' | 'compiler' | 'python' | 'gdb' | 'openocd' | 'jlink' | 'pyocd';
 export interface EnvironmentDiagnostic {
     id: string;
     label: string;
     status: EnvironmentDiagnosticStatus;
+    kind?: EnvironmentToolKind;
     path?: string;
     source?: string;
     version?: string;
@@ -277,7 +279,8 @@ async function readPyOcdMetadata(diagnostic: EnvironmentDiagnostic, roots: reado
 async function inspectTool(tool: Tool, roots: readonly string[]): Promise<EnvironmentDiagnostic> {
     const location = await locate(tool, roots);
     const diagnostic: EnvironmentDiagnostic = {
-        id: tool.id, label: tool.label, source: tool.source ?? (tool.path && !isAbsolute(tool.path) ? 'PATH' : undefined),
+        id: tool.id, label: tool.label, kind: tool.kind,
+        source: tool.source ?? (tool.path && !isAbsolute(tool.path) ? 'PATH' : undefined),
         ...location
     };
     if (diagnostic.status !== 'ready' || !diagnostic.path) return diagnostic;
@@ -298,7 +301,7 @@ export async function diagnoseEnvironment(input: EnvironmentDiagnosticInput): Pr
     const diagnostics = await Promise.all(tools.map(tool => inspectTool(tool, roots)));
     const interpreter = diagnostics[2];
     const pyocd: EnvironmentDiagnostic = {
-        id: 'pyocd', label: 'pyOCD', status: 'unchecked', path: interpreter.path, source: interpreter.source,
+        id: 'pyocd', label: 'pyOCD', status: 'unchecked', kind: 'pyocd', path: interpreter.path, source: interpreter.source,
         detail: 'pyOCD was not checked because Python is unavailable or not safe to execute.'
     };
     const metadata = interpreter.status === 'ready' && interpreter.path

@@ -3,6 +3,7 @@ import type { BuildFlashMessage, BuildFlashState, PanelAction } from './flashSta
 import type { FlashToHost, FlashToWebview, FlashView } from './report/protocol';
 import type { FlashProfile } from './flashProbes';
 import { webviewDocument } from './webviewHtml';
+import { webviewMessages } from './webviewText';
 
 /** Editor-area companion to the sidebar: firmware, connection, flashing and
  *  debug readiness on one page, with the output/details that do not fit in a
@@ -45,11 +46,10 @@ export class FlashPanel {
         panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
         panel.webview.html = webviewDocument({
             cspSource: panel.webview.cspSource,
-            script: this.uri(panel.webview, 'src/webview/flash/index.js').toString(),
-            styles: [
-                this.uri(panel.webview, 'src/webview/shared/base.css').toString(),
-                this.uri(panel.webview, 'src/webview/shared/panel.css').toString()
-            ],
+            script: this.uri(panel.webview, 'flash/index.js').toString(),
+            styles: [this.uri(panel.webview, 'flash/index.css').toString()],
+            codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
+            messages: webviewMessages('flash', vscode.env.language),
             title: 'Keil Utility: Flash & Debug',
             bodyClass: 'ku-flash'
         });

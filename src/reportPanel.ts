@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { openMapDocument } from './mapProvider';
 import type { HostToWebview, ReportData, ReportTab, WebviewToHost } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
+import { webviewMessages } from './webviewText';
 
 export type ReportProvider = () => Promise<ReportData | undefined>;
 
@@ -128,12 +129,10 @@ export class BuildReportPanel {
         const uri = (path: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, path)).toString();
         return webviewDocument({
             cspSource: webview.cspSource,
-            script: uri('src/webview/report/index.js'),
-            styles: [
-                uri('src/webview/shared/base.css'),
-                uri('src/webview/shared/panel.css'),
-                uri('src/webview/report/report.css')
-            ],
+            script: uri('report/index.js'),
+            styles: [uri('report/index.css')],
+            codicon: uri('assets/codicon.css'),
+            messages: webviewMessages('report', vscode.env.language),
             title: 'Keil Build Report',
             bodyClass: 'ku-report'
         });

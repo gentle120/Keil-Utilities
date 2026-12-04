@@ -6,30 +6,8 @@ export interface WebviewApi {
 
 declare function acquireVsCodeApi(): WebviewApi;
 
-/** The API is only available inside a VS Code webview. */
+/** The API is only available inside a VS Code webview; acquired once per panel. */
 export const vscode: WebviewApi = acquireVsCodeApi();
-
-export function post(message: unknown): void {
-    vscode.postMessage(message);
-}
-
-export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-}
-
-export function clear(node: Element): void {
-    while (node.firstChild) node.removeChild(node.firstChild);
-}
-
-export function append(parent: Element, ...children: (Node | string | undefined | false)[]): void {
-    for (const child of children) {
-        if (child === undefined || child === false) continue;
-        parent.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-    }
-}
 
 export const format = {
     bytes(value: number): string {
@@ -62,8 +40,3 @@ export const format = {
         return date.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
     }
 };
-
-/** Localize a value; the host sends `zh-cn` or `en`. */
-export function localize(language: string | undefined, zh: string, en: string): string {
-    return language === 'zh-cn' ? zh : en;
-}

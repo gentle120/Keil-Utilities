@@ -21,16 +21,6 @@ test('pyOCD selects an exact, unambiguous probe from its JSON inventory', () => 
     assert.throws(() => parsePyOcdProbes('{"status":1,"error":"USB unavailable"}'), /USB unavailable/);
 });
 
-test('includes every operation icon in the extension package', () => {
-    const { operationIcons } = require('../out/src/flashState');
-    const root = path.join(__dirname, '..');
-    const included = new Set(fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8').split(/\r?\n/).map(line => line.trim()));
-    for (const icon of operationIcons) {
-        assert(included.has(`!out/icons/${icon}.svg`), `${icon} is retained by the package whitelist`);
-        assert(fs.statSync(path.join(root, 'out', 'icons', `${icon}.svg`)).isFile(), `${icon} is staged before packaging`);
-    }
-});
-
 test('contributes native project and build trees with localized menus and task types', () => {
     assert.equal(extension.displayName, 'Keil Utility');
     assert.equal(extension.name, 'keil-utility');
@@ -221,7 +211,12 @@ test('keeps one Build and Flash shortcut in the project toolbar without duplicat
 });
 
 test('formats Keil definitions without splitting commas inside expressions or quoted strings', () => {
-    const { splitDefines, joinDefines, serializeDefines, definesForPaste } = require('../media/settings-text');
+    const ts = require('typescript');
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'webview', 'settings', 'settings-controller.ts'), 'utf8');
+    const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const module = { exports: {} };
+    new Function('module', 'exports', 'require', output)(module, module.exports, require);
+    const { splitDefines, joinDefines, serializeDefines, definesForPaste } = module.exports;
     const original = ' BASE=1  DEBUG=2 , PAIR(1, FN(2, 3)), LABEL="a,\\"b", CHARS=\'x,y\', , END=0 ';
     assert.deepEqual(splitDefines(original), ['BASE=1  DEBUG=2', 'PAIR(1, FN(2, 3))', 'LABEL="a,\\"b"', "CHARS='x,y'", 'END=0']);
     assert.deepEqual(splitDefines('A(1,2) B="x,y"'), ['A(1,2) B="x,y"']);
@@ -1181,7 +1176,7 @@ test('updates native compiler options and derives inherited include paths and de
     assert.deepEqual(cfg.includePath, [
         root, path.resolve(root, '..', 'Shared'), path.join(root, 'Board Includes'), path.join(root, 'group'), path.join(root, 'detail')
     ]);
-    assert.deepEqual(cfg.defines, ['VALUE=1', 'GROUP=3', 'LOG="a, b"', 'F(x,y)=(x + y)']);
+    assert.deepEqual(cfg.defines, ['__CC_ARM=1', 'VALUE=1', 'GROUP=3', 'LOG="a, b"', 'F(x,y)=(x + y)']);
     assert.equal(sourceConfiguration(root, debug, path.resolve(root, 'unrelated.c')), undefined);
 });
 

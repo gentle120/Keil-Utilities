@@ -1,0 +1,16 @@
+/* Flash & debug panel specifics on top of the shared layout/components. */
+
+body.ku-flash { background: var(--vscode-editor-background); }
+
+.ku-detect-value vscode-single-select {
+    display: block;
+    width: 100%;
+    max-width: 280px;
+}
+
+.ku-debug-title .codicon {
+    font-size: 14px;
+    margin-right: 4px;
+    vertical-align: text-bottom;
+    color: var(--vscode-descriptionForeground);
+}

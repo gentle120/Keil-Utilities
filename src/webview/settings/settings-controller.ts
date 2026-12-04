@@ -1,0 +1,752 @@
+/**
+ * Target settings state machine — extracted from media/target-settings.js
+ * (M5.1). Pure logic: no DOM access. The Lit view subscribes to state changes
+ * and forwards user actions; host messages go through the `post` callback.
+ * Draft persistence, validation, serialization, path-preview debouncing and
+ * the save/reload conflict protocol are preserved 1:1 from the original.
+ */
+
+export type NativeValue = string | boolean;
+export type FieldKind = 'paths' | 'directory' | 'file' | 'text' | 'address' | 'boolean' | 'choice';
+
+export interface SettingsField {
+    id: string;
+    label: string;
+    kind: FieldKind;
+    value: NativeValue;
+    choices?: { value: string; label: string }[];
+    region?: string;
+}
+
+export interface MemoryGroup {
+    name?: string;
+    section?: string;
+    fields: SettingsField[];
+}
+
+export interface SettingsData {
+    type: 'settings';
+    language: string;
+    text: Record<string, string>;
+    project: string;
+    path: string;
+    name: string;
+    device?: string;
+    toolchain?: string;
+    product?: string;
+    compiler?: { includePath: string; define: string; undefine: string; misc: string };
+    output?: { directory: string; name: string; hex: boolean };
+    native?: { paths: SettingsField[]; memory: MemoryGroup[]; commands: SettingsField[] };
+    resetDraft?: boolean;
+}
+
+export interface PathPreviewEntry {
+    configured: string;
+    resolved?: string;
+    status?: 'missing' | 'unchecked';
+}
+
+export interface ValidationIssue {
+    name: string;
+    message: string;
+}
+
+export type ProjectState = 'current' | 'changed' | 'unavailable';
+export type SettingsTab = 'compiler' | 'paths' | 'memory' | 'output';
+
+interface Pending {
+    action: 'save' | 'reload';
+    focusId?: string;
+    draftKey?: string;
+    dirty?: boolean;
+}
+
+export interface FocusRequest {
+    section: SettingsTab;
+    field?: string;
+    focusTab?: boolean;
+}
+
+const COMPILER_NAMES = ['includePath', 'define', 'undefine', 'misc'] as const;
+const OUTPUT_NAMES = ['directory', 'name', 'hex'] as const;
+const MACROS = ['define', 'undefine'] as const;
+const PATH_GROUPS: Record<string, string> = {
+    assemblerIncludePath: 'search-paths', libraryPath: 'search-paths', listingDirectory: 'output-paths'
+};
+const MEMORY_SECTIONS = ['internalRom', 'internalRam', 'externalRom', 'externalRam', 'internalMemory', 'externalMemory'];
+
+const DRAFT_PREFIX = 'keilUtility.targetSettings.draft.';
+const DRAFT_VERSION = 1;
+const MAX_DRAFT_CHARS = 262144;
+const MAX_DRAFT_FIELDS = 256;
+const MAX_DRAFTS = 24;
+const MAX_DRAFT_FIELD_CHARS = 65536;
+
+export const pathLines = (value: string): string[] => value.split(/[\r\n;]+/).map(part => part.trim()).filter(Boolean);
+
+/* ------------------------------------------------------- define helpers */
+/* Ported from media/settings-text.js (quote/paren-aware comma splitting). */
+
+function defineParts(text: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let quote = '';
+    let start = 0;
+    for (let index = 0; index < text.length; index++) {
+        const character = text[index];
+        if (quote) {
+            if (character === '\\') index++;
+            else if (character === quote) quote = '';
+        } else if (character === '"' || character === "'") {
+            quote = character;
+        } else if (character === '(') {
+            depth++;
+        } else if (character === ')' && depth > 0) {
+            depth--;
+        } else if (character === ',' && depth === 0) {
+            parts.push(text.slice(start, index));
+            start = index + 1;
+        }
+    }
+    parts.push(text.slice(start));
+    return parts;
+}
+
+const trimParts = (parts: string[]): string[] => parts.map(part => part.trim()).filter(Boolean);
+export const splitDefines = (text: string): string[] => trimParts(defineParts(text));
+export const joinDefines = (lines: string[]): string => trimParts(lines).join(',');
+export function serializeDefines(text: string, original: string, baseline = splitDefines(original).join('\n')): string {
+    return text === baseline ? original : joinDefines(text.split(/\r?\n/));
+}
+export function definesForPaste(text: string): string | undefined {
+    if (/[\r\n]/.test(text)) return undefined;
+    const parts = defineParts(text);
+    if (parts.length > 1) return trimParts(parts).join('\n');
+    return undefined;
+}
+
+/* --------------------------------------------------------- path helpers */
+
+export function normalizeProjectPath(value: unknown): string {
+    const path = String(value ?? '').trim();
+    if (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(path)) {
+        const unc = /^(?:\\\\|\/\/)/.test(path);
+        const collapsed = path.replace(/\//g, '\\').replace(/\\+/g, '\\');
+        const normalized = `${unc ? '\\\\' : ''}${unc ? collapsed.replace(/^\\/, '') : collapsed}`;
+        return normalized.replace(/\\+$/, '').toLowerCase();
+    }
+    const absolute = path.startsWith('/');
+    const parts: string[] = [];
+    for (const part of path.split('/')) {
+        if (!part || part === '.') continue;
+        if (part === '..' && parts.length && parts.at(-1) !== '..') parts.pop();
+        else if (part !== '..' || !absolute) parts.push(part);
+    }
+    return `${absolute ? '/' : ''}${parts.join('/')}` || (absolute ? '/' : '.');
+}
+
+export type LinkerMode = 'linkerTargetLayout' | 'scatterFile' | 'linkerOptionsNoScatter';
+
+export interface SettingsControllerOptions {
+    post: (message: Record<string, unknown>) => void;
+    /** Notified after every state change so the view can re-render. */
+    onChange: () => void;
+    storage?: Storage;
+}
+
+export class SettingsController {
+    settings?: SettingsData;
+    baseline: Record<string, NativeValue> = {};
+    values: Record<string, NativeValue> = {};
+    nativeFields = new Map<string, SettingsField>();
+    projectState: ProjectState = 'current';
+    pending?: Pending;
+    result?: { label: string; state: 'success' | 'error' };
+    previews: Record<string, PathPreviewEntry[]> = {};
+    focusRequest?: FocusRequest;
+    activeTab: SettingsTab = 'compiler';
+
+    private previewRevision = 0;
+    private previewTimer?: ReturnType<typeof setTimeout>;
+    private previewKeys = new Map<string, string>();
+    private autoTimer?: ReturnType<typeof setTimeout>;
+    private readonly storage: Storage;
+    private readonly post: (message: Record<string, unknown>) => void;
+    private readonly onChange: () => void;
+
+    constructor(options: SettingsControllerOptions) {
+        this.post = options.post;
+        this.onChange = options.onChange;
+        this.storage = options.storage ?? localStorage;
+    }
+
+    get text(): Record<string, string> {
+        return this.settings?.text ?? {};
+    }
+
+    /* ----------------------------------------------------------- drafts */
+
+    draftIdentity(data = this.settings): string {
+        return data ? JSON.stringify([normalizeProjectPath(data.path), String(data.name ?? '')]) : '';
+    }
+
+    draftKey(identity = this.draftIdentity()): string {
+        return identity ? `${DRAFT_PREFIX}${encodeURIComponent(identity)}` : '';
+    }
+
+    clearDraft(key = this.draftKey()): void {
+        if (!key) return;
+        try {
+            this.storage.removeItem(key);
+        } catch {
+            // Storage can be unavailable in restricted webview contexts.
+        }
+    }
+
+    private pruneDrafts(keepKey: string): void {
+        try {
+            const entries: { key: string; savedAt: number }[] = [];
+            for (let index = 0; index < this.storage.length; index++) {
+                const key = this.storage.key(index);
+                if (!key?.startsWith(DRAFT_PREFIX)) continue;
+                let savedAt = 0;
+                const raw = this.storage.getItem(key);
+                if (raw && raw.length <= MAX_DRAFT_CHARS) {
+                    try {
+                        const value = JSON.parse(raw);
+                        if (value.version === DRAFT_VERSION && Number.isFinite(value.savedAt)) savedAt = value.savedAt;
+                    } catch {
+                        this.clearDraft(key);
+                        index--;
+                        continue;
+                    }
+                } else {
+                    this.clearDraft(key);
+                    index--;
+                    continue;
+                }
+                entries.push({ key, savedAt });
+            }
+            entries.sort((left, right) => left.savedAt - right.savedAt);
+            while (entries.length > MAX_DRAFTS) {
+                const oldestIndex = entries.findIndex(entry => entry.key !== keepKey);
+                if (oldestIndex < 0) break;
+                this.clearDraft(entries.splice(oldestIndex, 1)[0].key);
+            }
+        } catch {
+            // Storage can be unavailable in restricted webview contexts.
+        }
+    }
+
+    private readDraft(): Record<string, NativeValue> | undefined {
+        const identity = this.draftIdentity();
+        const key = this.draftKey(identity);
+        if (!key) return undefined;
+        try {
+            const raw = this.storage.getItem(key);
+            if (!raw) return undefined;
+            if (raw.length > MAX_DRAFT_CHARS) {
+                this.clearDraft(key);
+                return undefined;
+            }
+            const entry = JSON.parse(raw);
+            const values = entry?.values;
+            if (entry?.version !== DRAFT_VERSION || entry.identity !== identity || !values ||
+                typeof values !== 'object' || Array.isArray(values)) {
+                this.clearDraft(key);
+                return undefined;
+            }
+            const entries = Object.entries(values);
+            if (entries.length > MAX_DRAFT_FIELDS || entries.some(([name, value]) =>
+                !name || name.length > 256 || (typeof value !== 'string' && typeof value !== 'boolean') ||
+                (typeof value === 'string' && value.length > MAX_DRAFT_FIELD_CHARS))) {
+                this.clearDraft(key);
+                return undefined;
+            }
+            return values as Record<string, NativeValue>;
+        } catch {
+            this.clearDraft(key);
+            return undefined;
+        }
+    }
+
+    private restoreDraft(): boolean {
+        const saved = this.readDraft();
+        if (!saved) return false;
+        let restored = 0;
+        for (const [name, value] of Object.entries(saved)) {
+            if (!Object.hasOwn(this.values, name) || typeof value !== typeof this.values[name]) continue;
+            this.values[name] = value;
+            restored++;
+        }
+        if (!restored) this.clearDraft();
+        return restored > 0;
+    }
+
+    private persistDraft(): void {
+        if (!this.settings || !Object.keys(this.baseline).length) return;
+        if (!Object.entries(this.values).some(([name, value]) => value !== this.baseline[name])) {
+            this.clearDraft();
+            return;
+        }
+        const identity = this.draftIdentity();
+        const key = this.draftKey(identity);
+        const serialized = JSON.stringify({ version: DRAFT_VERSION, identity, savedAt: Date.now(), values: this.values });
+        if (!key || serialized.length > MAX_DRAFT_CHARS ||
+            Object.entries(this.values).some(([, value]) => typeof value === 'string' && value.length > MAX_DRAFT_FIELD_CHARS)) {
+            this.clearDraft(key);
+            return;
+        }
+        try {
+            this.storage.setItem(key, serialized);
+            this.pruneDrafts(key);
+        } catch {
+            this.clearDraft(key);
+        }
+    }
+
+    /* ------------------------------------------------------ field model */
+
+    private buildValues(): Record<string, NativeValue> {
+        const data = this.settings!;
+        const values: Record<string, NativeValue> = {};
+        if (data.compiler) {
+            values.includePath = pathLines(data.compiler.includePath).join('\n');
+            values.define = splitDefines(data.compiler.define).join('\n');
+            values.undefine = splitDefines(data.compiler.undefine).join('\n');
+            values.misc = data.compiler.misc;
+        }
+        if (data.output) {
+            values.directory = data.output.directory;
+            values.name = data.output.name;
+            values.hex = data.output.hex;
+        }
+        for (const field of this.nativeFields.values()) {
+            values[field.id] = field.kind === 'paths' ? pathLines(String(field.value)).join('\n') : field.value;
+        }
+        return values;
+    }
+
+    /* --------------------------------------------------------- lifecycle */
+
+    load(data: SettingsData): void {
+        const key = this.draftKey(this.draftIdentity(data));
+        const discardDraft = data.resetDraft === true ||
+            (this.pending?.action === 'reload' && this.pending.draftKey === key);
+        if (discardDraft) this.clearDraft(key);
+        this.settings = data;
+        this.previewKeys = new Map();
+        clearTimeout(this.previewTimer);
+        this.previewRevision++;
+        this.previews = {};
+        this.nativeFields.clear();
+        for (const field of data.native?.paths ?? []) this.nativeFields.set(field.id, { ...field });
+        for (const group of data.native?.memory ?? []) {
+            for (const field of group.fields) {
+                this.nativeFields.set(field.id, { ...field, ...(group.name && { region: group.name }) });
+            }
+        }
+        for (const field of data.native?.commands ?? []) this.nativeFields.set(field.id, { ...field });
+        this.baseline = this.buildValues();
+        this.values = { ...this.baseline };
+        if (!discardDraft) this.restoreDraft();
+        this.pending = undefined;
+        this.projectState = 'current';
+        this.result = undefined;
+        const tabs = this.visibleTabs();
+        if (!tabs.includes(this.activeTab)) this.activeTab = tabs[0] ?? 'compiler';
+        this.edited();
+    }
+
+    visibleTabs(): SettingsTab[] {
+        const data = this.settings;
+        if (!data) return [];
+        const tabs: SettingsTab[] = [];
+        if (data.compiler) tabs.push('compiler');
+        if (this.pathGroupVisible('search-paths') || this.pathGroupVisible('linker-paths')) tabs.push('paths');
+        if (data.native?.memory.length) tabs.push('memory');
+        if (data.output) tabs.push('output');
+        return tabs;
+    }
+
+    pathGroupVisible(group: string): boolean {
+        const data = this.settings;
+        if (!data) return false;
+        if (group === 'search-paths') {
+            return !!data.compiler || (data.native?.paths ?? []).some(field => PATH_GROUPS[field.id] === 'search-paths');
+        }
+        if (group === 'linker-paths') {
+            return (data.native?.paths ?? []).some(field => (PATH_GROUPS[field.id] ?? 'linker-paths') === 'linker-paths');
+        }
+        return (data.native?.paths ?? []).some(field => PATH_GROUPS[field.id] === group);
+    }
+
+    fieldsForGroup(group: string): SettingsField[] {
+        return (this.settings?.native?.paths ?? []).filter(field => (PATH_GROUPS[field.id] ?? 'linker-paths') === group);
+    }
+
+    memoryRegions(): MemoryGroup[] {
+        return (this.settings?.native?.memory ?? []).filter(group => group.name);
+    }
+
+    memoryOptions(): SettingsField[] {
+        return (this.settings?.native?.memory ?? []).filter(group => !group.name).flatMap(group => group.fields);
+    }
+
+    memoryColumns(): string[] {
+        const regions = this.memoryRegions();
+        return ['memoryStart', 'memorySize', 'memoryEnabled', 'memoryNoInit', 'memoryType']
+            .filter(label => regions.some(region => region.fields.some(field => field.label === label)));
+    }
+
+    memorySections(): { section: string; regions: MemoryGroup[] }[] {
+        const regions = this.memoryRegions();
+        return MEMORY_SECTIONS
+            .map(section => ({ section, regions: regions.filter(region => region.section === section) }))
+            .filter(entry => entry.regions.length);
+    }
+
+    /* ------------------------------------------------------- linker mode */
+
+    get useTargetMemory(): boolean | undefined {
+        const enabled = this.settings?.product === 'ARM' && this.nativeFields.has('useTargetMemory');
+        return enabled ? this.values.useTargetMemory as boolean : undefined;
+    }
+
+    get scatterFile(): string {
+        const enabled = this.settings?.product === 'ARM' && this.nativeFields.has('linkerFile');
+        return enabled ? String(this.values.linkerFile ?? '').trim() : '';
+    }
+
+    get linkerMode(): LinkerMode {
+        return this.useTargetMemory ? 'linkerTargetLayout' : this.scatterFile ? 'scatterFile' : 'linkerOptionsNoScatter';
+    }
+
+    get memoryInactive(): boolean {
+        return this.settings?.product === 'ARM' && this.nativeFields.has('useTargetMemory') && this.useTargetMemory === false;
+    }
+
+    /* -------------------------------------------------------- validation */
+
+    validate(): ValidationIssue[] {
+        const issues: ValidationIssue[] = [];
+        for (const [id, field] of this.nativeFields) {
+            const value = this.values[id];
+            if (value === this.baseline[id]) continue;
+            let reason: string | undefined;
+            if (typeof value !== typeof field.value) {
+                reason = this.text.nativeOptionInvalid;
+            } else if (typeof value === 'string' && field.kind === 'address' &&
+                (!/^(?:0x[0-9a-f]+|\d+)$/i.test(value.trim()) || !Number.isFinite(Number(value)) || Number(value) > 0xFFFFFFFF)) {
+                reason = this.text.nativeAddressInvalid;
+            } else if (typeof value === 'string' && field.choices &&
+                !field.choices.some(choice => choice.value === value.trim())) {
+                const choices = field.choices.map(choice => choice.label).join(', ');
+                reason = `${this.text.nativeOptionInvalid}${choices ? ` (${choices})` : ''}`;
+            } else if (typeof value === 'string' && (field.kind === 'paths'
+                ? pathLines(value).some(path =>
+                    // Native settings must reject control characters before
+                    // they are projected into XML or filesystem paths.
+                    // eslint-disable-next-line no-control-regex
+                    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(path))
+                : (
+                    // eslint-disable-next-line no-control-regex
+                    /[\u0000-\u001f\u007f]/.test(value)))) {
+                reason = this.text.nativeOptionInvalid;
+            }
+            if (reason) {
+                const label = [field.region, this.text[field.label] ?? field.label].filter(Boolean).join(' ');
+                issues.push({ name: id, message: `${label}: ${reason}` });
+            }
+        }
+        return issues;
+    }
+
+    issueFor(name: string): string | undefined {
+        return this.validate().find(issue => issue.name === name)?.message;
+    }
+
+    /* ------------------------------------------------------ derived state */
+
+    get dirtyCount(): number {
+        return Object.entries(this.values).filter(([name, value]) => value !== this.baseline[name]).length;
+    }
+
+    isModified(name: string): boolean {
+        return this.values[name] !== this.baseline[name];
+    }
+
+    get diskChanged(): boolean {
+        return this.projectState === 'changed';
+    }
+
+    get unavailable(): boolean {
+        return this.projectState === 'unavailable';
+    }
+
+    get saveDisabled(): boolean {
+        return !!this.pending || this.diskChanged || this.unavailable || !this.dirtyCount;
+    }
+
+    get revertAllDisabled(): boolean {
+        return !!this.pending || !this.dirtyCount;
+    }
+
+    get reloadDisabled(): boolean {
+        return !!this.pending;
+    }
+
+    get diskChangeVisible(): boolean {
+        return !this.unavailable && (this.diskChanged && !!this.dirtyCount);
+    }
+
+    get statusLabel(): string {
+        if (this.pending) return this.text.settingsSaving;
+        if (this.diskChanged || this.unavailable) return this.text.settingsDiskChanged;
+        if (this.dirtyCount) return this.text.settingsUnsaved;
+        return this.text.settingsReady;
+    }
+
+    get statusTone(): 'info' | 'warning' | 'success' {
+        if (this.pending) return 'info';
+        if (this.diskChanged || this.unavailable || this.dirtyCount) return 'warning';
+        return 'success';
+    }
+
+    /* ----------------------------------------------------------- editing */
+
+    setValue(name: string, value: NativeValue): void {
+        this.values[name] = value;
+        this.edited();
+    }
+
+    revert(name: string): void {
+        this.values[name] = this.baseline[name];
+        this.edited();
+    }
+
+    revertAll(): void {
+        this.values = { ...this.baseline };
+        this.edited();
+    }
+
+    pasteDefines(name: string, pasted: string): string | undefined {
+        if (!MACROS.includes(name as typeof MACROS[number])) return undefined;
+        return definesForPaste(pasted);
+    }
+
+    /** Recompute derived state, persist the draft, schedule previews/autosave. */
+    private edited(): void {
+        if (this.projectState === 'current') this.result = undefined;
+        this.refreshPathPreviews();
+        if (this.dirtyCount && !this.pending && !this.diskChanged && !this.unavailable) this.scheduleAutoSave();
+        if (this.diskChanged && !this.dirtyCount && !this.pending) {
+            this.pending = { action: 'reload', draftKey: this.draftKey() };
+            this.post({ action: 'reload' });
+        }
+        this.persistDraft();
+        this.onChange();
+    }
+
+    private scheduleAutoSave(): void {
+        if ((globalThis as { __KU_DISABLE_AUTOSAVE__?: boolean }).__KU_DISABLE_AUTOSAVE__) return;
+        clearTimeout(this.autoTimer);
+        this.autoTimer = setTimeout(() => {
+            if (this.settings && !this.saveDisabled) this.save();
+        }, 800);
+    }
+
+    /* ---------------------------------------------------- path previews */
+
+    private refreshPathPreviews(): void {
+        const paths: Record<string, string> = {};
+        const nextKeys = new Map<string, string>();
+        let changed = false;
+        const previewNames = ['includePath', 'directory', ...[...this.nativeFields.values()]
+            .filter(field => ['paths', 'directory', 'file'].includes(field.kind)).map(field => field.id)];
+        for (const name of previewNames) {
+            if (!Object.hasOwn(this.values, name)) continue;
+            if (name === 'includePath' && !this.settings?.compiler) continue;
+            if (name === 'directory' && !this.settings?.output) continue;
+            const value = String(this.values[name] ?? '');
+            const key = JSON.stringify([value, name === 'linkerFile' && this.useTargetMemory === true]);
+            nextKeys.set(name, key);
+            if (key !== this.previewKeys.get(name)) {
+                delete this.previews[name];
+                changed = true;
+            }
+            if (value.trim()) paths[name] = value;
+        }
+        if (!changed && nextKeys.size === this.previewKeys.size) return;
+        this.previewKeys = nextKeys;
+        const revision = ++this.previewRevision;
+        clearTimeout(this.previewTimer);
+        if (Object.keys(paths).length) {
+            this.previewTimer = setTimeout(() =>
+                this.post({ action: 'previewPaths', revision, paths, useTargetMemory: this.useTargetMemory }), 200);
+        }
+    }
+
+    showPathPreviews(revision: number, fields: Record<string, PathPreviewEntry[]>): void {
+        if (revision !== this.previewRevision) return;
+        this.previews = fields ?? {};
+        this.onChange();
+    }
+
+    /* -------------------------------------------------------------- save */
+
+    valuesForSave(): Record<string, unknown> {
+        const settings = this.settings!;
+        const values = this.values;
+        const compiler = settings.compiler ? {
+            includePath: values.includePath === this.baseline.includePath ? settings.compiler.includePath : pathLines(String(values.includePath)).join(';'),
+            define: serializeDefines(String(values.define), settings.compiler.define, String(this.baseline.define)),
+            undefine: serializeDefines(String(values.undefine), settings.compiler.undefine, String(this.baseline.undefine)),
+            misc: values.misc
+        } : undefined;
+        const output = settings.output ? { directory: values.directory, name: values.name, hex: values.hex } : undefined;
+        const native = Object.fromEntries([...this.nativeFields].filter(([name]) => values[name] !== this.baseline[name])
+            .map(([name, field]) => [name, field.kind === 'paths' ? pathLines(String(values[name])).join(';') : values[name]]));
+        return { compiler, output, ...(Object.keys(native).length && { native }) };
+    }
+
+    save(focusId?: string): boolean {
+        if (!this.settings || this.saveDisabled) return false;
+        const issues = this.validate();
+        if (issues.length) {
+            const invalid = issues[0];
+            // Jump to the offending field's tab before focusing it (the field
+            // may live on a page that is not currently active).
+            this.activeTab = this.tabOfField(invalid.name);
+            this.focusRequest = { section: this.activeTab, field: invalid.name, focusTab: false };
+            this.result = { label: invalid.message, state: 'error' };
+            this.onChange();
+            return false;
+        }
+        this.pending = { action: 'save', focusId, draftKey: this.draftKey() };
+        this.post({ action: 'save', ...this.valuesForSave() });
+        this.onChange();
+        return true;
+    }
+
+    tabOfField(name: string): SettingsTab {
+        if (COMPILER_NAMES.includes(name as typeof COMPILER_NAMES[number])) return 'compiler';
+        if (OUTPUT_NAMES.includes(name as typeof OUTPUT_NAMES[number])) return 'output';
+        const field = this.nativeFields.get(name);
+        if (field && (this.settings?.native?.memory ?? []).some(group => group.fields.some(candidate => candidate.id === name))) return 'memory';
+        if (field && (this.settings?.native?.commands ?? []).some(candidate => candidate.id === name)) return 'output';
+        return 'paths';
+    }
+
+    reload(): void {
+        if (this.pending) return;
+        this.pending = { action: 'reload', dirty: !!this.dirtyCount, draftKey: this.draftKey() };
+        this.post({ action: 'reload', dirty: !!this.dirtyCount });
+        this.onChange();
+    }
+
+    browse(name: string): void {
+        const field = this.nativeFields.get(name);
+        const list = name === 'includePath' ? !!this.settings?.compiler : field?.kind === 'paths';
+        this.post({ action: 'browse', field: name, ...(list && { includePaths: String(this.values[name] ?? '') }) });
+    }
+
+    /* -------------------------------------------------- host messages */
+
+    handleMessage(data: Record<string, unknown>): void {
+        switch (data.type) {
+            case 'settings':
+                this.load(data as unknown as SettingsData);
+                return;
+            case 'focusSettings': {
+                if (!this.settings) return;
+                const section = data.section === 'includePath' ? 'paths' : data.section as SettingsTab;
+                if (section !== 'paths' && section !== 'memory') return;
+                const focusIncludes = data.section === 'includePath' && !!this.settings.compiler;
+                this.focusRequest = { section, field: focusIncludes ? 'includePath' : undefined, focusTab: !focusIncludes };
+                this.activeTab = section;
+                this.onChange();
+                return;
+            }
+            case 'pathPreviews':
+                if (this.settings) this.showPathPreviews(data.revision as number, data.fields as Record<string, PathPreviewEntry[]>);
+                return;
+            case 'result':
+                this.handleResult(data);
+                return;
+            case 'projectState': {
+                if (!this.settings) return;
+                const state = data.state as ProjectState;
+                if (this.projectState !== state && (state === 'current' ||
+                    (state === 'unavailable' && this.result?.label === this.text.settingsChanged))) {
+                    this.result = undefined;
+                }
+                this.projectState = state;
+                this.edited();
+                return;
+            }
+            case 'reloadCancelled':
+                if (this.pending?.action === 'reload') {
+                    this.pending = undefined;
+                    this.onChange();
+                }
+                return;
+            case 'picked':
+                this.handlePicked(data);
+                return;
+            default:
+                return;
+        }
+    }
+
+    private handleResult(data: Record<string, unknown>): void {
+        if (!this.settings) return;
+        if (data.success) {
+            if (this.pending?.action !== 'save') return;
+            const { focusId, draftKey: savedDraftKey } = this.pending;
+            this.clearDraft(savedDraftKey);
+            this.load({ ...(data.settings as SettingsData), resetDraft: true });
+            if (focusId) this.focusRequest = { section: this.tabOfField(focusId), field: focusId };
+        } else {
+            if (data.conflict && this.projectState !== 'unavailable') this.projectState = 'changed';
+            if (data.unavailable) this.projectState = 'unavailable';
+            this.pending = undefined;
+            if (typeof data.fieldId === 'string' && this.nativeFields.has(data.fieldId)) {
+                this.activeTab = this.tabOfField(data.fieldId);
+                this.focusRequest = { section: this.activeTab, field: data.fieldId };
+            }
+            this.edited();
+        }
+        const label = data.unavailable && data.label === this.text.settingsChanged ? '' : String(data.label ?? '');
+        this.result = label ? { label, state: data.success ? 'success' : 'error' } : undefined;
+        this.onChange();
+    }
+
+    private handlePicked(data: Record<string, unknown>): void {
+        if (!this.settings || this.pending || this.projectState === 'unavailable' || typeof data.value !== 'string') return;
+        const name = String(data.field ?? '');
+        const kind = this.nativeFields.get(name)?.kind;
+        if ((name === 'includePath' && this.settings.compiler) || kind === 'paths') {
+            const paths = pathLines(String(this.values[name] ?? ''));
+            if (paths.includes(data.value)) return;
+            const current = String(this.values[name] ?? '');
+            this.values[name] = current && !current.endsWith('\n') ? `${current}\n${data.value}` : current + data.value;
+        } else if ((name === 'directory' && this.settings.output) || kind === 'directory' || kind === 'file') {
+            this.values[name] = data.value;
+        } else {
+            return;
+        }
+        this.edited();
+    }
+
+    selectTab(tab: SettingsTab): void {
+        if (!this.visibleTabs().includes(tab) || this.activeTab === tab) return;
+        this.activeTab = tab;
+        this.onChange();
+    }
+
+    dispose(): void {
+        clearTimeout(this.previewTimer);
+        clearTimeout(this.autoTimer);
+    }
+}

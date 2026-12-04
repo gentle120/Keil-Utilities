@@ -26,4 +26,4 @@ body.ku-environment { margin: 0; padding: 0; color: var(--vscode-foreground); ba
 .ku-env-detail { margin-top: 2px; font-size: 11.5px; color: var(--vscode-descriptionForeground); word-break: break-all; }
 .ku-env-source { margin-top: 1px; font-size: 11px; color: var(--vscode-descriptionForeground); opacity: .8; }
 .ku-env-actions { display: flex; gap: 6px; }
-.ku-button-small { height: 22px; padding: 0 8px; font-size: 11.5px; }
+.ku-env-actions .codicon { font-size: 12px; }

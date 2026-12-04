@@ -4,7 +4,7 @@
     "publisher": "keil-utility-local",
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
     "version": "0.1.0",
-    "license": "UNLICENSED",
+    "license": "MIT",
     "engines": {
         "vscode": "^1.89.0"
     },
@@ -32,11 +32,13 @@
     ],
     "scripts": {
         "vscode:prepublish": "npm run compile",
-        "compile": "tsc -p ./ && tsc -p tsconfig.webview.json && node scripts/stage-icons.cjs && node scripts/stage-webview.cjs",
+        "compile": "tsc -p ./ && tsc -p tsconfig.webview.json --noEmit && node scripts/esbuild-webview.cjs && node scripts/stage-assets.cjs",
+        "esbuild:webview": "node scripts/esbuild-webview.cjs",
         "watch": "tsc -watch -p ./",
         "lint": "eslint .",
-        "test": "npm run compile && node test/ui/target-smoke.cjs && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs",
-        "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs",
+        "test": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
+        "test:unit": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
+        "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs && node test/ui/environment-smoke.cjs && node test/ui/frontend-edge-cases.cjs",
         "test:host": "npm run compile && node test/run-host.cjs",
         "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
         "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
@@ -47,16 +49,19 @@
         "@types/vscode": "^1.89.0",
         "@vscode/test-electron": "^3.1.0",
         "@vscode/vsce": "^4.1.1",
+        "esbuild": "^0.28.2",
         "eslint": "^10.16.0",
         "globals": "^17.15.0",
-        "lucide-static": "^1.85.0",
         "playwright-core": "^1.65.1",
         "typescript": "^5.8.2",
         "typescript-eslint": "^8.74.0"
     },
     "dependencies": {
+        "@vscode-elements/elements": "^2.5.1",
+        "@vscode/codicons": "^0.0.45",
         "iconv-lite": "^0.7.0",
         "jsonc-parser": "^3.3.1",
+        "lit": "^3.3.3",
         "saxes": "^6.0.0"
     },
     "contributes": {
@@ -96,6 +101,30 @@
                     },
                     "description": "%setting.cmsisPackRoots%"
                 },
+                "keilUtility.cppcheckPath": {
+                    "type": "string",
+                    "default": "cppcheck",
+                    "scope": "machine",
+                    "description": "%setting.cppcheckPath%"
+                },
+                "keilUtility.serial.port": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine",
+                    "description": "%setting.serialPort%"
+                },
+                "keilUtility.serial.baud": {
+                    "type": "number",
+                    "default": 115200,
+                    "scope": "machine",
+                    "description": "%setting.serialBaud%"
+                },
+                "keilUtility.serial.command": {
+                    "type": "string",
+                    "default": "python -m serial.tools.miniterm {port} {baud}",
+                    "scope": "machine",
+                    "description": "%setting.serialCommand%"
+                },
                 "keilUtility.openReportAfterBuild": {
                     "type": "boolean",
                     "default": false,
@@ -105,6 +134,54 @@
                     "type": "boolean",
                     "default": true,
                     "description": "%setting.memoryDelta%"
+                },
+                "keilUtility.workspaceBuild.continueOnError": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "%setting.workspaceBuildContinueOnError%"
+                },
+                "keilUtility.workspaceBuild.maxParallel": {
+                    "type": "number",
+                    "default": 1,
+                    "minimum": 1,
+                    "maximum": 4,
+                    "description": "%setting.workspaceBuildMaxParallel%"
+                },
+                "keilUtility.compilationDatabase.mode": {
+                    "type": "string",
+                    "enum": [
+                        "native",
+                        "clangd"
+                    ],
+                    "default": "native",
+                    "description": "%setting.compilationDatabaseMode%"
+                },
+                "keilUtility.debug.runToEntryPoint": {
+                    "type": "string",
+                    "default": "",
+                    "description": "%setting.debugRunToEntryPoint%"
+                },
+                "keilUtility.debug.swo.enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "%setting.debugSwoEnabled%"
+                },
+                "keilUtility.debug.swo.cpuFrequency": {
+                    "type": "number",
+                    "default": 0,
+                    "minimum": 0,
+                    "description": "%setting.debugSwoCpuFrequency%"
+                },
+                "keilUtility.debug.swo.swoFrequency": {
+                    "type": "number",
+                    "default": 0,
+                    "minimum": 0,
+                    "description": "%setting.debugSwoFrequency%"
+                },
+                "keilUtility.debug.swo.source": {
+                    "type": "string",
+                    "default": "probe",
+                    "description": "%setting.debugSwoSource%"
                 },
                 "keilUtility.outputMirror": {
                     "type": "boolean",
@@ -591,6 +668,12 @@
                 "enablement": "keilUtility.hasProject"
             },
             {
+                "command": "keilUtility.buildHistory",
+                "title": "%command.buildHistory%",
+                "category": "Keil Utility",
+                "icon": "$(history)"
+            },
+            {
                 "command": "keilUtility.flashOrBuild",
                 "title": "%command.flashOrBuild%",
                 "category": "Keil Utility",
@@ -608,6 +691,41 @@
                 "command": "keilUtility.intellisenseReport",
                 "title": "%command.intellisenseReport%",
                 "category": "Keil Utility"
+            },
+            {
+                "command": "keilUtility.doctor",
+                "title": "%command.doctor%",
+                "category": "Keil Utility",
+                "icon": "$(stethoscope)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.rteComponents",
+                "title": "%command.rteComponents%",
+                "category": "Keil Utility",
+                "icon": "$(list-tree)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.mapSymbols",
+                "title": "%command.mapSymbols%",
+                "category": "Keil Utility",
+                "icon": "$(symbol-structure)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.cppcheck",
+                "title": "%command.cppcheck%",
+                "category": "Keil Utility",
+                "icon": "$(checklist)",
+                "enablement": "keilUtility.hasProject"
+            },
+            {
+                "command": "keilUtility.serialMonitor",
+                "title": "%command.serialMonitor%",
+                "category": "Keil Utility",
+                "icon": "$(terminal)",
+                "enablement": "keilUtility.hasProject"
             }
         ],
         "submenus": [

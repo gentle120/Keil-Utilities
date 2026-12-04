@@ -1,5 +1,3 @@
-import { randomBytes } from 'crypto';
-import { readFileSync } from 'fs';
 import { dirname } from 'path';
 import * as vscode from 'vscode';
 import { keilPathKey, KeilTarget } from './KeilProjectDocument';
@@ -7,7 +5,7 @@ import { InvalidNativeOption } from './nativeTargetOptions';
 import type { ProjectEdit, ProjectSnapshot } from './projectFiles';
 import { projectSourceRoot } from './projectRoots';
 import { hasIncludeDirectory, previewSettingsPath, settingsDirectory, SettingsPathKind } from './settingsPaths';
-import { targetSettingsHtml } from './targetSettingsHtml';
+import { webviewDocument } from './webviewHtml';
 import { Language, translate, uiStrings } from './strings';
 
 type Settings = Extract<ProjectEdit, { kind: 'settings' }>;
@@ -63,23 +61,13 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
         return;
     }
     const t = (key: Parameters<typeof translate>[1]) => translate(language, key);
-    const media = vscode.Uri.joinPath(extension, 'media');
-    const icons = vscode.Uri.joinPath(extension, 'out', 'icons');
     const panel = vscode.window.createWebviewPanel('keilUtility.settings', `${t('targetSettings')} · ${initialTarget.name}`,
         { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
         { enableScripts: true, retainContextWhenHidden: true,
-            localResourceRoots: [media, icons, vscode.Uri.joinPath(extension, 'out', 'webview')] });
+            localResourceRoots: [vscode.Uri.joinPath(extension, 'out', 'webview')] });
     panel.iconPath = vscode.Uri.joinPath(extension, 'res', 'icon', 'keil-utility-muted.svg');
     const webview = panel.webview;
-    const uri = (root: vscode.Uri, file: string) => webview.asWebviewUri(vscode.Uri.joinPath(root, file)).toString();
-    const icon = (file: string) => {
-        try {
-            const svg = readFileSync(vscode.Uri.joinPath(icons, file).fsPath, 'utf8');
-            return `data:image/svg+xml,${encodeURIComponent(svg)}`;
-        } catch {
-            return uri(icons, file);
-        }
-    };
+    const uri = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', ...file.split('/'))).toString();
     let busy = false;
     let browsing = false;
     let ready = false;
@@ -288,12 +276,19 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
         },
         focus: next => { section = next; focusSection(); }
     });
-    webview.html = targetSettingsHtml({
-        nonce: randomBytes(24).toString('base64'), source: webview.cspSource, css: uri(media, 'target-settings.css'),
-        panelCss: webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', 'src', 'webview', 'shared', 'panel.css')).toString(),
-        baseCss: webview.asWebviewUri(vscode.Uri.joinPath(extension, 'out', 'webview', 'src', 'webview', 'shared', 'base.css')).toString(),
-        js: uri(media, 'target-settings.js'), textJs: uri(media, 'settings-text.js'), saveIcon: icon('save.svg'),
-        undoIcon: icon('undo-2.svg'), folderOpenIcon: icon('folder-open.svg'),
-        folderPlusIcon: icon('folder-plus.svg'), chevronIcon: icon('chevron-right.svg')
+    const zh = language === 'zh-CN';
+    webview.html = webviewDocument({
+        cspSource: webview.cspSource,
+        script: uri('settings/index.js'),
+        styles: [uri('settings/index.css')],
+        codicon: uri('assets/codicon.css'),
+        messages: {
+            ...uiStrings(language),
+            loading: zh ? '正在读取目标设置…' : 'Loading target settings…',
+            'init-timeout': zh ? '面板初始化超时：未收到扩展数据。请关闭后重新打开面板。'
+                : 'Panel initialization timed out waiting for extension data. Close and reopen the panel.'
+        },
+        title: `${t('targetSettings')} · ${initialTarget.name}`,
+        bodyClass: 'ku-settings'
     });
 }

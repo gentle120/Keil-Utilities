@@ -6,9 +6,6 @@
 import type { FlashProbe, FlashProfile } from './flashProbes';
 import type { Language } from './strings';
 
-/** Icons staged by scripts/stage-icons.cjs; packaging whitelist covers them. */
-export const operationIcons = ['save','undo-2','folder-open','folder-plus','chevron-right'];
-
 export type PanelAction =
     | 'project' | 'target' | 'build' | 'rebuild' | 'clean'
     | 'flash' | 'buildAndProgram' | 'stop'
