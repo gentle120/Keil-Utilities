@@ -11,7 +11,6 @@ export class BuildReportPanel {
     static readonly viewType = 'keilUtility.buildReport';
     private panel?: vscode.WebviewPanel;
     private ready = false;
-    private busy = false;
     private pending?: ReportData;
     private pendingTab?: ReportTab;
     private generation = 0;
@@ -51,9 +50,7 @@ export class BuildReportPanel {
     async refresh(): Promise<void> {
         if (!this.panel) return;
         const generation = ++this.generation;
-        this.busy = true;
         const data = await this.provider().catch(() => undefined);
-        this.busy = false;
         if (!this.panel) return;
         if (!data) {
             const message = vscode.env.language.toLowerCase().startsWith('zh')

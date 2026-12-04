@@ -36,7 +36,7 @@ import { findKeilExecutable, listKeilCompilers, readKeilInstallation, toolchainE
 import { isSelectedCompiler } from './compilerSelection';
 import { NativeFlashExecutionError, openOcdConfigFiles, resolveNativeFlashExecutable } from './nativeFlash';
 import { keilPathKey, KeilProduct, KeilTarget } from './KeilProjectDocument';
-import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImportPreview, confirmOperation, importProducts,
+import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImportPreview, confirmOperation,
     importSkipDetails, pickSourceFiles, pickSourceFolder, promptProjectEdit, promptSourcePath,
     promptTargetName, chooseTargetCopySource, chooseTargetToDelete, chooseMoveTargetGroup, promptSourceControls,
     sourceGroupStartDirectory } from './projectCommands';
@@ -51,7 +51,7 @@ import { SourceOptionsView } from './sourceOptionsView';
 import { languageFromState, TextKey, translate } from './strings';
 import { notifyTargetSettings, SettingsSection, showTargetSettings, TargetSettingsConflict } from './targetSettings';
 import { openUv4, runUv4, Uv4Action, uv4Succeeded } from './uv4';
-import { TreeReference, WorkbenchViews } from './workbenchViews';
+import { WorkbenchViews } from './workbenchViews';
 import { discoverKeilProjects, importPath, isKeilWorkspace, KeilDiscoveryCache, KeilImport, KeilImportMembership,
     mergeProjectImports, projectGlob, projectMetadataGlob } from './workspaceProjects';
 import { OperationCoordinator } from './services/OperationCoordinator';
@@ -172,9 +172,6 @@ export async function activate(context: vscode.ExtensionContext) {
     let buildAttempt: BuildAttempt | undefined;
     let report: BuildReport | undefined;
     let rawBuildLog = '';
-    let reportPanel: BuildReportPanel | undefined;
-    let environmentPanel: EnvironmentPanel | undefined;
-    let flashPanel: FlashPanel | undefined;
     let artifacts: string[] = [];
     let firmware: FirmwareFile | undefined;
     const firmwareHistory = new FirmwareHistory();
@@ -628,7 +625,7 @@ export async function activate(context: vscode.ExtensionContext) {
             } : undefined
         };
     }
-    flashPanel = new FlashPanel(context.extensionUri, buildFlashState, message => receive(message), () => {
+    const flashPanel = new FlashPanel(context.extensionUri, buildFlashState, message => receive(message), () => {
         void updateArtifacts();
         if (!busy && vscode.workspace.isTrusted && !broken && !debugSessions.size && flashProfile().backend === 'pyocd' && !inventory) {
             void receive({ action: 'scanProbes', revision });
@@ -1956,7 +1953,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         requestRefresh();
                         throw new TargetSettingsConflict(conflictMessage(error, 'settingsChanged'));
                     }
-                    if (error instanceof UserError) throw new Error(t(error.key));
+                    if (error instanceof UserError) throw new Error(t(error.key), { cause: error });
                     throw error;
                 } finally {
                     busy = false;
@@ -2721,7 +2718,7 @@ export async function activate(context: vscode.ExtensionContext) {
         if (!vscode.workspace.getConfiguration('keilUtility').get<boolean>('openReportAfterBuild', false)) return;
         void reportPanel.show();
     }
-    environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
+    const environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
         const current = environment?.key === environmentKey() ? environment : undefined;
         return {
             language: vscode.env.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
@@ -2729,7 +2726,7 @@ export async function activate(context: vscode.ExtensionContext) {
             rows: current ? environmentRows(current.items) : []
         };
     }, async () => { await receive({ action: 'checkEnvironment' }, false); });
-    reportPanel = new BuildReportPanel(context.extensionUri, async () => {
+    const reportPanel = new BuildReportPanel(context.extensionUri, async () => {
         const selected = current();
         if (!selected) return undefined;
         return collectReportData({

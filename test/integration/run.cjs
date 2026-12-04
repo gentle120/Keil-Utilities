@@ -12,7 +12,7 @@ fs.rmSync(result, { force: true });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE; // the harness shell exports this; the GUI must not inherit it
 
-const child = spawn(code, [
+spawn(code, [
     '--new-window',
     '--disable-workspace-trust',
     `--extensionDevelopmentPath=${repo}`,

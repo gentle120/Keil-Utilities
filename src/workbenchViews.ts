@@ -128,7 +128,7 @@ export class WorkbenchViews implements vscode.Disposable {
     private writableCache?: Map<string, boolean>;
     private writableCacheKey?: string;
 
-    constructor(private readonly state: () => WorkbenchState, private readonly t: Text, private readonly icons?: vscode.Uri) {
+    constructor(private readonly state: () => WorkbenchState, private readonly t: Text, icons?: vscode.Uri) {
         this.targetStatus.command = 'keilUtility.selectTarget';
         this.buildStatus.command = 'keilUtility.buildReport';
         const extensionPath = icons ? dirname(dirname(icons.fsPath)) : '';
@@ -533,7 +533,7 @@ export class WorkbenchViews implements vscode.Disposable {
             await vscode.commands.executeCommand(`keilUtility.${kind === 'file' ? 'createFile' : 'createFolder'}`, {
                 revision: node.revision, ref: node.ref, path: parent, contextValue: node.context
             });
-        } catch (error) {
+        } catch {
             void vscode.window.showWarningMessage(this.t('sourceFailed', name));
             return false;
         }

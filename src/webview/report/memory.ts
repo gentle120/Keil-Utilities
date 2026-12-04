@@ -84,17 +84,6 @@ export function renderMemory(data: ReportData, t: Translator): HTMLElement {
 /* Sunburst                                                            */
 /* ------------------------------------------------------------------ */
 
-interface SunNode {
-    name: string;
-    size: number;
-    region: 'ram' | 'rom' | 'all';
-    children?: SunNode[];
-    key: string;
-    start: number;
-    end: number;
-    depth: number;
-}
-
 let sharedTooltip: HTMLDivElement | undefined;
 function tooltipNode(): HTMLDivElement {
     if (!sharedTooltip) {

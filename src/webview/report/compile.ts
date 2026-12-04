@@ -1,6 +1,6 @@
 import { append, element, format, post } from '../shared/webview.js';
 import type { ReportData } from '../../report/protocol.js';
-import { card, emptyState, kv, phaseStrip, statusBadge, table, type Translator } from './widgets.js';
+import { card, emptyState, phaseStrip, statusBadge, table, type Translator } from './widgets.js';
 
 export function renderCompile(data: ReportData, t: Translator): HTMLElement {
     const root = element('div', 'ku-page ku-compile');

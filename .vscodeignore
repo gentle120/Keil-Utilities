@@ -7,6 +7,9 @@ dist/**
 scripts/**
 src/**
 test/**
+eslint.config.mjs
+.github/**
+tsconfig*.json
 res/template/**
 !out/icons/save.svg
 !out/icons/undo-2.svg

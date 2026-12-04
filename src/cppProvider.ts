@@ -18,17 +18,6 @@ type Profile = { folder: vscode.Uri; name: string; data: CppProfile; known: read
 
 const workspaceFolderForPath = (path: string) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path))?.uri;
 
-const CPP_PROVIDER_SETTING = 'C_Cpp.default.configurationProvider';
-
-let channel: vscode.OutputChannel | undefined;
-function trace(message: string) {
-    if (!channel) {
-        if (typeof vscode.window?.createOutputChannel !== 'function') return;
-        channel = vscode.window.createOutputChannel('Keil Utility: C/C++');
-    }
-    channel.appendLine(new Date().toISOString().slice(11, 19) + ' ' + message);
-}
-
 
 // Another extension (EIDE ships "cl.eide") can own the folder default provider. cpptools
 // keil-assistant's model: let cpptools read the generated c_cpp_properties.json directly.

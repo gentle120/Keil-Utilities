@@ -3,3 +3,5 @@
 /dist/
 /.vscode-test/
 *.vsix
+lint.json
+lint-report.json

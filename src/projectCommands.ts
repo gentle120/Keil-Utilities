@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'fs';
-import { basename, dirname, isAbsolute, join, relative } from 'path';
+import { basename, dirname, isAbsolute, relative } from 'path';
 import * as vscode from 'vscode';
 import type { ImportSkipReason, PreparedImport } from './importPreview';
 import { keilPathKey, KeilProduct, KeilSourceGroup, KeilTarget, KeilControls } from './KeilProjectDocument';

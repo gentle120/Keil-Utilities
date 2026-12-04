@@ -1,4 +1,4 @@
-import { element, format } from '../shared/webview.js';
+import { element } from '../shared/webview.js';
 import type { ReportData } from '../../report/protocol.js';
 import { card, emptyState, type Translator } from './widgets.js';
 

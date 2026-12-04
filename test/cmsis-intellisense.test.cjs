@@ -4,7 +4,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const { parseKeilProject } = require('../out/src/KeilProjectDocument');
 const { resolveCmsisProjectConfiguration } = require('../out/src/cmsisIntellisense');
 const { sourceProjection, targetConfiguration } = require('../out/src/intellisense');
 const { planSingleFileCompile } = require('../out/src/buildWorkflows');

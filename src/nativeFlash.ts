@@ -42,7 +42,7 @@ export function isNativeFlashImage(image?: string): image is string {
 
 function validConfig(value: unknown): value is string {
     return typeof value === 'string' && value === value.trim() && value.length <= 4096
-        && !value.startsWith('-') && !/[\u0000-\u001f\u007f"'`;${}\[\]]/.test(value) && /\.cfg$/i.test(value);
+        && !value.startsWith('-') && !/[\u0000-\u001f\u007f"'`;${}[\]]/.test(value) && /\.cfg$/i.test(value);
 }
 
 function validSerial(value: unknown, jlink: boolean): value is string {

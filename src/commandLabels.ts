@@ -12,7 +12,7 @@ export class CommandLabels {
 
     constructor(extensionPath: string) {
         let packageJson: { contributes?: { commands?: { command?: string; title?: string }[] } } | undefined;
-        let nls: Record<string, string> = {};
+        let nls: Record<string, string>;
         try {
             packageJson = JSON.parse(readFileSync(join(extensionPath, 'package.json'), 'utf8'));
             const chinese = vscode.env.language.toLowerCase().startsWith('zh');

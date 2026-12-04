@@ -31,7 +31,7 @@ export function kv(label: string, value: string, tone?: 'up' | 'down' | 'flat'):
 
 /** Stacked bar used by the overview and the memory page. Segments smaller than
  *  10% of the bar do not print their percentage, matching the Zephyr IDE look. */
-export function memoryBar(data: ReportData, segments: MemorySegment[], total: number | undefined): HTMLElement {
+export function memoryBar(_data: ReportData, segments: MemorySegment[], total: number | undefined): HTMLElement {
     const wrap = element('div', 'ku-bar-wrap');
     const bar = element('div', 'ku-bar');
     const sum = segments.reduce((value, segment) => value + segment.size, 0) || 1;

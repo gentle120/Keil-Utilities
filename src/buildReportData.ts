@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { mkdir, readFile, readdir, stat, writeFile } from 'fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'fs/promises';
 import { basename, dirname, extname, join, relative } from 'path';
 import type { Uri } from 'vscode';
 import { buildArtifacts, outputDirectory, targetFirmware } from './artifacts';
@@ -44,7 +44,6 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
     if (input.log && transcriptLog !== input.log) notes.push(`log trimmed to ${Math.round(logLimit / 1024)} KB (head and tail kept)`);
     const transcript = parseBuildTranscript(transcriptLog, diagnostics, input.build?.elapsedMs);
     const artifacts = await readArtifacts(project, target, output);
-    const firmware = targetFirmware(project, target);
     const memory = await readMemory(project, target, output, listing, firmPath => artifacts.find(entry => keilPathKey(entry.path) === keilPathKey(firmPath))?.path);
     const capacity = await readCapacity(project, target);
     if (memory && capacity) {
