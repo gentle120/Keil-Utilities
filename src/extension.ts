@@ -27,6 +27,8 @@ import { debuggerExtensionId, DebugRequest, isProbeAdapter } from './debugConfig
 import { debugToolRequirements, DebugToolSettings } from './debugTools';
 import { FlashGuidance, isPyOcdImage, prepareNativeFlash, preparePyOcdFlash, pyOcdTargetId, scanFlashProbes, selectFlashProbe } from './flashCommands';
 import { flashConnectionDetails, nativeFlashReason, nativeFlashToolReason, selectNativeFlashProfile } from './flashConfiguration';
+import { StateStore, WorkspaceHandoff } from './state/stateStore';
+import { asCommandMessage } from './protocol/commandMessage';
 import { FlashProbe, FlashProfile, matchingProbe, probeChangedExitCode, PyOcdExecutionError } from './flashProbes';
 import { diagnoseEnvironment, EnvironmentDiagnostic } from './environmentDiagnostics';
 import { prepareImport, PreparedWorkspace } from './importPreview';
@@ -52,30 +54,16 @@ import { languageFromState, TextKey, translate } from './strings';
 import { notifyTargetSettings, SettingsSection, showTargetSettings, TargetSettingsConflict } from './targetSettings';
 import { openUv4, runUv4, Uv4Action, uv4Succeeded } from './uv4';
 import { WorkbenchViews } from './workbenchViews';
-import { discoverKeilProjects, importPath, isKeilWorkspace, KeilDiscoveryCache, KeilImport, KeilImportMembership,
+import { discoverKeilProjects, importPath, isKeilWorkspace, KeilDiscoveryCache,
     mergeProjectImports, projectGlob, projectMetadataGlob } from './workspaceProjects';
 import { OperationCoordinator } from './services/OperationCoordinator';
 import { registerProjectCommands } from './controllers/commandRegistry';
 
-interface SavedSelection { path: string; target: string; }
-type RememberedTarget = string | { target: string; optionsFingerprint: string | null };
 interface IndexedProject {
     path: string;
     imported: boolean;
     snapshot?: ProjectSnapshot;
     watcher?: ReturnType<typeof watchProject>;
-}
-interface WorkspaceHandoff {
-    imports: KeilImport[];
-    membership?: KeilImportMembership;
-    preparedWorkspaces?: readonly PreparedWorkspace[];
-    closed?: string[];
-    addedFolders?: string[];
-    detachedFolders?: string[];
-    selection?: SavedSelection | null;
-    targets: [string, RememberedTarget][];
-    focus?: string;
-    expires: number;
 }
 type Action = Uv4Action | 'debug' | 'attach' | 'debugQuick';
 type Status = { kind: 'ready' | 'preparing' | 'confirming' | 'running' | 'cancelling' | 'success' | 'warnings' | 'failed' | 'cancelled' | 'started'; action?: Action };
@@ -95,20 +83,7 @@ interface BuildAttempt {
     exit?: string;
 }
 
-const selectionKey = 'keilUtility.projectSelection';
-const languageKey = 'keilUtility.language';
 const installSetting = 'installDirectory';
-const importsKey = 'keilUtility.projectImports';
-const membershipKey = 'keilUtility.importMembership';
-const closedKey = 'keilUtility.closedProjects';
-const addedFoldersKey = 'keilUtility.addedFolders';
-const detachedFoldersKey = 'keilUtility.detachedFolders';
-const explorerFoldersKey = 'keilUtility.explorerFolders';
-const rememberedKey = 'keilUtility.projectTargets';
-const flashProfilesKey = 'keilUtility.flashProfiles';
-const workspaceFolderKey = (folder: vscode.Uri) => folder.scheme === 'file' ? keilPathKey(folder.fsPath) : folder.toString();
-const handoffKey = (folders: vscode.Uri[], workspace?: vscode.Uri) => `keilUtility.openFolders.${createHash('sha256')
-    .update(JSON.stringify([workspace?.toString(), ...folders.map(workspaceFolderKey)])).digest('hex')}`;
 const isDebug = (action: string) => action === 'debug' || action === 'attach' || action === 'debugQuick';
 const isRun = (action: string): action is Action => isDebug(action) || ['build', 'rebuild', 'clean', 'flash'].includes(action);
 const usesProbe = (action: string) => action === 'flash' || isDebug(action);
@@ -151,12 +126,12 @@ class UserError extends Error {
 }
 
 export async function activate(context: vscode.ExtensionContext) {
-    const state = vscode.workspace.workspaceFile || vscode.workspace.workspaceFolders?.length
-        ? context.workspaceState : undefined;
+    const store = new StateStore(vscode.workspace.workspaceFile || vscode.workspace.workspaceFolders?.length
+        ? context.workspaceState : undefined, context.globalState);
     const windows = process.platform === 'win32';
     const debugSessions = new Set<string>();
     const operations = new OperationCoordinator();
-    let language = languageFromState(context.globalState.get(languageKey) ?? (vscode.env.language.startsWith('zh') ? 'zh-CN' : 'en'));
+    let language = languageFromState(store.getLanguage() ?? (vscode.env.language.startsWith('zh') ? 'zh-CN' : 'en'));
     let snapshot: ProjectSnapshot | undefined;
     let targetName: string | undefined;
     let revision = 0;
@@ -182,18 +157,18 @@ export async function activate(context: vscode.ExtensionContext) {
     let projectRefreshRequested = false;
     let projectRefreshTimer: NodeJS.Timeout | undefined;
     let projects: string[] = [];
-    let imports = state?.get<KeilImport[]>(importsKey) ?? [];
-    let membership = state?.get<KeilImportMembership>(membershipKey);
-    let closed = closedProjects(state?.get<string[]>(closedKey) ?? []);
-    let addedFolders = new Set(state?.get<string[]>(addedFoldersKey) ?? []);
-    const detachedFolders = new Set(state?.get<string[]>(detachedFoldersKey) ?? []);
-    const previousExplorerFolders = state?.get<string[]>(explorerFoldersKey) ?? [];
+    let imports = store.get('imports') ?? [];
+    let membership = store.get('membership');
+    let closed = closedProjects(store.get('closedProjects') ?? []);
+    let addedFolders = new Set(store.get('addedFolders') ?? []);
+    const detachedFolders = new Set(store.get('detachedFolders') ?? []);
+    const previousExplorerFolders = store.get('explorerFolders') ?? [];
     let folderRevision = 0;
     let folderUpdate: { removed: Set<string>; added: Set<string>; finish: (changed: boolean) => void } | undefined;
     const projectIndex = new Map<string, IndexedProject>();
-    let selection = state?.get<SavedSelection | null>(selectionKey);
-    const remembered = new Map(state?.get<[string, RememberedTarget][]>(rememberedKey) ?? []);
-    const flashProfiles = new Map(state?.get<[string, FlashProfile][]>(flashProfilesKey) ?? []);
+    let selection = store.get('selection');
+    const remembered = new Map(store.get('rememberedTargets') ?? []);
+    const flashProfiles = new Map(store.get('flashProfiles') ?? []);
     let watcher: ReturnType<typeof watchProject> | undefined;
     let uv4: string | undefined;
     let busy = true;
@@ -378,7 +353,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const key = flashKey(entry.project.path, target);
         const previous = flashProfile({ project: entry.project, target });
         const profiles = new Map(flashProfiles).set(key, next);
-        await state?.update(flashProfilesKey, [...profiles]);
+        await store.update('flashProfiles', [...profiles]);
         flashProfiles.set(key, next);
         const backendChanged = previous.backend !== next.backend;
         if (JSON.stringify(previous) !== JSON.stringify(next)) revision++;
@@ -793,7 +768,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 const discovered = { ...result, projects: visible, active, folderRevision: seen };
                 if (disposed) return { ...discovered, restarted: false };
                 if (JSON.stringify(result.membership) !== JSON.stringify(membership)) {
-                    await state?.update(membershipKey, result.membership);
+                    await store.update('membership', result.membership);
                     membership = result.membership;
                     if (disposed || seen !== folderRevision) continue;
                 }
@@ -1069,8 +1044,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 target: targetName, optionsFingerprint: optionsFingerprint(snapshot.optionsBytes)
             });
             selection = { path: snapshot.project.path, target: targetName };
-            await state?.update(selectionKey, selection);
-            await state?.update(rememberedKey, [...remembered]);
+            await store.update('selection', selection);
+            await store.update('rememberedTargets', [...remembered]);
         }
     }
 
@@ -1106,9 +1081,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
     async function persistFolderOwnership() {
         await Promise.all([
-            state?.update(addedFoldersKey, [...addedFolders]),
-            state?.update(detachedFoldersKey, [...detachedFolders]),
-            state?.update(explorerFoldersKey, explorerFolders())
+            store.update('addedFolders', [...addedFolders]),
+            store.update('detachedFolders', [...detachedFolders]),
+            store.update('explorerFolders', explorerFolders())
         ]);
     }
 
@@ -1146,8 +1121,8 @@ export async function activate(context: vscode.ExtensionContext) {
             const nextOwned = new Set(addedFolders);
             removed.forEach(key => nextOwned.delete(key));
             added.forEach(key => nextOwned.add(key));
-            handoff = handoffKey(next, generated ?? existingWorkspace);
-            await context.globalState.update(handoff, {
+            handoff = store.handoffKey(next, generated ?? existingWorkspace);
+            await store.writeHandoff(handoff, {
                 imports, membership, preparedWorkspaces, closed: [...closed.values()], addedFolders: [...nextOwned],
                 detachedFolders: [...detachedFolders], selection,
                 targets: [...remembered], focus, expires: Date.now() + 300_000
@@ -1183,7 +1158,7 @@ export async function activate(context: vscode.ExtensionContext) {
             clearHandoff = true;
             return 'updated';
         } finally {
-            if (clearHandoff && handoff) await context.globalState.update(handoff, undefined);
+            if (clearHandoff && handoff) await store.clearHandoff(handoff);
         }
     }
 
@@ -1261,7 +1236,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const { files, added, preferred } = prepared;
         if (!preferred) throw new UserError(prepared.skippedArchitecture ? 'importArchitectureMismatch' : 'importFailed');
         for (const key of files.keys()) closed.delete(key);
-        await state?.update(closedKey, [...closed.values()]);
+        await store.update('closedProjects', [...closed.values()]);
         if (product) {
             const active = snapshot && keilPathKey(snapshot.project.path);
             let changed = false;
@@ -1277,14 +1252,14 @@ export async function activate(context: vscode.ExtensionContext) {
                 remembered.set(key, { target: target.name, optionsFingerprint: fingerprint });
                 changed = true;
             }
-            if (changed) await state?.update(rememberedKey, [...remembered]);
+            if (changed) await store.update('rememberedTargets', [...remembered]);
         }
         if (!snapshot && selection !== null) {
             await loadProject(vscode.Uri.file(preferred), undefined, files.get(keilPathKey(preferred)));
         }
         imports = mergeProjectImports([...added], imports);
         added.forEach(entry => watchImportedFile(importPath(entry)));
-        await state?.update(importsKey, imports);
+        await store.update('imports', imports);
         await allowProjectFolders([...files.values()].map(file => file.project.path));
         views.showProjectStatus('projectsImported', String(files.size), prepared.hasSkips ? t('projectScanSeeOutput') : undefined);
         // Apply the approved native membership, not another disk read after the state writes.
@@ -1308,13 +1283,13 @@ export async function activate(context: vscode.ExtensionContext) {
         debugStatus = { kind: 'ready' };
         inventory = undefined;
         notifyTargetSettings();
-        await state?.update(selectionKey, null);
+        await store.update('selection', null);
     }
 
     async function exitProject(path: string) {
         const key = keilPathKey(path);
         const next = new Map(closed).set(key, path);
-        await state?.update(closedKey, [...next.values()]);
+        await store.update('closedProjects', [...next.values()]);
         closed = next;
         if (snapshot && key === keilPathKey(snapshot.project.path)) {
             await clearActiveProject();
@@ -1336,7 +1311,7 @@ export async function activate(context: vscode.ExtensionContext) {
         await readProjectSnapshot(picked);
         const next = new Map(closed);
         next.delete(keilPathKey(picked));
-        await state?.update(closedKey, [...next.values()]);
+        await store.update('closedProjects', [...next.values()]);
         closed = next;
         await allowProjectFolders([picked]);
         await updateProjects(true, picked);
@@ -1964,12 +1939,13 @@ export async function activate(context: vscode.ExtensionContext) {
         }, section);
     }
 
-    async function receive(message: unknown, fromView = true, task?: TaskExecution, architecture?: KeilProduct): Promise<boolean | undefined> {
-        if (!message || typeof message !== 'object' || !('action' in message) || typeof message.action !== 'string') return;
-        let action = message.action;
-        const { value, revision: seen, directory, sourceContext: rawSourceContext } = message as {
-            value?: unknown; revision?: unknown; directory?: unknown; sourceContext?: unknown;
-        };
+    const workspaceFolderKey = (folder: vscode.Uri) => folder.scheme === 'file' ? keilPathKey(folder.fsPath) : folder.toString();
+
+async function receive(input: unknown, fromView = true, task?: TaskExecution, architecture?: KeilProduct): Promise<boolean | undefined> {
+        const message = asCommandMessage(input);
+        if (!message) return;
+        let action: string = message.action;
+        const { value, revision: seen, directory, sourceContext: rawSourceContext } = message;
         if (action === 'renameSelection' || action === 'deleteSelection') {
             const kind = /^sourceDirectory/.test(String(rawSourceContext)) ? 'Folder'
                 : /^sourceFile/.test(String(rawSourceContext)) ? 'File' : undefined;
@@ -1989,7 +1965,7 @@ export async function activate(context: vscode.ExtensionContext) {
             language = value;
             nativeFlashTools.clear();
             update();
-            await context.globalState.update(languageKey, language);
+            await store.setLanguage(language);
             return;
         }
         if (action === 'output') { output.show(true); return; }
@@ -2204,7 +2180,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 if (picked) {
                     language = languageFromState(picked.value);
                     nativeFlashTools.clear();
-                    await context.globalState.update(languageKey, language);
+                    await store.setLanguage(language);
                 }
             } else if (action === 'settings') {
                 await openKeilSettings();
@@ -2776,8 +2752,8 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(registerBuildTasks(() => windows && !!current() && vscode.workspace.isTrusted,
         t, async (action, task) => (await receive({ action }, false, task)) === true));
     try {
-        const key = handoffKey(vscode.workspace.workspaceFolders?.map(folder => folder.uri) ?? [], vscode.workspace.workspaceFile);
-        const handoff = context.globalState.get<WorkspaceHandoff>(key);
+        const key = store.handoffKey(vscode.workspace.workspaceFolders?.map(folder => folder.uri) ?? [], vscode.workspace.workspaceFile);
+        const handoff = store.readHandoff(key);
         const restoring = handoff && handoff.expires > Date.now() ? handoff : undefined;
         if (restoring) {
             imports = restoring.imports;
@@ -2787,11 +2763,11 @@ export async function activate(context: vscode.ExtensionContext) {
             for (const folder of restoring.detachedFolders ?? []) detachedFolders.add(folder);
             selection = restoring.selection;
             restoring.targets.forEach(([project, target]) => remembered.set(project, target));
-            await state?.update(importsKey, imports);
-            await state?.update(membershipKey, membership);
-            await state?.update(closedKey, [...closed.values()]);
-            await state?.update(rememberedKey, [...remembered]);
-            await state?.update(selectionKey, selection);
+            await store.update('imports', imports);
+            await store.update('membership', membership);
+            await store.update('closedProjects', [...closed.values()]);
+            await store.update('rememberedTargets', [...remembered]);
+            await store.update('selection', selection);
         }
         imports.forEach(entry => watchImportedFile(importPath(entry)));
         uv4 = await locateKeil(configuredDirectory());
@@ -2805,7 +2781,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 selection?.path ? [selection.path] : []);
         }
         await persistFolderOwnership();
-        if (handoff) await context.globalState.update(key, undefined);
+        if (handoff) await store.clearHandoff(key);
         if (selection?.path) {
             const path = discovered.projects.find(file => keilPathKey(file) === keilPathKey(selection!.path));
             if (path) await loadProject(vscode.Uri.file(path), selection.target, undefined, discovered.folderRevision).catch(logError);

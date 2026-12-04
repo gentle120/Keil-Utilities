@@ -89,6 +89,42 @@ assert.ok(arrayLiteral, 'commandRegistry.ts must keep export const commandAction
 const commandTuples = [...arrayLiteral[1].matchAll(/\['([a-zA-Z0-9]+)',\s*'([a-zA-Z0-9]+)'\]/g)]
     .map(m => [m[1], m[2]]);
 
+test('commandMessage whitelist covers only known actions and matches its snapshot', () => {
+    const protocol = fs.readFileSync(path.join(repoRoot, 'src', 'protocol', 'commandMessage.ts'), 'utf8');
+    const list = protocol.match(/export const commandMessageActions = \[([\s\S]*?)\] as const;/);
+    assert.ok(list, 'src/protocol/commandMessage.ts must keep export const commandMessageActions = [...] as const');
+    const whitelist = [...list[1].matchAll(/'([a-zA-Z0-9]+)'/g)].map(m => m[1]);
+    assert.deepEqual([...whitelist].sort(), [
+        'addFiles', 'addFolder', 'addGroup', 'attach', 'build', 'buildAndProgram', 'buildFlash',
+        'checkEnvironment', 'clean', 'compileFile', 'configureAttach', 'configureFlash',
+        'configureInstallation', 'configureLaunch', 'copyArtifactPath', 'createFile', 'createFolder',
+        'createTarget', 'debug', 'debugQuick', 'debuggerDetails', 'debuggerSettings', 'deleteFile',
+        'deleteFolder', 'deleteSelection', 'deleteTarget', 'detectAnyChip', 'detectChip',
+        'detectInstallation', 'discover', 'editSourceOptions', 'excludeSource', 'exitProject',
+        'exportAttach', 'exportCompilationDatabase', 'exportLaunch', 'flash', 'flashToolSettings',
+        'import', 'includePaths', 'includeSource', 'inspectSourceOptions', 'installFlashTool',
+        'language', 'memorySettings', 'moveFile', 'open', 'openArtifact', 'openKeil',
+        'openOutputFolder', 'openProject', 'output', 'problems', 'project', 'pythonSettings',
+        'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts', 'refreshOutput',
+        'removeFile', 'removeGroup', 'renameFile', 'renameFolder', 'renameGroup', 'renameSelection',
+        'restoreProject', 'revealArtifact', 'revealProjectFolder', 'revealSource', 'scanProbes',
+        'selectCompiler', 'selectFlashBackend', 'selectFlashProbe', 'setFlashBackend', 'setFlashChip',
+        'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target', 'targetPaths', 'targetSettings',
+        'useProject', 'workspaceBuild', 'workspaceRebuild',
+    ]);
+    assert.equal(new Set(whitelist).size, whitelist.length, 'whitelist must not contain duplicates');
+    const universe = new Set([
+        ...HANDLED_ACTIONS,
+        ...setMembers('directoryActions'), ...setMembers('physicalSourceActions'), ...setMembers('editActions'),
+    ]);
+    for (const action of whitelist) {
+        assert.ok(universe.has(action), `whitelisted action '${action}' is absent from the dispatch snapshot`);
+    }
+    for (const [, action] of commandTuples) {
+        assert.ok(whitelist.includes(action), `command action '${action}' must be whitelisted in commandMessage.ts`);
+    }
+});
+
 test('commandRegistry mapping matches the frozen snapshot', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     const contributed = new Set(manifest.contributes.commands.map(entry => entry.command));
