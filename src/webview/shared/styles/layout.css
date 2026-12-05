@@ -2,13 +2,12 @@
  * SPDX-License-Identifier: Apache-2.0
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/dashboard_view/dashboard-panel.css, Apache License 2.0.
- * Modified for Keil Utility: dashboard- prefix renamed to ku-, narrow-viewport
- * collapse added. Full license text: LICENSES/Zephyr-IDE-Apache-2.0.txt.
+ * Modified for Keil Utility: the fixed dashboard rail became a compact top
+ * navigation bar shared by all four panels. Full license text:
+ * LICENSES/Zephyr-IDE-Apache-2.0.txt.
  */
 
-/* Two-column layout: fixed left navigation + independently scrolling content.
- * Only panels that import this file opt in — the body itself must not scroll,
- * otherwise the sidebar would scroll away with the content. */
+/* The app shell owns the viewport height; only the content column scrolls. */
 body {
     overflow: hidden;
     height: 100vh;
@@ -19,79 +18,133 @@ body {
 #root {
     display: flex;
     flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
 }
 
-ku-app-shell {
+/* Every panel root must stretch: a custom element is inline by default, which
+ * used to leave the whole shell at its content width instead of the viewport. */
+ku-app-shell,
+ku-flash-app,
+ku-report-app,
+ku-environment-app,
+ku-settings-app {
     display: flex;
     flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
 }
 
 .ku-layout {
     display: flex;
+    flex-direction: column;
     flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
 }
 
-/* ---------------------------------------------------------------- sidebar */
+/* ----------------------------------------------------------------- topbar */
 
-.ku-sidebar {
-    width: 200px;
-    flex-shrink: 0;
-    border-right: 1px solid var(--vscode-panel-border);
-    overflow-y: auto;
-    background-color: var(--vscode-sideBar-background, transparent);
-    padding: 12px 0 20px;
+.ku-topbar {
+    display: flex;
+    align-items: stretch;
+    gap: 16px;
+    flex: none;
+    height: 44px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    background: var(--vscode-sideBar-background, transparent);
 }
 
-.ku-sidebar-heading {
+.ku-topbar-brand {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 220px;
+    flex: 0 1 auto;
+}
+
+.ku-topbar-heading {
+    margin: 0;
     font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--vscode-sideBarSectionHeader-foreground, var(--vscode-descriptionForeground));
-    margin: 0 0 6px;
-    padding: 0 12px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.ku-topnav {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
 .ku-nav {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
     list-style: none;
-    padding: 0;
     margin: 0;
+    padding: 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
 }
 
 .ku-nav-item {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
+    justify-content: center;
+    gap: 6px;
+    height: 44px;
+    min-width: 0;
+    padding: 0 12px;
+    margin: 0;
     cursor: pointer;
     user-select: none;
-    border-radius: 4px;
-    margin: 1px 6px;
+    border-radius: 0;
     font-size: 13px;
-    color: var(--vscode-foreground);
+    color: var(--vscode-panelTitle-inactiveForeground, var(--vscode-foreground));
+    white-space: nowrap;
     outline: none;
-    transition: background-color 0.1s ease;
+    transition: background-color 0.1s ease, color 0.1s ease;
 }
 
 .ku-nav-item:hover {
-    background-color: var(--vscode-list-hoverBackground);
+    background-color: var(--vscode-tab-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
 .ku-nav-item:focus-visible {
     outline: 1px solid var(--vscode-focusBorder);
-    outline-offset: -1px;
+    outline-offset: -3px;
     box-shadow: none;
 }
 
 .ku-nav-item[aria-selected="true"] {
-    background-color: var(--vscode-list-activeSelectionBackground);
-    color: var(--vscode-list-activeSelectionForeground);
+    color: var(--vscode-panelTitle-activeForeground, var(--vscode-foreground));
+    background-color: var(--vscode-tab-activeBackground, transparent);
+}
+
+.ku-nav-item[aria-selected="true"]::after {
+    content: '';
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 0;
+    height: 2px;
+    background: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder));
+}
+
+.ku-nav-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .ku-nav-item .codicon {
@@ -100,12 +153,12 @@ ku-app-shell {
 }
 
 .ku-nav-busy {
-    margin-left: auto;
+    margin-left: 2px;
     font-size: 11px !important;
 }
 
 .ku-nav-count {
-    margin-left: auto;
+    margin-left: 2px;
     font-size: 10.5px;
     color: var(--vscode-descriptionForeground);
     background: rgba(127, 127, 127, 0.14);
@@ -134,6 +187,12 @@ ku-app-shell {
     overflow-x: hidden;
     display: flex;
     flex-direction: column;
+    outline: none;
+}
+
+.ku-content:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: -1px;
 }
 
 .ku-content > * {
@@ -188,37 +247,74 @@ ku-app-shell {
 
 /* ------------------------------------------------------- narrow viewport */
 
-@media (max-width: 820px) {
-    .ku-layout {
-        flex-direction: column;
+@media (max-width: 720px) {
+    .ku-topbar {
+        gap: 8px;
+        padding: 0 8px;
     }
 
-    .ku-sidebar {
-        width: auto;
-        flex-shrink: 0;
-        border-right: 0;
-        border-bottom: 1px solid var(--vscode-panel-border);
-        overflow-y: visible;
-        overflow-x: auto;
-        padding: 6px 0;
-        scrollbar-width: thin;
-    }
-
-    .ku-sidebar-heading {
+    .ku-topbar-brand {
         display: none;
     }
 
     .ku-nav {
-        display: flex;
+        flex: 1;
+        overflow: visible;
     }
 
     .ku-nav-item {
-        flex: none;
-        margin: 0 2px;
-        white-space: nowrap;
+        flex: 1 1 0;
+        gap: 4px;
+        padding: 0 4px;
+    }
+
+    .ku-nav-item .codicon,
+    .ku-nav-count {
+        display: none;
     }
 
     .ku-content {
         padding: 14px 16px 24px;
+    }
+}
+
+@media (max-width: 560px) {
+    .ku-topbar {
+        height: auto;
+        min-height: 44px;
+        padding: 4px 8px 0;
+    }
+
+    .ku-topnav {
+        flex: 1 1 100%;
+    }
+
+    .ku-nav {
+        display: grid;
+        /* Fixed 3 columns keeps 6-tab panels at 3×2 and 5-tab settings at
+           3+2. auto-fit used to strand the sixth tab on its own row at 560px. */
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px;
+        width: 100%;
+        overflow: visible;
+    }
+
+    .ku-nav-item {
+        height: 34px;
+        padding: 0 6px;
+        border-radius: 4px;
+        font-size: 12.5px;
+    }
+
+    .ku-nav-item[aria-selected="true"]::after {
+        left: 4px;
+        right: 4px;
+    }
+}
+
+@media (max-width: 420px) {
+    .ku-nav-item {
+        padding: 0 2px;
+        font-size: 12px;
     }
 }

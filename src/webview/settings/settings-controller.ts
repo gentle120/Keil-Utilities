@@ -2,8 +2,6 @@
  * Target settings state machine — extracted from media/target-settings.js
  * (M5.1). Pure logic: no DOM access. The Lit view subscribes to state changes
  * and forwards user actions; host messages go through the `post` callback.
- * Draft persistence, validation, serialization, path-preview debouncing and
- * the save/reload conflict protocol are preserved 1:1 from the original.
  */
 
 export type NativeValue = string | boolean;
@@ -52,7 +50,7 @@ export interface ValidationIssue {
 }
 
 export type ProjectState = 'current' | 'changed' | 'unavailable';
-export type SettingsTab = 'compiler' | 'paths' | 'memory' | 'output';
+export type SettingsTab = 'overview' | 'compiler' | 'paths' | 'memory' | 'output';
 
 interface Pending {
     action: 'save' | 'reload';
@@ -76,7 +74,8 @@ const PATH_GROUPS: Record<string, string> = {
 const MEMORY_SECTIONS = ['internalRom', 'internalRam', 'externalRom', 'externalRam', 'internalMemory', 'externalMemory'];
 
 const DRAFT_PREFIX = 'keilUtility.targetSettings.draft.';
-const DRAFT_VERSION = 1;
+// Version 1 stored the entire form without a baseline to identify edits.
+const DRAFT_VERSION = 2;
 const MAX_DRAFT_CHARS = 262144;
 const MAX_DRAFT_FIELDS = 256;
 const MAX_DRAFTS = 24;
@@ -164,12 +163,11 @@ export class SettingsController {
     result?: { label: string; state: 'success' | 'error' };
     previews: Record<string, PathPreviewEntry[]> = {};
     focusRequest?: FocusRequest;
-    activeTab: SettingsTab = 'compiler';
+    activeTab: SettingsTab = 'overview';
 
     private previewRevision = 0;
     private previewTimer?: ReturnType<typeof setTimeout>;
     private previewKeys = new Map<string, string>();
-    private autoTimer?: ReturnType<typeof setTimeout>;
     private readonly storage: Storage;
     private readonly post: (message: Record<string, unknown>) => void;
     private readonly onChange: () => void;
@@ -285,15 +283,16 @@ export class SettingsController {
 
     private persistDraft(): void {
         if (!this.settings || !Object.keys(this.baseline).length) return;
-        if (!Object.entries(this.values).some(([name, value]) => value !== this.baseline[name])) {
+        const edits = Object.entries(this.values).filter(([name]) => this.isModified(name));
+        if (!edits.length) {
             this.clearDraft();
             return;
         }
         const identity = this.draftIdentity();
         const key = this.draftKey(identity);
-        const serialized = JSON.stringify({ version: DRAFT_VERSION, identity, savedAt: Date.now(), values: this.values });
-        if (!key || serialized.length > MAX_DRAFT_CHARS ||
-            Object.entries(this.values).some(([, value]) => typeof value === 'string' && value.length > MAX_DRAFT_FIELD_CHARS)) {
+        const serialized = JSON.stringify({ version: DRAFT_VERSION, identity, savedAt: Date.now(), values: Object.fromEntries(edits) });
+        if (!key || serialized.length > MAX_DRAFT_CHARS || edits.length > MAX_DRAFT_FIELDS ||
+            edits.some(([, value]) => typeof value === 'string' && value.length > MAX_DRAFT_FIELD_CHARS)) {
             this.clearDraft(key);
             return;
         }
@@ -361,7 +360,7 @@ export class SettingsController {
     visibleTabs(): SettingsTab[] {
         const data = this.settings;
         if (!data) return [];
-        const tabs: SettingsTab[] = [];
+        const tabs: SettingsTab[] = ['overview'];
         if (data.compiler) tabs.push('compiler');
         if (this.pathGroupVisible('search-paths') || this.pathGroupVisible('linker-paths')) tabs.push('paths');
         if (data.native?.memory.length) tabs.push('memory');
@@ -497,13 +496,21 @@ export class SettingsController {
     }
 
     get diskChangeVisible(): boolean {
-        return !this.unavailable && (this.diskChanged && !!this.dirtyCount);
+        // The banner must also be visible when the project changed on disk but
+        // the draft has no local edits: that is exactly when reload is needed.
+        return !this.unavailable && this.diskChanged;
     }
 
     get statusLabel(): string {
-        if (this.pending) return this.text.settingsSaving;
+        if (this.pending) {
+            return this.pending.action === 'reload'
+                ? this.text.settingsReloading
+                : this.text.settingsSaving;
+        }
         if (this.diskChanged || this.unavailable) return this.text.settingsDiskChanged;
-        if (this.dirtyCount) return this.text.settingsUnsaved;
+        // Dirty state lives in the footer's unsaved counter. Repeating it in
+        // the page header made the same edit look like two separate warnings.
+        if (this.dirtyCount) return '';
         return this.text.settingsReady;
     }
 
@@ -535,25 +542,16 @@ export class SettingsController {
         return definesForPaste(pasted);
     }
 
-    /** Recompute derived state, persist the draft, schedule previews/autosave. */
+    /** Recompute derived state, persist the draft and schedule path previews. */
     private edited(): void {
         if (this.projectState === 'current') this.result = undefined;
         this.refreshPathPreviews();
-        if (this.dirtyCount && !this.pending && !this.diskChanged && !this.unavailable) this.scheduleAutoSave();
-        if (this.diskChanged && !this.dirtyCount && !this.pending) {
-            this.pending = { action: 'reload', draftKey: this.draftKey() };
-            this.post({ action: 'reload' });
-        }
+        // A changed project must stay editable.  Reloading automatically here
+        // used to set the whole form inert before the host had confirmed the
+        // reload, which left the page permanently locked when the host was busy
+        // or the message was lost.  The banner now offers an explicit reload.
         this.persistDraft();
         this.onChange();
-    }
-
-    private scheduleAutoSave(): void {
-        if ((globalThis as { __KU_DISABLE_AUTOSAVE__?: boolean }).__KU_DISABLE_AUTOSAVE__) return;
-        clearTimeout(this.autoTimer);
-        this.autoTimer = setTimeout(() => {
-            if (this.settings && !this.saveDisabled) this.save();
-        }, 800);
     }
 
     /* ---------------------------------------------------- path previews */
@@ -747,6 +745,5 @@ export class SettingsController {
 
     dispose(): void {
         clearTimeout(this.previewTimer);
-        clearTimeout(this.autoTimer);
     }
 }

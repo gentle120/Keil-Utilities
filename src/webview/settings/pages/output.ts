@@ -14,7 +14,7 @@ export class SettingsOutputPage extends KuLitElement {
         const field = (id: string, label: string, kind: 'text' | 'directory' | 'boolean') =>
             ({ id, label, kind, value: c.values[id] });
         return html`
-            <section id="output" role="tabpanel" class="ku-card" aria-label=${c.text.outputOptions}>
+            <section id="output" class="ku-workbench-section" aria-label=${c.text.outputOptions}>
                 <div class="fields">
                     ${renderField(c, field('directory', 'outputDirectory', 'directory'), { hint: 'outputDirectoryHint' })}
                     ${renderField(c, field('name', 'outputName', 'text'), { hint: 'outputNameHint', required: true })}

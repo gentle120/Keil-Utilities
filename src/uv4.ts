@@ -203,6 +203,7 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
     let polling: Promise<boolean> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let logError: unknown;
+    let cancelled = false;
     const poll = () => {
         if (!polling) {
             polling = capture.poll().catch(error => {
@@ -230,25 +231,30 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
             const stop = () => {
                 if (!completed) cancellation ??= terminateProcessTree(child);
             };
-            signal?.addEventListener('abort', stop, { once: true });
+            const abort = () => {
+                if (completed) return;
+                cancelled = true;
+                stop();
+            };
+            signal?.addEventListener('abort', abort, { once: true });
             child.once('error', error => {
                 if (child.pid) {
                     processError = error;
                     stop();
                 } else {
                     completed = true;
-                    signal?.removeEventListener('abort', stop);
+                    signal?.removeEventListener('abort', abort);
                     reject(error);
                 }
             });
             child.once('close', async (code, exitSignal) => {
                 completed = true;
-                signal?.removeEventListener('abort', stop);
+                signal?.removeEventListener('abort', abort);
                 await cancellation;
                 if (processError) reject(processError);
                 else resolve({ code, signal: exitSignal });
             });
-            if (signal?.aborted) stop();
+            if (signal?.aborted) abort();
         });
         clearInterval(pollTimer);
         await polling;
@@ -257,7 +263,7 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
             if (attempt < 4) await new Promise(resolve => setTimeout(resolve, 50));
         }
         if (logError) throw logError;
-        return { ...status, ...capture.finish(), cancelled: signal?.aborted };
+        return { ...status, ...capture.finish(), cancelled };
     } finally {
         clearInterval(pollTimer);
         await polling;

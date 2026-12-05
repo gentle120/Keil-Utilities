@@ -1,7 +1,7 @@
-import { createHash } from 'crypto';
-import { createReadStream, existsSync } from 'fs';
-import { copyFile, readdir, stat } from 'fs/promises';
-import { basename, dirname, extname, join } from 'path';
+import { createHash, randomUUID } from 'crypto';
+import { constants, createReadStream, existsSync } from 'fs';
+import { copyFile, mkdir, readdir, rename, rm, stat } from 'fs/promises';
+import { basename, dirname, extname, join, resolve } from 'path';
 import { KeilProjectDocument, KeilTarget, keilOutputName, keilPathKey, resolveKeilPath } from './KeilProjectDocument';
 import type { FlashProfile } from './flashProbes';
 
@@ -9,17 +9,21 @@ export function outputDirectory(project: KeilProjectDocument, target: KeilTarget
     return resolveKeilPath(dirname(project.path), target.output?.directory || '.');
 }
 
-export function targetFirmware(project: KeilProjectDocument, target: KeilTarget, backend: FlashProfile['backend'] = 'uv4') {
+export function generatedElfPath(project: KeilProjectDocument, target: KeilTarget, storageRoot: string): string | undefined {
+    const executable = target.executable;
+    if (target.product !== 'ARM' || target.executableDisabled || !executable || !/\.axf$/i.test(executable)) return;
+    const owner = createHash('sha256').update(JSON.stringify([
+        keilPathKey(project.path), target.name, target.device, target.toolchain, keilPathKey(executable)
+    ])).digest('hex');
+    return resolve(storageRoot, 'generated-elf', owner, basename(executable).replace(/\.axf$/i, '.elf'));
+}
+
+export function targetFirmware(project: KeilProjectDocument, target: KeilTarget,
+    backend: FlashProfile['backend'] = 'uv4', storageRoot?: string) {
     if (target.executableDisabled || (backend === 'uv4' && target.externalFlash)) return;
     if (target.product === 'ARM') {
-        const executable = target.executable;
-        // uVision flashes .axf itself. External probes work best with the ELF
-        // sibling published by ensureElfArtifact; fall back when it is absent.
-        if (backend !== 'uv4' && executable && /\.axf$/i.test(executable)) {
-            const elf = executable.slice(0, -4) + '.elf';
-            if (existsSync(elf)) return elf;
-        }
-        return executable;
+        const elf = backend !== 'uv4' && storageRoot ? generatedElfPath(project, target, storageRoot) : undefined;
+        return elf && existsSync(elf) ? elf : target.executable;
     }
     if (backend !== 'uv4' || !target.output) return;
     const name = keilOutputName(target.output);
@@ -41,15 +45,24 @@ export function sameFirmware(a?: FirmwareFile, b?: FirmwareFile) {
     return !!a && !!b && a.stamp === b.stamp && keilPathKey(a.path) === keilPathKey(b.path);
 }
 
-/** uVision writes .axf; publish a same-named .elf alongside it for tools that
- *  expect ELF by extension, without changing the image Keil flashes/debugs. */
-export async function ensureElfArtifact(file?: string): Promise<string | undefined> {
-    if (!file || extname(file).toLowerCase() !== '.axf') return;
-    const info = await stat(file).catch(() => undefined);
-    if (!info?.isFile()) return;
-    const elf = file.slice(0, -extname(file).length) + '.elf';
-    await copyFile(file, elf);
-    return elf;
+/** Publish the compiler image in extension storage; an ELF next to the AXF may belong to another target. */
+export async function ensureElfArtifact(project: KeilProjectDocument, target: KeilTarget, storageRoot: string,
+    source?: FirmwareFile): Promise<string | undefined> {
+    const file = target.executable;
+    const elf = generatedElfPath(project, target, storageRoot);
+    if (!file || !elf) return;
+    const before = await readFirmware(file);
+    if (!before || (source && !sameFirmware(source, before))) return;
+    await mkdir(dirname(elf), { recursive: true });
+    const temporary = join(dirname(elf), `${randomUUID()}.tmp`);
+    try {
+        await copyFile(file, temporary, constants.COPYFILE_EXCL);
+        if (!sameFirmware(before, await readFirmware(file))) return;
+        await rename(temporary, elf);
+        return elf;
+    } finally {
+        await rm(temporary, { force: true });
+    }
 }
 
 export async function fingerprintFirmware(file: FirmwareFile): Promise<string | undefined> {
@@ -83,16 +96,33 @@ export class FirmwareHistory {
     }
 }
 
-export async function buildArtifacts(project: KeilProjectDocument, target: KeilTarget): Promise<string[]> {
-    if (!target.output?.name) return [];
-    const directory = outputDirectory(project, target);
-    const name = basename(keilOutputName(target.output)).toLowerCase();
-    const stem = basename(name, extname(name));
-    const suffixes = ['', '.axf', '.elf', '.out', '.hex', '.bin', '.lib', '.map', '.m51', '.m251', '.lst'];
-    const names = new Set([name, ...suffixes.map(suffix => stem + suffix)]);
-    const folders = new Set([directory, target.listing ?? directory]);
+export async function buildArtifacts(project: KeilProjectDocument, target: KeilTarget, storageRoot?: string): Promise<string[]> {
+    const elf = storageRoot ? generatedElfPath(project, target, storageRoot) : undefined;
     const files = new Map<string, string>();
-    for (const folder of folders) {
+    if (elf && await readFirmware(elf)) files.set(keilPathKey(elf), elf);
+    const directory = outputDirectory(project, target);
+    const name = target.output && keilOutputName(target.output);
+    const namedOutput = name ? resolveKeilPath(directory, name) : undefined;
+    const executable = target.executable ?? (target.product !== 'ARM' && !target.executableDisabled ? namedOutput : undefined);
+    const folders = new Map<string, { path: string; names: Set<string> }>();
+    const include = (path: string, names: readonly string[]) => {
+        const key = keilPathKey(path);
+        const folder = folders.get(key) ?? { path, names: new Set<string>() };
+        for (const name of names) folder.names.add(name.toLowerCase());
+        folders.set(key, folder);
+    };
+    if (executable) include(dirname(executable), [basename(executable)]);
+    if (namedOutput) {
+        const stem = basename(namedOutput, extname(namedOutput));
+        for (const folder of new Set([directory, dirname(namedOutput)])) {
+            include(folder, ['.hex', '.bin', '.lib'].map(suffix => stem + suffix));
+        }
+        // Some legacy linkers write listings beside their executables rather than in ListingPath.
+        for (const folder of new Set([target.listing ?? directory, directory, dirname(namedOutput)])) {
+            include(folder, ['.map', '.m51', '.m251', '.lst'].map(suffix => stem + suffix));
+        }
+    }
+    for (const { path: folder, names } of folders.values()) {
         const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
             throw error;

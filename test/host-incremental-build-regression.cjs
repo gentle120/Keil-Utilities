@@ -1,0 +1,227 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const vscode = require('vscode');
+const uv4 = require('../out/src/uv4');
+const { WorkbenchViews } = require('../out/src/workbenchViews');
+
+const acceptAction = 'Keep This Compiler';
+const compilerFolder = 'Observed Compiler 6.22';
+const descriptor = '<pCCUsed>6220000::V6.22::Observed Compiler 6.22</pCCUsed><uAC6>1</uAC6>';
+const targetXml = (name, source) =>
+    `<Target><TargetName>${name}</TargetName><ToolsetNumber>0x4</ToolsetNumber><ToolsetName>ARM-ADS</ToolsetName>` +
+    `<TargetOption><TargetCommonOption><OutputDirectory>.\\Objects\\</OutputDirectory><OutputName>${name}</OutputName>` +
+    `<CreateExecutable>1</CreateExecutable></TargetCommonOption><TargetArmAds/></TargetOption>` +
+    `<Groups><Group><GroupName>App</GroupName><Files><File><FileName>${source}</FileName>` +
+    `<FileType>1</FileType><FilePath>.\\${source}</FilePath></File></Files></Group></Groups></Target>`;
+const projectXml = '<?xml version="1.0" encoding="UTF-8"?>\r\n<Project><!-- keep this comment --><Targets>\r\n' +
+    targetXml('Debug', 'debug.c') + '\r\n' + targetXml('Release', 'release.c') + '\r\n</Targets></Project>\r\n';
+const localOptionsXml = '<ProjectOpt><Target><TargetName>Debug</TargetName><TargetOption>' +
+    '<OPTTT><BeepAtEnd>0</BeepAtEnd></OPTTT></TargetOption></Target></ProjectOpt>\r\n';
+const optionsXml = localOptionsXml.replace('<OPTTT>', '<OPTFL><IsCurrentTarget>1</IsCurrentTarget></OPTFL><OPTTT>');
+const rewrittenOptionsXml = attempt => `${optionsXml}<!-- UV4 options save ${attempt} -->\r\n`;
+
+async function waitFor(read, description) {
+    const deadline = Date.now() + 5000;
+    do {
+        const value = read();
+        if (value) return value;
+        await delay(20);
+    } while (Date.now() < deadline);
+    assert.fail(description);
+}
+
+function complete(promise, description) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(description)), 7000);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function run() {
+    assert.equal(process.platform, 'win32', 'Keil build commands require Windows');
+    const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const installation = path.join(path.dirname(workspace), 'Keil');
+    const executable = path.join(installation, 'UV4', 'UV4.exe');
+    const compilerBin = path.join(installation, 'ARM', compilerFolder, 'bin');
+    const fixtures = new Map();
+    for (const name of ['Accept', 'Native Options Rewrite', 'Dismiss', 'No op', 'Explicit Rebuild', 'Stale Target', 'Stale Project',
+        'Other Project', 'Stale Project File', 'Stale Options File', 'Trust Lost']) {
+        const project = path.join(workspace, `${name}.uvprojx`);
+        const options = path.join(workspace, `${name}.uvoptx`);
+        fixtures.set(name, { name, project, options });
+        await fs.writeFile(project, projectXml);
+        await fs.writeFile(options, name === 'Stale Target' ? localOptionsXml : optionsXml);
+    }
+    for (const file of [executable, path.join(compilerBin, 'armclang.exe'),
+        path.join(installation, 'ARM', 'Decoy Compiler 6.22', 'bin', 'armclang.exe')]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, '');
+    }
+    await fs.writeFile(path.join(installation, 'TOOLS.INI'), '[ARMADS]\r\nPATH="ARM"\r\n' +
+        'ARMCCPATH0="Decoy Compiler 6.22" ("V6.22")\r\n' +
+        'ARMCCPATH1="Observed Compiler 6.22" ("V6.22")\r\n');
+    for (const file of ['debug.c', 'release.c']) {
+        await fs.writeFile(path.join(workspace, file), 'int main(void) { return 0; }\n');
+    }
+
+    const originalRun = uv4.runUv4;
+    const originalUpdate = WorkbenchViews.prototype.update;
+    const notifications = ['showInformationMessage', 'showWarningMessage']
+        .map(key => [key, vscode.window[key]]);
+    const trustDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'isTrusted');
+    const prompts = [];
+    const invocations = [];
+    let nativeOptionsSaves = 0;
+    let trusted = true;
+    let workbench;
+    let expected;
+    const state = () => workbench?.state();
+    const commands = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
+    const select = async name => {
+        const fixture = fixtures.get(name);
+        await complete(commands('useProject', fixture.project), `switching to ${name} must not wait for the advisory`);
+        await waitFor(() => state()?.snapshot?.project.path === fixture.project && state().target?.name === 'Debug' &&
+            !state().busy, `${name} should be the active, idle project`);
+        return fixture;
+    };
+    const build = async (fixture, action = 'build', noOp = false) => {
+        const flag = action === 'rebuild' ? '-r' : '-b';
+        expected = { fixture, action, noOp, flag };
+        const start = invocations.length;
+        assert.equal(await complete(commands(action), `${action} should complete before the advisory is answered`), true);
+        assert.deepEqual(invocations.slice(start), [[executable, action, fixture.project, 'Debug', flag]],
+            `${action} should invoke UV4 exactly once with ${flag}`);
+        assert.equal(state().buildKind, 'success');
+        assert.equal(state().report?.errors, 0, 'the ordinary build report is still available');
+        assert.equal(state().busy, false);
+    };
+    const promptFor = async name => {
+        const fixture = await select(name);
+        const prior = prompts.length;
+        await build(fixture);
+        await delay(100);
+        assert.equal(prompts.length, prior, `${name}: a single build does not establish repetition`);
+        await build(fixture);
+        const prompt = await waitFor(() => prompts[prior], `${name}: two matching builds should offer to keep the observed compiler`);
+        assert.equal(prompt.busy, false, 'the compiler advisory must not reserve the build operation');
+        assert.equal(prompts.length, prior + 1, `${name}: only one advisory is shown`);
+        assert.deepEqual(await fs.readFile(fixture.project), Buffer.from(projectXml), 'the advisory does not itself write XML');
+        return { fixture, prompt };
+    };
+    const accept = async (name, expectedOptions = optionsXml) => {
+        const { fixture, prompt } = await promptFor(name);
+        const callsBefore = invocations.length;
+        assert.deepEqual(state().snapshot.optionsBytes, Buffer.from(expectedOptions),
+            'the advisory sees the options snapshot refreshed after the native build');
+        prompt.answer(acceptAction);
+        await waitFor(() => state().target?.compilerFolder === compilerFolder && !state().busy,
+            'accepting the advisory should save the compiler actually observed in the log');
+        assert.deepEqual(await fs.readFile(fixture.project), Buffer.from(projectXml
+            .replace('<TargetOption>', `${descriptor}<TargetOption>`)), 'only Debug acquires the exact compiler descriptor');
+        assert.deepEqual(await fs.readFile(fixture.options), Buffer.from(expectedOptions));
+        assert.equal(invocations.length, callsBefore, 'pinning the compiler does not initiate another build');
+    };
+    const declineOrRejectStale = async (name, alter) => {
+        const { fixture, prompt } = await promptFor(name);
+        const followUp = alter ? await alter(fixture) : undefined;
+        const projectBefore = await fs.readFile(fixture.project);
+        const optionsBefore = await fs.readFile(fixture.options);
+        const callsBefore = invocations.length;
+        prompt.answer(alter ? acceptAction : undefined);
+        await delay(200);
+        await waitFor(() => !state().busy, `${name}: handling the advisory returns to idle`);
+        assert.deepEqual(await fs.readFile(fixture.project), projectBefore, `${name}: project XML must stay unchanged`);
+        assert.deepEqual(await fs.readFile(fixture.options), optionsBefore, `${name}: options XML must stay unchanged`);
+        assert.equal(invocations.length, callsBefore, `${name}: the advisory never launches another build`);
+        await followUp?.();
+    };
+
+    try {
+        Object.defineProperty(vscode.workspace, 'isTrusted', {
+            configurable: true, enumerable: trustDescriptor?.enumerable ?? true, get: () => trusted
+        });
+        WorkbenchViews.prototype.update = function (...args) {
+            workbench = this;
+            return originalUpdate.apply(this, args);
+        };
+        for (const [key, original] of notifications) {
+            vscode.window[key] = (message, ...actions) => {
+                if (!actions.includes(acceptAction)) return original.call(vscode.window, message, ...actions);
+                return new Promise(answer => prompts.push({ answer, busy: state()?.busy }));
+            };
+        }
+        uv4.runUv4 = async (tool, action, file, target, signal, beforeSpawn, onOutput) => {
+            const [flag] = uv4.uv4Arguments(action, file, target, 'fixture.log');
+            invocations.push([tool, action, file, target, flag]);
+            assert.deepEqual([tool, action, file, target, flag],
+                [executable, expected.action, expected.fixture.project, 'Debug', expected.flag]);
+            await beforeSpawn();
+            signal.throwIfAborted();
+            if (expected.fixture.name === 'Native Options Rewrite') {
+                await fs.writeFile(expected.fixture.options, rewrittenOptionsXml(++nativeOptionsSaves));
+            }
+            const output = [
+                `*** Using Compiler 'V6.22', folder: '${compilerBin}'`,
+                `Build target '${target}'`,
+                ...(expected.noOp ? [] : ['compiling debug.c...', 'linking...']),
+                '".\\Objects\\Debug.axf" - 0 Error(s), 0 Warning(s).',
+                'Build Time Elapsed:  00:00:01'
+            ].join('\r\n') + '\r\n';
+            onOutput?.(output);
+            return { code: 0, signal: null, output, cancelled: false, outputTruncated: false };
+        };
+        await vscode.workspace.getConfiguration('keilUtility')
+            .update('installDirectory', installation, vscode.ConfigurationTarget.Global);
+        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await commands('language', 'en');
+        await commands('discover');
+        await commands('detectInstallation');
+        await waitFor(() => state()?.installation === executable, 'the fixture UV4 installation should be selected');
+
+        await accept('Accept');
+        await accept('Native Options Rewrite', rewrittenOptionsXml(2));
+        await declineOrRejectStale('Dismiss');
+        await declineOrRejectStale('Stale Target', async () => {
+            await complete(commands('selectTarget', 'Release'), 'switching targets must not wait for the advisory');
+            assert.equal(state().target?.name, 'Release');
+            return () => assert.equal(state().target?.name, 'Release', 'the stale response cannot restore the old target');
+        });
+        await declineOrRejectStale('Stale Project', async () => {
+            const peer = await select('Other Project');
+            return async () => {
+                assert.equal(state().snapshot.project.path, peer.project);
+                assert.deepEqual(await fs.readFile(peer.project), Buffer.from(projectXml));
+            };
+        });
+        await declineOrRejectStale('Stale Project File', ({ project }) => fs.appendFile(project, '<!-- external save -->\r\n'));
+        await declineOrRejectStale('Stale Options File', ({ options }) => fs.appendFile(options, '<!-- external options save -->\r\n'));
+        await declineOrRejectStale('Trust Lost', () => { trusted = false; });
+        trusted = true;
+
+        const noOp = await select('No op');
+        const prior = prompts.length;
+        await build(noOp, 'build', true);
+        await build(noOp, 'build', true);
+        const rebuild = await select('Explicit Rebuild');
+        await build(rebuild);
+        await build(rebuild, 'rebuild');
+        await build(rebuild, 'rebuild');
+        await delay(200);
+        assert.equal(prompts.length, prior, 'a no-op Build or an explicit Rebuild does not trigger the advisory');
+        assert.deepEqual(await fs.readFile(noOp.project), Buffer.from(projectXml));
+        assert.deepEqual(await fs.readFile(rebuild.project), Buffer.from(projectXml));
+        console.log('Extension Host: incremental Build advisory is opt-in, nonblocking, and rejects stale confirmation.');
+    } finally {
+        prompts.forEach(prompt => prompt.answer(undefined));
+        for (const [key, original] of notifications) vscode.window[key] = original;
+        uv4.runUv4 = originalRun;
+        WorkbenchViews.prototype.update = originalUpdate;
+        if (trustDescriptor) Object.defineProperty(vscode.workspace, 'isTrusted', trustDescriptor);
+        else delete vscode.workspace.isTrusted;
+    }
+}
+
+module.exports = { run };

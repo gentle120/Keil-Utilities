@@ -8,12 +8,24 @@ export interface OperationRunOptions {
     parent?: AbortSignal;
     parents?: readonly AbortSignal[];
     onStart?: (handle: OperationHandle) => void;
+    /** Wait for the key to become free instead of failing with OperationBusyError. */
+    queue?: boolean;
+    onQueued?: () => void;
 }
+
+export type NestedOperationOptions = Pick<OperationRunOptions, 'parent' | 'parents'>;
 
 export class OperationBusyError extends Error {
     constructor(readonly key: string, readonly action: string) {
         super(`Another operation is already running for ${key}.`);
         this.name = 'OperationBusyError';
+    }
+}
+
+export class OperationCancelledError extends Error {
+    constructor(readonly key: string) {
+        super(`Operation for ${key} was cancelled while waiting.`);
+        this.name = 'OperationCancelledError';
     }
 }
 
@@ -27,26 +39,85 @@ export class OperationCoordinator {
 
     async run<T>(key: string, action: string, execute: (signal: AbortSignal) => Promise<T>,
         options: OperationRunOptions = {}): Promise<T> {
-        const existing = this.active.get(key);
-        if (existing) throw new OperationBusyError(key, existing.action);
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
         const parents = [...(options.parents ?? []), ...(options.parent ? [options.parent] : [])]
             .filter((signal): signal is AbortSignal => !!signal);
-        for (const signal of parents) {
-            signal.addEventListener('abort', cancel, { once: true });
-            if (signal.aborted) cancel();
+        for (;;) {
+            if (parents.some(signal => signal.aborted)) throw new OperationCancelledError(key);
+            const existing = this.active.get(key);
+            if (existing) {
+                if (!options.queue) throw new OperationBusyError(key, existing.action);
+                options.onQueued?.();
+                await this.waitForSlot(key, existing.promise, parents);
+                continue;
+            }
+            const controller = new AbortController();
+            const cancel = () => controller.abort();
+            for (const signal of parents) {
+                signal.addEventListener('abort', cancel, { once: true });
+                if (signal.aborted) cancel();
+            }
+            const handle: OperationHandle = { key, action, controller };
+            let startFailure: { error: unknown } | undefined;
+            const promise = Promise.resolve().then(() => {
+                if (startFailure) throw startFailure.error;
+                return execute(controller.signal);
+            });
+            this.active.set(key, { ...handle, promise });
+            try {
+                try {
+                    options.onStart?.(handle);
+                } catch (error) {
+                    startFailure = { error };
+                    controller.abort();
+                }
+                return await promise;
+            } finally {
+                for (const signal of parents) signal.removeEventListener('abort', cancel);
+                if (this.active.get(key)?.promise === promise) this.active.delete(key);
+            }
         }
-        const handle: OperationHandle = { key, action, controller };
-        const promise = Promise.resolve().then(() => execute(controller.signal));
-        this.active.set(key, { ...handle, promise });
-        options.onStart?.(handle);
+    }
+
+    /**
+     * Runs work owned by an already active operation without releasing its key.
+     * The nested work is cancelled by either the parent operation or its own
+     * task signal, while the parent remains visible as the active operation.
+     */
+    async runNested<T>(key: string, action: string, parent: OperationHandle,
+        execute: (signal: AbortSignal) => Promise<T>, options: NestedOperationOptions = {}): Promise<T> {
+        const active = this.active.get(key);
+        if (!active || active.controller.signal !== parent.controller.signal) {
+            throw new OperationBusyError(key, active?.action ?? (parent.action || action));
+        }
+        const parents = [...(options.parents ?? []), ...(options.parent ? [options.parent] : []), parent.controller.signal];
+        if (parents.some(signal => signal.aborted)) throw new OperationCancelledError(key);
+
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        for (const signal of parents) signal.addEventListener('abort', cancel, { once: true });
         try {
-            return await promise;
+            if (parents.some(signal => signal.aborted)) throw new OperationCancelledError(key);
+            return await execute(controller.signal);
         } finally {
             for (const signal of parents) signal.removeEventListener('abort', cancel);
-            if (this.active.get(key)?.promise === promise) this.active.delete(key);
         }
+    }
+
+    /** Resolves when the key is free again, or rejects early if a parent aborts. */
+    private waitForSlot(key: string, active: Promise<unknown>, parents: readonly AbortSignal[]): Promise<void> {
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (error?: Error) => {
+                if (settled) return;
+                settled = true;
+                for (const signal of parents) signal.removeEventListener('abort', abort);
+                if (error) reject(error);
+                else resolve();
+            };
+            const abort = () => finish(new OperationCancelledError(key));
+            for (const signal of parents) signal.addEventListener('abort', abort, { once: true });
+            void active.then(() => finish(), () => finish());
+        });
     }
 
     cancel(key?: string): void {

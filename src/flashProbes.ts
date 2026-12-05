@@ -16,6 +16,7 @@ export interface FlashProfile {
     adapter?: 'cmsis-dap' | 'stlink' | 'jlink';
     interfaceConfig?: string;
     targetConfig?: string;
+    targetConfigSource?: 'installation';
     configFiles?: string[];
 }
 
@@ -34,7 +35,7 @@ export function parsePyOcdProbes(text: string): FlashProbe[] {
     });
 }
 
-export function matchingProbe(probes: FlashProbe[], id?: string): FlashProbe | undefined {
+export function matchingProbe<T extends FlashProbe>(probes: readonly T[], id?: string): T | undefined {
     const candidates = id === undefined ? probes : probes.filter(probe => probe.id === id);
     return candidates.length === 1 ? candidates[0] : undefined;
 }

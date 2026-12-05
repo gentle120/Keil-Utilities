@@ -71,10 +71,46 @@ test('drafts use a versioned, bounded key for a normalized project and target', 
     assert.equal(keys.length, 1);
     assert.ok(keys[0].startsWith('keilUtility.targetSettings.draft.'));
     const entry = JSON.parse(storage.getItem(keys[0]));
-    assert.equal(entry.version, 1);
     assert.deepEqual(JSON.parse(entry.identity), ['d:\\board\\demo.uvprojx', 'Debug']);
-    assert.equal(entry.values.misc, '-O2');
+    assert.deepEqual(entry.values, { misc: '-O2' });
     assert.ok(Number.isFinite(entry.savedAt));
+});
+
+test('reopening a define draft does not overwrite output settings changed in Keil', t => {
+    const original = makeController();
+    original.controller.load(settingsData({ output: { directory: '.\\Objects', name: 'old-image', hex: false } }));
+    original.controller.setValue('define', 'DRAFT_ONLY');
+    original.controller.dispose();
+
+    const { controller, posted } = makeController(original.storage);
+    t.after(() => controller.dispose());
+    controller.load(settingsData({ output: { directory: '.\\Objects', name: 'new-image', hex: true } }));
+    const dirtyCount = controller.dirtyCount;
+    assert.equal(controller.save(), true);
+    const save = posted.at(-1);
+    assert.deepEqual({ dirtyCount, action: save.action, define: save.compiler.define, output: save.output }, {
+        dirtyCount: 1,
+        action: 'save',
+        define: 'DRAFT_ONLY',
+        output: { directory: '.\\Objects', name: 'new-image', hex: true }
+    });
+});
+
+test('legacy full-form drafts cannot restore fields without an original baseline', t => {
+    const { controller, storage } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    const key = controller.draftKey();
+    storage.setItem(key, JSON.stringify({
+        version: 1,
+        identity: controller.draftIdentity(),
+        savedAt: Date.now(),
+        values: { ...controller.values, define: 'OLD_DRAFT', name: 'old-image', hex: false }
+    }));
+
+    controller.load(settingsData({ output: { directory: '.\\Objects', name: 'new-image', hex: true } }));
+    assert.equal(controller.saveDisabled, true);
+    assert.equal(storage.getItem(key), null);
 });
 
 test('draft restore is isolated by target name and cleared after reload or save', () => {
@@ -158,13 +194,19 @@ test('save serializes only changed fields and keeps define formatting', () => {
     assert.equal(save.native, undefined);
 });
 
-test('disk change with a clean form requests reload; dirty form waits', () => {
+test('disk change never locks the form; reload is explicit', () => {
     const { controller, posted } = makeController();
     controller.load(settingsData());
     controller.handleMessage({ type: 'projectState', state: 'changed' });
-    assert.deepEqual(posted.at(-1), { action: 'reload' });
+    // A changed project must not start an automatic reload: doing so made the
+    // whole form inert before the host confirmed anything.
+    assert.equal(controller.pending, undefined);
+    assert.equal(controller.diskChangeVisible, true);
+    assert.equal(controller.saveDisabled, true);
+    controller.reload();
+    assert.deepEqual(posted.at(-1), { action: 'reload', dirty: false });
     assert.equal(controller.pending.action, 'reload');
-    // Dirty form: no automatic reload, save is disabled.
+    // Dirty form also waits for an explicit reload.
     const second = makeController();
     second.controller.load(settingsData());
     second.controller.setValue('misc', '-O2');

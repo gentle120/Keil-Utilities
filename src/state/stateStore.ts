@@ -33,7 +33,7 @@ export interface StateValues {
     detachedFolders: string[];
     explorerFolders: string[];
     rememberedTargets: [string, RememberedTarget][];
-    flashProfiles: [string, FlashProfile][];
+    flashProfiles: [string, FlashProfile & { targetIdentity?: string }][];
 }
 
 const KEY_PREFIX = 'keilUtility.';

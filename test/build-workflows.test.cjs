@@ -3,6 +3,13 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const Module = require('node:module');
+const workflows = require('../out/src/buildWorkflows');
+const uv4 = require('../out/src/uv4');
+const { readFirmware } = require('../out/src/artifacts');
+const { keilPathKey } = require('../out/src/KeilProjectDocument');
+const { readProjectSnapshot } = require('../out/src/projectFiles');
+const { optionsFingerprint } = require('../out/src/domain/commandKinds');
 
 const {
     planWorkspaceBuild,
@@ -11,8 +18,31 @@ const {
     runSingleFileCompile,
     compileCommandsForTarget,
     writeCompilationDatabase,
-    exportCompilationDatabase
-} = require('../out/src/buildWorkflows');
+    exportCompilationDatabase,
+    compilationDatabaseMode
+} = workflows;
+
+const buildSettings = {};
+const workspaceNotifications = [];
+const vscode = {
+    workspace: {
+        getConfiguration: () => ({ get: (key, fallback) => buildSettings[key] ?? fallback })
+    },
+    window: {
+        showInformationMessage: message => { workspaceNotifications.push(message); },
+        showErrorMessage: message => { workspaceNotifications.push(message); }
+    }
+};
+const originalLoad = Module._load;
+let BuildOperations;
+try {
+    Module._load = function (request, parent, isMain) {
+        return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain);
+    };
+    ({ BuildOperations } = require('../out/src/features/buildOperations'));
+} finally {
+    Module._load = originalLoad;
+}
 
 const project = (name, targetName = 'Debug') => ({
     projectPath: path.join('C:\\workspace', `${name}.uvprojx`),
@@ -49,11 +79,425 @@ test('runs workspace builds serially and stops before the next project on failur
     });
     assert.deepEqual(calls, [['build', 'C:\\workspace\\a.uvprojx', 'Debug']]);
     assert.equal(result.success, false);
+    assert.deepEqual(result.outcomes.map(outcome => outcome.status), ['failed', 'skipped']);
+    assert.equal(result.results.length, 1);
     assert.equal(result.failed?.entry.projectPath, 'C:\\workspace\\a.uvprojx');
+});
+
+test('continues with remaining projects when continueOnError is enabled', async () => {
+    const calls = [];
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [
+            { ...project('a'), order: 1 },
+            { ...project('b'), order: 2 },
+            { ...project('c'), order: 3 }
+        ],
+        continueOnError: true,
+        run: async (_executable, _action, projectPath) => {
+            calls.push(projectPath);
+            return { code: projectPath.includes('b.') ? 2 : 0, signal: null, output: '' };
+        }
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(result.success, false);
+    assert.equal(result.failures.length, 1);
+    assert.equal(result.failed?.entry.projectPath, project('b').projectPath);
+    assert.deepEqual(result.outcomes.map(outcome => outcome.status), ['success', 'failed', 'success']);
+});
+
+test('keeps a parallel build failure as failed when continueOnError is disabled', async () => {
+    const failedEntry = project('failed');
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [failedEntry],
+        maxParallel: 2,
+        run: async () => ({ code: 2, signal: null, output: '' })
+    });
+
+    assert.equal(result.outcomes[0].status, 'failed');
+    assert.equal(result.failures.length, 1);
+    assert.equal(result.failed?.entry.projectPath, failedEntry.projectPath);
+    assert.equal(result.failed?.result?.code, 2);
+    assert.equal(result.cancelled, false);
+    assert.equal(result.success, false);
+});
+
+test('a parallel runner exception stops queued projects and preserves the in-flight cancellation', async () => {
+    const failedEntry = project('runner-failed');
+    const inFlightEntry = project('runner-in-flight');
+    const queuedEntry = project('runner-queued');
+    const runnerError = new Error('UV4 runner failed');
+    const calls = [];
+    let inFlightStartedResolve;
+    const inFlightStarted = new Promise(resolve => { inFlightStartedResolve = resolve; });
+    let inFlightCancelled = false;
+
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [failedEntry, inFlightEntry, queuedEntry],
+        maxParallel: 2,
+        run: async (_executable, _action, projectPath, _targetName, signal) => {
+            calls.push(projectPath);
+            if (projectPath === failedEntry.projectPath) {
+                await inFlightStarted;
+                throw runnerError;
+            }
+            if (projectPath === inFlightEntry.projectPath) {
+                inFlightStartedResolve();
+                return new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => resolve({ code: 0, signal: null, output: '' }), 100);
+                    signal.addEventListener('abort', () => {
+                        inFlightCancelled = true;
+                        clearTimeout(timer);
+                        reject(new Error('in-flight UV4 runner stopped'));
+                    }, { once: true });
+                });
+            }
+            return { code: 0, signal: null, output: '' };
+        }
+    });
+
+    assert.deepEqual(calls, [failedEntry.projectPath, inFlightEntry.projectPath]);
+    assert.equal(inFlightCancelled, true);
+    assert.equal(result.failed?.entry.projectPath, failedEntry.projectPath);
+    assert.equal(result.failed?.error, runnerError);
+    assert.deepEqual(result.outcomes.map(outcome => outcome.status), ['failed', 'cancelled', 'skipped']);
+    assert.equal(result.cancelled, false, 'internal fail-fast must not mask the original failure');
+});
+
+test('a completed workspace build is not cancelled by a stop during final log handling', async () => {
+    const controller = new AbortController();
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [project('completed')],
+        signal: controller.signal,
+        run: async () => {
+            const finished = { code: 0, signal: null, output: '', cancelled: false };
+            controller.abort();
+            return finished;
+        }
+    });
+
+    assert.equal(result.outcomes[0].status, 'success');
+    assert.equal(result.cancelled, false);
+    assert.equal(result.success, true);
+});
+
+test('parallelizes different projects and keeps one project serial', async () => {
+    let active = 0;
+    let peak = 0;
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [
+            { ...project('a'), targetName: 'Debug', order: 1 },
+            { ...project('a'), targetName: 'Release', order: 2 },
+            { ...project('b'), order: 3 },
+            { ...project('c'), order: 4 }
+        ],
+        maxParallel: 2,
+        run: async () => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise(resolve => setTimeout(resolve, 20));
+            active -= 1;
+            return { code: 0, signal: null, output: '' };
+        }
+    });
+    assert.equal(result.success, true);
+    assert.equal(peak, 2);
+    assert.deepEqual(result.outcomes.map(outcome => outcome.status), ['success', 'success', 'success', 'success']);
+});
+
+test('does not overlap builds that share an output directory through a junction', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-shared-output-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+    const physicalOutput = path.join(root, 'shared');
+    const alias = path.join(root, 'alias');
+    await fs.mkdir(physicalOutput);
+    await fs.symlink(physicalOutput, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const running = new Set();
+    const result = await runWorkspaceBuild({
+        executable: 'UV4.exe',
+        entries: [
+            { ...project('first'), resourcePaths: [path.join(physicalOutput, 'not-created')] },
+            { ...project('second'), resourcePaths: [path.join(alias, 'not-created')] }
+        ],
+        maxParallel: 2,
+        run: async (_executable, _action, projectPath) => {
+            assert.equal(running.size, 0, 'shared output work is serialized even before the output exists');
+            running.add(projectPath);
+            await new Promise(resolve => setImmediate(resolve));
+            running.delete(projectPath);
+            return { code: 0, signal: null, output: '' };
+        }
+    });
+    assert.equal(result.success, true);
 });
 
 test('rejects an empty workspace build instead of reporting a no-op success', async () => {
     await assert.rejects(runWorkspaceBuild({ executable: 'UV4.exe', entries: [] }), /No Keil targets/);
+});
+
+async function workspaceFixture(t) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-workspace-build-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+    const projects = [];
+    const attempts = [];
+    const diagnostics = [];
+    const statuses = [];
+    const notes = [];
+    const host = {
+        projects,
+        projectIndex: new Map(),
+        remembered: new Map(),
+        output: { show() {}, append(chunk) { notes.push(chunk); }, appendLine(line) { notes.push(line); } },
+        current() {},
+        t(key, value) { return `${key}: ${value ?? ''}`; },
+        statusText: status => status.kind,
+        async findKeil() { return 'UV4.exe'; },
+        checkDirty() {},
+        async preflight() {},
+        async saveSources() { return true; },
+        setSnapshot() {},
+        update() {},
+        clearBuildReport() { diagnostics.length = 0; },
+        setBuildAttempt() {},
+        setBuildStatus(status) { statuses.push(status.kind); },
+        withOperation(_action, _task, execute) { return execute(new AbortController().signal); },
+        publishReport() {},
+        publishWorkspaceDiagnostics(entries) { diagnostics.push(...entries); },
+        async readBuildArtifacts() { return []; },
+        async publishBuildArtifacts() { return new Set(); },
+        async captureReportMemory() {},
+        offerReport() {},
+        recordBuildHistory(attempt) { attempts.push(attempt); }
+    };
+    t.after(() => {
+        for (const key of Object.keys(buildSettings)) delete buildSettings[key];
+        workspaceNotifications.length = 0;
+    });
+    async function add(name, targets = ['A'], options) {
+        const file = path.join(root, `${name}.uvprojx`);
+        const xml = `<Project><Targets>${targets.map(target => `<Target><TargetName>${target}</TargetName>
+            <TargetOption><TargetArmAds/><TargetCommonOption><OutputDirectory>Objects\\</OutputDirectory>
+            <OutputName>app</OutputName><CreateExecutable>1</CreateExecutable></TargetCommonOption></TargetOption>
+            </Target>`).join('')}</Targets></Project>`;
+        await fs.writeFile(file, xml);
+        if (options !== undefined) await fs.writeFile(path.join(root, `${name}.uvoptx`), options);
+        projects.push(file);
+        return file;
+    }
+    return { root, host, attempts, diagnostics, statuses, notes, add, operations: new BuildOperations(host) };
+}
+
+const buildResult = (target, output = '', errors = 0, warnings = 0) => ({
+    code: errors ? 2 : warnings ? 1 : 0, signal: null,
+    output: `${output}\n"${target}" - ${errors} Error(s), ${warnings} Warning(s).\n`
+});
+
+test('workspace rebuild uses valid remembered inactive targets and ignores obsolete preferences', async t => {
+    const { add, host, operations, attempts } = await workspaceFixture(t);
+    const options = `<ProjectOpt><Target><TargetName>A</TargetName><TargetOption><OPTFL>
+        <IsCurrentTarget>1</IsCurrentTarget></OPTFL></TargetOption></Target></ProjectOpt>`;
+    const locallySelected = await add('locally-selected', ['A', 'B'], options);
+    const editedExternally = await add('edited-externally', ['A', 'B'], options);
+    const targetRemoved = await add('target-removed', ['First', 'A'], options);
+    host.remembered.set(keilPathKey(locallySelected), { target: 'B', optionsFingerprint: optionsFingerprint(Buffer.from(options)) });
+    host.remembered.set(keilPathKey(editedExternally), { target: 'B', optionsFingerprint: optionsFingerprint(Buffer.from(`${options}\n`)) });
+    host.remembered.set(keilPathKey(targetRemoved), { target: 'B', optionsFingerprint: optionsFingerprint(Buffer.from(options)) });
+    const targets = [];
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, file, target) => {
+        targets.push([file, target]);
+        return buildResult(target);
+    });
+
+    assert.equal(await operations.buildWorkspace('rebuild'), true);
+    assert.deepEqual(targets, [[locallySelected, 'B'], [editedExternally, 'A'], [targetRemoved, 'A']]);
+    assert.deepEqual(attempts.map(({ target }) => target), ['B', 'A', 'A']);
+});
+
+test('silencing a workspace project does not invalidate its remembered target', async t => {
+    const { add, host, operations } = await workspaceFixture(t);
+    const options = `<ProjectOpt><Target><TargetName>A</TargetName><TargetOption><OPTFL>
+        <IsCurrentTarget>1</IsCurrentTarget></OPTFL><OPTTT><BeepAtEnd>1</BeepAtEnd></OPTTT>
+        </TargetOption></Target></ProjectOpt>`;
+    const file = await add('locally-selected', ['A', 'B'], options);
+    const key = keilPathKey(file);
+    const fingerprint = optionsFingerprint(Buffer.from(options));
+    host.remembered.set(key, { target: 'B', optionsFingerprint: fingerprint });
+    host.advanceRememberedTarget = async (before, after) => {
+        assert.equal(optionsFingerprint(before.optionsBytes), fingerprint);
+        const saved = host.remembered.get(key);
+        host.remembered.set(key, { ...saved, optionsFingerprint: optionsFingerprint(after.optionsBytes) });
+    };
+    const targets = [];
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, _file, target) => {
+        targets.push(target);
+        return buildResult(target);
+    });
+
+    assert.equal(await operations.buildWorkspace('rebuild'), true);
+    assert.match((await readProjectSnapshot(file)).optionsBytes.toString(), /<BeepAtEnd>0<\/BeepAtEnd>/);
+    assert.equal(await operations.buildWorkspace('rebuild'), true);
+    assert.deepEqual(targets, ['B', 'B']);
+});
+
+test('workspace continueOnError builds other projects after a malformed options file', async t => {
+    const { add, operations, statuses, notes } = await workspaceFixture(t);
+    const first = await add('first');
+    await add('broken', ['A'], '<not-options>');
+    const last = await add('last');
+    buildSettings['workspaceBuild.continueOnError'] = true;
+    const built = [];
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, file, target) => {
+        built.push(file);
+        return buildResult(target);
+    });
+
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.deepEqual(built, [first, last]);
+    assert.equal(statuses.at(-1), 'failed');
+    assert(notes.some(note => /broken\.uvprojx/.test(note)));
+    assert(workspaceNotifications.some(message => /broken\.uvprojx/.test(message)));
+});
+
+test('workspace builds aggregate source diagnostics from all attempted projects', async t => {
+    const { add, operations, diagnostics, statuses } = await workspaceFixture(t);
+    await add('fails');
+    await add('warns');
+    buildSettings['workspaceBuild.continueOnError'] = true;
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, file, target) => file.endsWith('fails.uvprojx')
+        ? buildResult(target, 'src\\error.c(3): error E123: Compiler error', 1)
+        : buildResult(target, 'src\\warn.c(2): warning W123: Compiler warning', 0, 1));
+
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.deepEqual(diagnostics.map(({ file, severity }) => [path.basename(file), severity]),
+        [['error.c', 'error'], ['warn.c', 'warning']]);
+    assert.equal(statuses.at(-1), 'failed');
+});
+
+test('workspace builds publish each project artifacts before shared native outputs can change again', async t => {
+    const { root, add, host, operations } = await workspaceFixture(t);
+    await add('first');
+    await add('second');
+    const output = path.join(root, 'Objects', 'app.axf');
+    await fs.mkdir(path.dirname(output));
+    buildSettings['workspaceBuild.maxParallel'] = 2;
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, file, target, _signal, beforeSpawn) => {
+        await beforeSpawn();
+        await fs.writeFile(output, path.basename(file));
+        return buildResult(target);
+    });
+    const published = [];
+    host.publishBuildArtifacts = async (snapshot, target, images) => {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(target.executable, output);
+        assert.equal(images.confirmed, true);
+        assert.equal(images.after.path, output);
+        published.push([path.basename(snapshot.project.path), await fs.readFile(output, 'utf8')]);
+        return new Set([keilPathKey(output)]);
+    };
+
+    assert.equal(await operations.buildWorkspace('build'), true);
+    assert.deepEqual(published, [['first.uvprojx', 'first.uvprojx'], ['second.uvprojx', 'second.uvprojx']]);
+});
+
+test('workspace builds compare spawn-time artifacts and capture only verified listings', async t => {
+    const { root, add, host, attempts, operations } = await workspaceFixture(t);
+    await add('board');
+    const output = path.join(root, 'Objects', 'app.axf');
+    const map = path.join(root, 'Objects', 'app.map');
+    await fs.mkdir(path.dirname(output));
+    let expectedBaseline;
+    let actualBaseline;
+    const verified = new Set([keilPathKey(map)]);
+    const memory = { mapPath: map };
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, _file, target, _signal, beforeSpawn) => {
+        await fs.writeFile(output, 'existing executable');
+        await fs.writeFile(map, 'existing map');
+        expectedBaseline = await Promise.all([readFirmware(output), readFirmware(map)]);
+        await beforeSpawn();
+        await fs.writeFile(output, 'new executable');
+        await fs.writeFile(map, 'new map');
+        return buildResult(target);
+    });
+    host.readBuildArtifacts = async () => Promise.all([readFirmware(output), readFirmware(map)]);
+    host.publishBuildArtifacts = async (_snapshot, _target, images) => {
+        actualBaseline = [images.before, images.beforeArtifacts];
+        return verified;
+    };
+    host.captureReportMemory = async (_project, _target, paths) => paths === verified ? memory : undefined;
+
+    assert.equal(await operations.buildWorkspace('build'), true);
+    assert.deepEqual(actualBaseline, [expectedBaseline[0], expectedBaseline]);
+    assert.equal(attempts[0].capturedMemory, memory);
+});
+
+test('workspace build does not publish a confirmed image after an abort', async t => {
+    const { root, add, host, operations } = await workspaceFixture(t);
+    await add('board');
+    const output = path.join(root, 'Objects', 'app.axf');
+    await fs.mkdir(path.dirname(output));
+    const controller = new AbortController();
+    host.withOperation = (_action, _task, run) => run(controller.signal);
+    host.readBuildArtifacts = async () => [];
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, _file, target, _signal, beforeSpawn) => {
+        await beforeSpawn();
+        await fs.writeFile(output, 'new executable');
+        controller.abort();
+        return buildResult(target);
+    });
+    const published = [];
+    host.publishBuildArtifacts = async (_snapshot, _target, images) => {
+        published.push(images.confirmed);
+        return new Set();
+    };
+
+    await operations.buildWorkspace('build');
+    assert.deepEqual(published, [false]);
+});
+
+test('workspace builds reuse an unchanged active snapshot without activating an inactive project', async t => {
+    const { add, host, operations } = await workspaceFixture(t);
+    const file = await add('active');
+    await add('inactive');
+    const active = await readProjectSnapshot(file);
+    host.snapshot = active;
+    host.current = () => ({ project: active.project, target: active.project.targets[0] });
+    const replacements = [];
+    host.setSnapshot = next => replacements.push(next.project.path);
+    const reports = [];
+    host.publishReport = report => reports.push(report);
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, _file, target, _signal, beforeSpawn) => {
+        await beforeSpawn();
+        return buildResult(target);
+    });
+
+    assert.equal(await operations.buildWorkspace('build'), true);
+    assert.deepEqual(replacements, []);
+    assert.equal(reports.length, 1);
+});
+
+test('single-file build records its wall-clock start separately from its elapsed time', async t => {
+    const { add, host, operations, attempts } = await workspaceFixture(t);
+    const file = await add('single');
+    const selected = await readProjectSnapshot(file);
+    const [initial] = selected.project.targets;
+    const source = path.join(path.dirname(file), 'main.c');
+    const target = { ...initial, armCpu: 'Cortex-M3', groups: [{ name: 'App', files: [{ name: 'main.c', path: source }] }] };
+    Object.assign(host, {
+        snapshot: selected, current: () => ({ project: selected.project, target }),
+        revision: 1, disposed: false, cppSync: Promise.resolve(),
+        cppTargets: [{ target, tools: { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' } }]
+    });
+    t.mock.method(workflows, 'runSingleFileCompile', async () => buildResult('A'));
+    const before = Date.now();
+
+    assert.equal(await operations.compileSource(selected, target, source, 1), true);
+    assert.equal(attempts.length, 1);
+    assert(attempts[0].started >= before && attempts[0].started <= Date.now(), 'stored times are Unix timestamps');
+    assert(attempts[0].elapsed >= 0 && attempts[0].elapsed < 10_000);
 });
 
 test('plans an exact ARM single-file compiler invocation', () => {
@@ -100,12 +544,14 @@ test('rejects legacy single-file compile rather than silently changing project s
     assert.match(plan.reason, /ARM/i);
 });
 
-test('rejects AC5 and mismatched compiler binaries until their native flags are mapped', () => {
+test('plans an AC5 single-file compile and rejects mismatched compiler binaries', () => {
     const base = {
         name: 'Debug',
         product: 'ARM',
         toolchain: 'AC5',
+        armCpu: 'Cortex-M3',
         groups: [{ name: 'App', files: [{ name: 'main.c', path: 'C:\\workspace\\main.c' }] }],
+        controls: { includePath: '', define: '', undefine: 'LEGACY_API OLD_API', misc: '--fpu=FPV4-SP-D16' },
         native: { paths: [], memory: [] }
     };
     const ac5 = planSingleFileCompile({
@@ -114,8 +560,15 @@ test('rejects AC5 and mismatched compiler binaries until their native flags are 
         sourcePath: 'C:\\workspace\\main.c',
         environment: { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' }
     });
-    assert.equal(ac5.supported, false);
-    assert.match(ac5.reason, /AC5/);
+    assert.equal(ac5.supported, true);
+    assert.equal(path.basename(ac5.executable).toLowerCase(), 'armcc.exe');
+    assert(ac5.args.includes('--cpu=Cortex-M3'));
+    assert(ac5.args.includes('--c99'));
+    assert(ac5.args.includes('--fpu=FPV4-SP-D16'));
+    assert(ac5.args.includes('-ULEGACY_API'));
+    assert(ac5.args.includes('-UOLD_API'));
+    assert(ac5.args.includes('-c'));
+    assert(ac5.args.some(argument => argument.endsWith('.o')));
     const wrongCompiler = planSingleFileCompile({
         projectPath: 'C:\\workspace\\Board.uvprojx',
         target: { ...base, toolchain: 'AC6' },
@@ -126,8 +579,9 @@ test('rejects AC5 and mismatched compiler binaries until their native flags are 
     assert.match(wrongCompiler.reason, /compiler executable/i);
 });
 
-test('exports target-specific ARM compilation commands and writes JSON', async () => {
+test('exports target-specific ARM compilation commands and writes JSON', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-compile-db-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
     const source = path.join(root, 'main.c');
     await fs.writeFile(source, 'int main(void) { return 0; }\n');
     const target = {
@@ -150,6 +604,157 @@ test('exports target-specific ARM compilation commands and writes JSON', async (
     const destination = path.join(root, 'compile_commands.json');
     await writeCompilationDatabase(destination, records);
     assert.deepEqual(JSON.parse(await fs.readFile(destination, 'utf8')), records);
+});
+
+test('exports ARM AC5 native commands for C and C++ sources', () => {
+    const root = path.join(os.tmpdir(), 'keil-ac5-commands');
+    const cSource = path.join(root, 'main.c');
+    const cppSource = path.join(root, 'main.cpp');
+    const target = {
+        name: 'Debug',
+        product: 'ARM',
+        toolchain: 'AC5',
+        armCpu: '"Cortex-M3"',
+        groups: [{
+            name: 'App',
+            files: [{ name: 'main.c', path: cSource }, { name: 'main.cpp', path: cppSource }]
+        }],
+        controls: {
+            includePath: '.\\Inc', define: 'DEBUG=1', undefine: '',
+            native: { Optim: '2', uC99: '1', interw: '1', OneElfS: '1', vShortEn: '1', vShortWch: '1', wLevel: '2' }
+        },
+        native: { paths: [], memory: [] }
+    };
+    const records = compileCommandsForTarget({
+        projectPath: path.join(root, 'Board.uvprojx'),
+        target,
+        environment: { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' }
+    });
+    assert.equal(records.length, 2);
+    const c = records.find(record => record.file === cSource);
+    const cpp = records.find(record => record.file === cppSource);
+    assert(c && cpp, 'both AC5 source files are exported');
+    assert.equal(path.basename(c.arguments[0]).toLowerCase(), 'armcc.exe');
+    assert.equal(cpp.arguments[0], c.arguments[0]);
+    for (const record of [c, cpp]) {
+        assert(record.arguments.includes('--cpu=Cortex-M3'));
+        assert(record.arguments.includes('--apcs=interwork'));
+        assert(record.arguments.includes('--thumb'));
+        assert(record.arguments.includes(`-I${path.join(root, 'Inc')}`));
+        assert(record.arguments.includes('-DDEBUG=1'));
+        assert(record.arguments.includes('-O1'));
+        assert(record.arguments.includes('-c'));
+        assert(record.arguments.includes('-o'));
+        assert(record.arguments.some(argument => argument.endsWith('.o')));
+    }
+    assert(c.arguments.includes('--c99'));
+    assert(!c.arguments.includes('--cpp'));
+    assert(cpp.arguments.includes('--cpp'));
+    assert(!cpp.arguments.includes('--c99'));
+});
+
+test('ARM AC5 single-file C++ compilation uses the validated armcc driver', () => {
+    const input = armInput();
+    input.target.toolchain = 'AC5';
+    input.sourcePath = path.join(path.dirname(input.sourcePath), 'main.cpp');
+    input.target.groups[0].files[0] = { name: 'main.cpp', path: input.sourcePath };
+    const compilerExecutable = 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe';
+    input.environment = { compilerExecutable };
+
+    const plan = planSingleFileCompile(input);
+    assert.equal(plan.supported, true, plan.reason);
+    assert.equal(plan.executable, compilerExecutable);
+    assert(plan.args.includes('--cpp'));
+});
+
+test('ARM AC5 keeps a file-level macro definition after a target-level undefine', () => {
+    const input = armInput('-UDISABLED_IN_MISC');
+    input.target.toolchain = 'AC5';
+    input.target.controls.undefine = 'FEATURE STILL_DISABLED';
+    input.target.groups[0].controls = { includePath: '', define: 'GROUP_FEATURE=1', undefine: '', misc: '' };
+    input.target.groups[0].files[0].controls = { includePath: '', define: 'FEATURE=2', undefine: 'GROUP_FEATURE', misc: '' };
+    input.environment = { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' };
+
+    const plan = planSingleFileCompile(input);
+    assert.equal(plan.supported, true, plan.reason);
+    assert.deepEqual(plan.args.filter(arg => /^-[DU]/.test(arg)), [
+        '-DFEATURE=2', '-USTILL_DISABLED', '-UDISABLED_IN_MISC', '-UGROUP_FEATURE'
+    ]);
+});
+
+test('rewrites AC5 commands into clangd-compatible arguments', () => {
+    const root = path.join(os.tmpdir(), 'keil-ac5-clangd');
+    const source = path.join(root, 'main.c');
+    const target = {
+        name: 'Debug',
+        product: 'ARM',
+        toolchain: 'AC5',
+        armCpu: 'Cortex-M4.fp',
+        groups: [{ name: 'App', files: [{ name: 'main.c', path: source }] }],
+        controls: { includePath: '', define: '', undefine: '', native: { Optim: '1', uC99: '1', interw: '1' } },
+        native: { paths: [], memory: [] }
+    };
+    const records = compileCommandsForTarget({
+        projectPath: path.join(root, 'Board.uvprojx'),
+        target,
+        mode: 'clangd',
+        environment: { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' }
+    });
+    assert.equal(records.length, 1);
+    const args = records[0].arguments;
+    assert(args.includes('--target=arm-arm-none-eabi'));
+    assert(args.includes('-mcpu=cortex-m4'));
+    assert(args.includes('-mfpu=fpv4-sp-d16'));
+    assert(args.includes('-mfloat-abi=hard'));
+    assert(args.includes('-std=c99'));
+    assert(args.includes('-mthumb'));
+    assert(!args.includes('-Ospace'));
+    assert(!args.some(argument => /^--(?:cpu|apcs|c99|cpp|diag)/.test(argument)));
+});
+
+test('normalizes the compilation database output mode', () => {
+    assert.equal(compilationDatabaseMode(undefined), 'native');
+    assert.equal(compilationDatabaseMode(''), 'native');
+    assert.equal(compilationDatabaseMode('native'), 'native');
+    assert.equal(compilationDatabaseMode('clangd'), 'clangd');
+    assert.equal(compilationDatabaseMode(' CLANGD '), 'clangd');
+    assert.equal(compilationDatabaseMode('unsupported'), 'native');
+});
+
+test('merges compilation databases by source file and preserves unrelated entries', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-database-merge-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const destination = path.join(root, 'compile_commands.json');
+    const source = path.join(root, 'main.c');
+    const other = path.join(root, 'other.c');
+    const added = path.join(root, 'added.c');
+    await fs.writeFile(destination, `${JSON.stringify([
+        { directory: root, file: source, arguments: ['old'] },
+        { directory: root, file: other, arguments: ['keep'] },
+        { directory: root, file: source, arguments: ['duplicate'] }
+    ])}\n`);
+    await writeCompilationDatabase(destination, [
+        { directory: root, file: source, arguments: ['new'] },
+        { directory: root, file: added, arguments: ['added'] }
+    ]);
+    assert.deepEqual(JSON.parse(await fs.readFile(destination, 'utf8')), [
+        { directory: root, file: source, arguments: ['new'] },
+        { directory: root, file: other, arguments: ['keep'] },
+        { directory: root, file: added, arguments: ['added'] }
+    ]);
+});
+
+test('replaces a malformed compilation database instead of blocking export', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-database-malformed-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const destination = path.join(root, 'compile_commands.json');
+    await fs.writeFile(destination, 'original');
+    await writeCompilationDatabase(destination, [
+        { directory: root, file: path.join(root, 'main.c'), arguments: ['armcc.exe'] }
+    ]);
+    assert.deepEqual(JSON.parse(await fs.readFile(destination, 'utf8')), [
+        { directory: root, file: path.join(root, 'main.c'), arguments: ['armcc.exe'] }
+    ]);
 });
 
 function armInput(misc = '') {

@@ -199,6 +199,94 @@ test('IntelliSense merges CMSIS include paths, defines and forced headers', () =
     assert.deepEqual(config.forcedInclude, [path.join(root, 'RTE', 'RTE_Components.h')]);
 });
 
+test('AC5 clang profiles omit ARMCC5 identity macros from compiler, project, file and CMSIS defines', () => {
+    const root = path.join(os.tmpdir(), 'ac5-clang-projection');
+    const sourcePath = path.join(root, 'Core', 'main.c');
+    const source = {
+        name: 'main.c',
+        path: sourcePath,
+        controls: { define: 'FILE_FEATURE=1,__CC_ARM=0', undefine: '', includePath: '', misc: '' }
+    };
+    const target = {
+        product: 'ARM',
+        toolchain: 'AC5',
+        name: 'Debug',
+        cpu: 'Cortex-M3',
+        compilerVersionCode: '5060750',
+        controls: {
+            define: 'BOARD_FEATURE=1,__ARMCC_VERSION=5060750',
+            undefine: '',
+            includePath: '',
+            misc: ''
+        },
+        groups: [{ name: 'Source', files: [source] }],
+        native: {}
+    };
+    const environment = {
+        compilerDefines: [
+            '__CC_ARM=1', '__ARMCC_VERSION=5060750', '__TARGET_CPU_CORTEX_M3=1'
+        ],
+        cmsis: { defines: ['USE_HAL_DRIVER', 'STM32F103xB', '__ARMCC_VERSION=5000000'] }
+    };
+    const configurations = [
+        targetConfiguration(root, target, environment),
+        sourceProjection(root, target, sourcePath, environment, true)?.configuration
+    ];
+
+    assert(configurations[1], 'the project source has a provider projection');
+    for (const config of configurations) {
+        assert.equal(config.intelliSenseMode, 'clang-arm');
+        assert(!config.defines.some(value => /^__(?:CC_ARM|ARMCC_VERSION)(?:=|$)/.test(value)));
+        assert(config.defines.includes('__TARGET_CPU_CORTEX_M3=1'));
+        assert(config.defines.includes('USE_HAL_DRIVER'));
+        assert(config.defines.includes('STM32F103xB'));
+        assert(config.defines.includes('BOARD_FEATURE=1'));
+    }
+    assert(configurations[1].defines.includes('FILE_FEATURE=1'));
+});
+
+test('AC6 clang profiles drop legacy AC5 identity while retaining the ArmClang version', () => {
+    const root = path.join(os.tmpdir(), 'ac6-clang-projection');
+    const sourcePath = path.join(root, 'Core', 'main.c');
+    const source = {
+        name: 'main.c',
+        path: sourcePath,
+        controls: { define: '', undefine: '', includePath: '', misc: '' }
+    };
+    const target = {
+        product: 'ARM',
+        toolchain: 'AC6',
+        name: 'Debug',
+        cpu: 'Cortex-M3',
+        controls: {
+            define: 'BOARD_FEATURE=1,__CC_ARM=1,__ARMCC_VERSION=6240002',
+            undefine: '',
+            includePath: '',
+            misc: '-mcpu=cortex-m3'
+        },
+        groups: [{ name: 'Source', files: [source] }],
+        native: {}
+    };
+    const environment = {
+        armclang: path.join(root, 'ARMCLANG', 'bin', 'armclang.exe'),
+        cmsis: { defines: ['USE_HAL_DRIVER', '__CC_ARM=1', '__ARMCC_VERSION=6240002'] }
+    };
+    const configurations = [
+        targetConfiguration(root, target, environment),
+        sourceProjection(root, target, sourcePath, environment, true)?.configuration
+    ];
+
+    assert(configurations[1], 'the project source has a provider projection');
+    for (const config of configurations) {
+        assert.equal(config.intelliSenseMode, 'clang-arm');
+        assert.equal(config.compilerPath, environment.armclang);
+        assert(!config.defines.some(value => /^__CC_ARM(?:=|$)/.test(value)));
+        assert(config.defines.includes('__ARMCC_VERSION=6240002'));
+        assert(config.defines.includes('BOARD_FEATURE=1'));
+        assert(config.defines.includes('USE_HAL_DRIVER'));
+    }
+});
+
 for (const scope of ['target', 'group', 'file']) {
     test(`native ${scope} controls override CMSIS defaults without folding macro case`, () => {
         const root = path.join(os.tmpdir(), 'cmsis-native-precedence');

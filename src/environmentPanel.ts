@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { isAbsolute } from 'node:path';
 import type { EnvironmentDiagnostic } from './environmentDiagnostics';
 import type { EnvironmentRow, EnvironmentView } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
@@ -17,6 +18,11 @@ const COMMANDS = new Set([
     'keilUtility.language', 'keilUtility.pythonSettings', 'keilUtility.debuggerDetails',
     'workbench.action.openSettings'
 ]);
+const FLASH_TOOL_SETTINGS = new Map([
+    ['flash-openocd-server', 'keilUtility.openocdPath'],
+    ['flash-jlink-server', 'keilUtility.jlinkPath']
+]);
+const FLASH_TOOL_SETTING_QUERIES = new Set(FLASH_TOOL_SETTINGS.values());
 
 export class EnvironmentPanel {
     static readonly viewType = 'keilUtility.environment';
@@ -33,8 +39,10 @@ export class EnvironmentPanel {
             this.post();
             return;
         }
+        const zh = vscode.env.language.toLowerCase().startsWith('zh');
+        const title = zh ? 'Keil Utility：工具链环境' : 'Keil Utility: Environment';
         const panel = this.panel = vscode.window.createWebviewPanel(
-            EnvironmentPanel.viewType, 'Keil Utility: Environment', vscode.ViewColumn.Active,
+            EnvironmentPanel.viewType, title, vscode.ViewColumn.Active,
             {
                 enableScripts: true, retainContextWhenHidden: true,
                 localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'out', 'webview')]
@@ -46,7 +54,8 @@ export class EnvironmentPanel {
             styles: [this.uri(panel.webview, 'environment/index.css').toString()],
             codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
             messages: webviewMessages('environment', vscode.env.language),
-            title: 'Keil Utility: Environment',
+            language: vscode.env.language,
+            title,
             bodyClass: 'ku-environment'
         });
         panel.webview.onDidReceiveMessage(async (message: unknown) => {
@@ -63,19 +72,23 @@ export class EnvironmentPanel {
             }
             if (type === 'command') {
                 const command = (message as { command?: unknown }).command;
-                if (typeof command === 'string' && COMMANDS.has(command)) {
-                    try {
-                        await vscode.commands.executeCommand(command);
-                    } catch {
-                        // A failed command must not reject the webview message handler.
-                    }
-                    this.post();
+                if (typeof command !== 'string') return;
+                const flashSetting = FLASH_TOOL_SETTING_QUERIES.has(command) &&
+                    this.provider()?.rows.some(row => row.action === command);
+                if (!flashSetting && !COMMANDS.has(command)) return;
+                try {
+                    if (flashSetting) await vscode.commands.executeCommand('workbench.action.openSettings', command);
+                    else await vscode.commands.executeCommand(command);
+                } catch {
+                    // A failed command must not reject the webview message handler.
                 }
+                this.post();
                 return;
             }
             if (type === 'open') {
                 const path = (message as { path?: unknown }).path;
-                if (typeof path === 'string' && vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path))) {
+                if (typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
+                    this.provider()?.rows.some(row => row.path === path)) {
                     await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
                 }
             }
@@ -105,10 +118,10 @@ export function environmentRows(items: readonly EnvironmentDiagnostic[]): Enviro
     return items.map(item => ({
         id: item.id, label: item.label, status: item.status, kind: item.kind,
         path: item.path, source: item.source, version: item.version, detail: item.detail,
-        action: item.id === 'python' || item.id === 'pyocd' ? 'keilUtility.pythonSettings'
+        action: FLASH_TOOL_SETTINGS.get(item.id) ?? (item.id === 'python' || item.id === 'pyocd' ? 'keilUtility.pythonSettings'
             : item.id === 'cortex-debug' ? 'keilUtility.debuggerDetails'
                 : item.id.endsWith('-gdb') || item.id.endsWith('-server') ? 'keilUtility.debuggerSettings'
                     : item.id === 'uv4' || item.id === 'compiler' ? 'keilUtility.configureInstallation'
-                        : undefined
+                        : undefined)
     }));
 }

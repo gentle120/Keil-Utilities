@@ -227,3 +227,130 @@ test('an overwritten or disabled registration does not retain an earlier compile
         'ARMCCPATH1="Obsolete" ("V6.22")\nARMCCPATH1=""\n');
     assert.deepEqual(listKeilCompilers(await readKeilInstallation(executable)).map(candidate => candidate.executable), [current]);
 });
+
+async function incrementalFixture(t, additionalRegistration) {
+    const files = await fixture(t);
+    const executable = await files.file('Keil/UV4/UV4.exe');
+    const armcc = await files.file('Keil/ARM/ARMCC/bin/armcc.exe', 'must not be executed');
+    const armclang = await files.file('Keil/ARM/ARMCLANG/bin/armclang.exe', 'must not be executed');
+    await files.file('Keil/ARM/Alternate 6/bin/armclang.exe', 'must not be executed');
+    const additional = additionalRegistration &&
+        await files.file(`Other/${additionalRegistration.folder}/bin/armclang.exe`, 'must not be executed');
+    const registrationPath = additionalRegistration?.absolute ? path.dirname(path.dirname(additional))
+        : `..\\..\\Other\\${additionalRegistration?.folder}`;
+    await files.file('Keil/TOOLS.INI', '[ARMADS]\nPATH="ARM"\n' +
+        'ARMCCPATH0=".\\ARMCC" ("V5.06 update 6 (build 750)")\n' +
+        'ARMCCPATH1="ARMCLANG" ("V6.24")\nARMCCPATH2="Alternate 6" ("V6.24")\n' +
+        (additional ? `ARMCCPATH3="${registrationPath}" ("${additionalRegistration.version}")\n` : ''));
+    const installation = await readKeilInstallation(executable);
+    return {
+        installation, armcc, armclang, additional,
+        observe5: { version: 'V5.06 update 6 (build 750)', path: path.dirname(armcc) },
+        observe6: { version: 'V6.24', path: path.dirname(armclang) },
+        match(xml, observation, target = { name: 'Debug', product: 'ARM' }) {
+            const { incrementalBuildCompiler } = require('../out/src/incrementalBuildCompiler');
+            return incrementalBuildCompiler(installation, xml, target, observation);
+        }
+    };
+}
+
+test('incremental compiler identifies the observed AC5 and AC6 with no explicit descriptor', async t => {
+    const { armcc, armclang, observe5, observe6, match } = await incrementalFixture(t);
+    const normalizedPath = process.platform === 'win32' ? observe5.path.toUpperCase().replaceAll('\\', '/') : observe5.path;
+    const xml = projectXml(armTarget('Other') + armTarget('Debug', '<uAC6>0</uAC6>'))
+        .replaceAll('</TargetCommonOption>', '<UseEnv>0</UseEnv><CreateBatchFile>0</CreateBatchFile>' +
+            '<SelectedForBatchBuild>1</SelectedForBatchBuild></TargetCommonOption>');
+    assert.equal(match(xml, { version: 'v5.06  update 6 (build 750)', path: `${normalizedPath}/./` })?.executable, armcc);
+    assert.equal(match(projectXml(armTarget('Debug', '<pCCUsed/><uAC6>1</uAC6>')), observe6)?.executable, armclang);
+    assert.equal(match(projectXml(armTarget('Debug', '')), observe6)?.executable, armclang);
+});
+
+test('incremental compiler requires both the full version and the exact absolute bin directory', async t => {
+    const { observe5, match } = await incrementalFixture(t);
+    const xml = projectXml(armTarget('Debug', '<uAC6>0</uAC6>'));
+    const mismatches = [
+        { version: observe5.version },
+        { ...observe5, version: 'V5.06 update 5 (build 750)' }, // Same numeric descriptor code.
+        { ...observe5, path: path.dirname(observe5.path) },
+        { ...observe5, path: path.resolve('Another', 'ARMCC', 'bin') },
+        { ...observe5, path: path.join('ARMCC', 'bin') },
+        { ...observe5, path: observe5.path.replace(/^[a-z]:/i, '') }
+    ];
+    if (process.platform !== 'win32') mismatches.pop();
+    for (const observation of mismatches) assert.equal(match(xml, observation), undefined, JSON.stringify(observation));
+});
+
+test('incremental compiler ignores explicit, unknown, or ambiguous native selection fields', async t => {
+    const { observe5, match } = await incrementalFixture(t);
+    for (const compiler of [
+        `<pCCUsed>${descriptor5}</pCCUsed><uAC6>0</uAC6>`,
+        `<pCCUsed>${descriptor5.replace('::ARMCC', '::.\\ARMCC')}</pCCUsed><uAC6>0</uAC6>`,
+        '<pCCUsed>0000000::V0.0::</pCCUsed><uAC6>0</uAC6>',
+        '<pCCUsed>unknown format</pCCUsed><uAC6>0</uAC6>',
+        `<pArmCC>${descriptor5}</pArmCC><uAC6>0</uAC6>`,
+        '<pCCUsed/><pCCUsed/><uAC6>0</uAC6>',
+        '<pCCUsed><Custom/></pCCUsed><uAC6>0</uAC6>',
+        '<pCCUsed><!-- Keep selection portable --></pCCUsed><uAC6>0</uAC6>',
+        '<uAC6>0</uAC6><uAC6>0</uAC6>',
+        '<uAC6>maybe</uAC6>',
+        '<uAC6>1</uAC6>'
+    ]) assert.equal(match(projectXml(armTarget('Debug', compiler)), observe5), undefined, compiler);
+});
+
+test('incremental compiler excludes overridden paths, batch-file output, and non-native targets', async t => {
+    const { observe5, match } = await incrementalFixture(t);
+    const xml = projectXml(armTarget('Debug', '<uAC6>0</uAC6>'));
+    for (const flags of [
+        '<UseEnv>1</UseEnv>',
+        '<UseEnv>0</UseEnv><UseEnv>0</UseEnv>',
+        '<BinPath>C:\\Custom Toolchain\\bin</BinPath>',
+        '<CreateBatchFile>1</CreateBatchFile>',
+        '<CreateBatchFile><Other/></CreateBatchFile>',
+        '<CreateBatchFile>0</CreateBatchFile><CreateBatchFile>0</CreateBatchFile>'
+    ]) assert.equal(match(xml.replace('</TargetCommonOption>', `${flags}</TargetCommonOption>`), observe5), undefined, flags);
+    assert.equal(match(xml.replace('ARM-ADS', 'ARM-GCC'), observe5), undefined);
+    assert.equal(match(xml, observe5, { name: 'Other', product: 'ARM' }), undefined);
+    assert.equal(match(xml, observe5, { name: 'Debug', product: 'C51' }), undefined);
+    assert.equal(match(projectXml(armTarget('Debug', '') + armTarget('Debug', '')), observe5), undefined);
+});
+
+test('incremental compiler does not propose a descriptor shared by distinct installation directories', async t => {
+    const { installation, observe6, match } = await incrementalFixture(t, { folder: 'ARMCLANG', version: 'V6.24' });
+    assert.equal(listKeilCompilers(installation).filter(candidate => candidate.compilerFolder === 'ARMCLANG').length, 1);
+    assert.equal(match(projectXml(armTarget('Debug', '<uAC6>1</uAC6>')), observe6), undefined);
+});
+
+test('incremental compiler treats same-name executables with unknown versions as possible conflicts', async t => {
+    const { installation, observe6, match } = await incrementalFixture(t, { folder: 'ARMCLANG', version: 'unknown' });
+    assert.equal(listKeilCompilers(installation).filter(candidate => candidate.compilerFolder === 'ARMCLANG').length, 1);
+    assert.equal(match(projectXml(armTarget('Debug', '<uAC6>1</uAC6>')), observe6), undefined);
+});
+
+test('incremental compiler distinguishes same-name executables with different known version codes', async t => {
+    const { armclang, observe6, match } = await incrementalFixture(t, { folder: 'ARMCLANG', version: 'V6.22' });
+    assert.equal(match(projectXml(armTarget('Debug', '<uAC6>1</uAC6>')), observe6)?.executable, armclang);
+});
+
+test('incremental compiler checks for a same-name toolchain in other known ARM roots', async t => {
+    const { incrementalBuildCompiler } = require('../out/src/incrementalBuildCompiler');
+    const files = await fixture(t);
+    const executable = await files.file('Keil/UV4/UV4.exe');
+    const observed = await files.file('Keil/Configured ARM/Compiler for project/bin/armclang.exe');
+    await files.file('Keil/ARM/Compiler for project/bin/armclang.exe');
+    await files.file('Keil/TOOLS.INI', '[ARMADS]\nPATH="Configured ARM"\n' +
+        'ARMCCPATH0="Compiler for project" ("V6.24")\n');
+    const installation = await readKeilInstallation(executable);
+    assert.deepEqual(listKeilCompilers(installation).map(candidate => candidate.executable), [observed]);
+    const xml = projectXml(armTarget('Debug', '<uAC6>1</uAC6>'));
+    assert.equal(incrementalBuildCompiler(installation, xml, { name: 'Debug', product: 'ARM' },
+        { version: 'V6.24', path: path.dirname(observed) }), undefined);
+});
+
+test('incremental compiler does not propose a registration that needs an absolute or nested descriptor', async t => {
+    const xml = projectXml(armTarget('Debug', '<uAC6>1</uAC6>'));
+    for (const absolute of [false, true]) {
+        const { installation, additional, match } = await incrementalFixture(t, { folder: 'External6', version: 'V6.24', absolute });
+        assert(listKeilCompilers(installation).some(candidate => candidate.executable === additional));
+        assert.equal(match(xml, { version: 'V6.24', path: path.dirname(additional) }), undefined);
+    }
+});

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveKeilPath } from './KeilProjectDocument';
 
 type Severity = 'error' | 'warning' | 'information';
@@ -31,12 +32,13 @@ const unlocatedPattern = /^(?:\*+\s*)?(?:fatal error|error|warning)(?:\s+[a-z]+\
 const nativeStopPattern = /^\*+\s*(?:Target .{1,240} uses ARM-Compiler .{1,120} which is not available\.|Build aborted\.)$/i;
 const legacyLinkerPattern = /^(?:\*+\s*)?(?:error|warning)\s+L\d+\s*:/i;
 const legacyContinuation = /^\s+(?:ADDRESS|FILE|FUNCTION|LENGTH|MODULE|SECTION|SEGMENT|SIZE|SPACE|SYMBOL)\s*:/i;
+const buildTotals = /^"[^"]+"\s+-\s+(\d+)\s+error(?:\(s\)|s)?,\s*(\d+)\s+warning(?:\(s\)|s)?\.?$/i;
 
 function boundedMessage(message: string) {
     return message.length <= messageLength ? message : `${message.slice(0, messageLength - 3)}...`;
 }
 
-function unlocatedHeadline(line: string) {
+export function unlocatedHeadline(line: string) {
     const headline = line.replace(diagnosticPrefix, '');
     return unlocatedPattern.test(headline) || nativeStopPattern.test(headline) ? headline : undefined;
 }
@@ -51,7 +53,33 @@ function nativeCompiler(line: string): BuildReport['compiler'] {
     return legacy ? { version: legacy[1] } : undefined;
 }
 
-function findDiagnostic(root: string, line: string): BuildDiagnostic | 'unlocated' | undefined {
+export function nativeCompilationSignature(log: string, target: string): string | undefined {
+    let compilerSeen = false;
+    let targetSeen = false;
+    let finished = false;
+    const units: string[] = [];
+    for (const raw of log.split(/\r\n|\r|\n/)) {
+        const line = raw.trim();
+        const compiler = nativeCompiler(line);
+        if (compiler) {
+            if (compilerSeen || !compiler.path) return;
+            compilerSeen = true;
+        }
+        const header = /^(build|rebuild)\s+target\s+(['"])(.+)\2$/i.exec(line);
+        if (header) {
+            if (targetSeen || finished || header[1].toLowerCase() !== 'build' || header[3] !== target) return;
+            targetSeen = true;
+        }
+        if (buildTotals.test(line)) finished = true;
+        if (!targetSeen || !compilerSeen || finished) continue;
+        const unit = /^(compiling|assembling)\s+(.+?)\s*\.{3}$/i.exec(line);
+        const name = unit?.[2].trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/');
+        if (unit && name) units.push(`${unit[1].toLowerCase()}:${name}`);
+    }
+    if (units.length) return createHash('sha256').update(JSON.stringify(units.sort())).digest('hex');
+}
+
+export function findDiagnostic(root: string, line: string): BuildDiagnostic | 'unlocated' | undefined {
     let file, location, column, severity, code, message;
     const armcc = /^"([^"]+)",\s*line\s+(\d+):\s*(error|warning|remark|note):\s*(?:#([^\s:]+):\s*)?(.+)$/i.exec(line);
     const clang = /^(.+?):(\d+)(?::(\d+))?:\s*(fatal error|error|warning|note):\s*(.+?)(?:\s+\[(-W[^\]]+)\])?$/i.exec(line);
@@ -108,7 +136,7 @@ export function parseBuildLog(root: string, log: string): BuildReport {
             }
         }
         compiler ??= nativeCompiler(line);
-        totals = /^"[^"]+"\s+-\s+(\d+)\s+error(?:\(s\)|s)?,\s*(\d+)\s+warning(?:\(s\)|s)?\.?$/i.exec(line) ?? totals;
+        totals = buildTotals.exec(line) ?? totals;
         const arm = /^\s*Program Size:\s*Code=(\d+)\s+RO-data=(\d+)\s+RW-data=(\d+)\s+ZI-data=(\d+)/i.exec(line);
         const legacy = /^Program Size:\s*data=(\d+(?:\.\d+)?)(?:\s+edata\+hdata=(\d+))?\s+xdata=(\d+)(?:\s+const=(\d+))?\s+code=(\d+)/i.exec(line);
         if (arm) {

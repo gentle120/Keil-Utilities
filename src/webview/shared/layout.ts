@@ -20,13 +20,15 @@ export interface NavItem {
     count?: string;
 }
 
-/** App shell: fixed left navigation + scrolling content column. The host app
- *  owns the active page; the shell only renders and reports selection. */
+/** App shell: top navigation above scrolling content. */
 @customElement('ku-app-shell')
 export class KuAppShell extends KuLitElement {
     @property() heading = '';
+    /** Accessible name for the page tab list (not the project name). */
+    @property() navLabel = '';
     @property({ attribute: false }) pages: NavItem[] = [];
     @property() active = '';
+    @property({ type: Boolean }) workbench = false;
     @property({ attribute: false }) content?: TemplateResult;
     /** Flush content: no padding/scroll — the child manages its own layout
      *  (used by the settings panel's scroll area + fixed save bar). */
@@ -73,30 +75,42 @@ export class KuAppShell extends KuLitElement {
     }
 
     override render(): TemplateResult {
+        const activeId = this.pages.some(page => page.id === this.active)
+            ? this.active
+            : this.pages[0]?.id ?? '';
         return html`
-            <div class="ku-layout">
-                <nav class="ku-sidebar" aria-label=${this.heading}>
-                    ${this.heading ? html`<p class="ku-sidebar-heading" title=${this.heading}>${this.heading}</p>` : nothing}
-                    <ul class="ku-nav" role="tablist" aria-orientation="vertical">
-                        ${this.pages.map(page => html`
-                            <li
-                                class="ku-nav-item"
-                                role="tab"
-                                tabindex=${this.active === page.id ? '0' : '-1'}
-                                aria-selected=${this.active === page.id ? 'true' : 'false'}
-                                data-page-id=${page.id}
-                                @click=${() => this.select(page.id)}
-                                @keydown=${(event: KeyboardEvent) => this.onKeydown(event, page.id)}
-                            >
-                                ${page.icon ? html`<span class="codicon ${page.icon}" aria-hidden="true"></span>` : nothing}
-                                ${page.label}
-                                ${page.busy ? html`<span class="codicon codicon-loading codicon-modifier-spin ku-nav-busy" aria-hidden="true"></span>` : nothing}
-                                ${page.count ? html`<span class="ku-nav-count">${page.count}</span>` : nothing}
-                            </li>
-                        `)}
-                    </ul>
-                </nav>
-                <main class="ku-content${this.flush ? ' ku-content-flush' : ''}" role="tabpanel">${this.content}</main>
+            <div class="ku-layout${this.workbench ? ' ku-workbench' : ''}">
+                <header class="ku-topbar">
+                    <div class="ku-topbar-brand">
+                        ${this.heading ? html`<p class="ku-topbar-heading" title=${this.heading}>${this.heading}</p>` : nothing}
+                    </div>
+                    <nav class="ku-topnav" aria-label=${this.navLabel || this.heading || 'Pages'}>
+                        <ul class="ku-nav" role="tablist" aria-orientation="horizontal">
+                            ${this.pages.map(page => html`
+                                <li
+                                    class="ku-nav-item"
+                                    role="tab"
+                                    id="ku-tab-${page.id}"
+                                    tabindex=${activeId === page.id ? '0' : '-1'}
+                                    aria-selected=${activeId === page.id ? 'true' : 'false'}
+                                    aria-controls="ku-panel-active"
+                                    data-page-id=${page.id}
+                                    @click=${() => this.select(page.id)}
+                                    @keydown=${(event: KeyboardEvent) => this.onKeydown(event, page.id)}
+                                >
+                                    ${page.icon ? html`<span class="codicon ${page.icon}" aria-hidden="true"></span>` : nothing}
+                                    <span class="ku-nav-label">${page.label}</span>
+                                    ${page.busy ? html`<span class="codicon codicon-loading codicon-modifier-spin ku-nav-busy" aria-hidden="true"></span>` : nothing}
+                                    ${page.count ? html`<span class="ku-nav-count">${page.count}</span>` : nothing}
+                                </li>
+                            `)}
+                        </ul>
+                    </nav>
+                </header>
+                <main class="ku-content${this.flush ? ' ku-content-flush' : ''}" role="tabpanel"
+                    id="ku-panel-active"
+                    aria-labelledby=${activeId ? `ku-tab-${activeId}` : nothing}
+                    tabindex="0">${this.content}</main>
             </div>
         `;
     }
@@ -110,7 +124,7 @@ const PILL_CLASS: Record<PillTone, string> = {
     err: 'status-error',
     busy: 'status-info',
     info: 'status-info',
-    muted: 'status-info'
+    muted: 'status-muted'
 };
 
 /** Header status pill with a leading dot (styles in components.css). */

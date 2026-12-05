@@ -1,24 +1,34 @@
 # Keil Utility 前端优化方案（参考 Zephyr IDE 与 EIDE）
 
-> 状态：M0–M6 已实现（M7 功能补强未做）· 实现说明见 `frontend-architecture.md`
+> 状态：M0–M6 与 M7 的 UI 部分已实现（2026-12-05）· 实现说明见 `frontend-architecture.md`
 > 参考项目：`D:/Desktop/tools/keil plugin/zephyr-ide`（Apache-2.0，主参考）、
 > `D:/Desktop/tools/keil plugin/eide`（MIT，辅参考）
 > 目标工程：`D:/Desktop/tools/keil plugin/keil utility`
+>
+> 2026-12-05 收口：四面板统一为顶部 tab；修复 `ku-*-app` 未撑满导致的内容区宽度丢失；
+> 烧录页补齐主操作并把“需先编译/探针占用”翻译成可执行原因；输出页更名“工具/日志与工具”；
+> 内存页 tab、树、旭日图与报告诊断列表补齐键盘/ARIA；360px 窄窗冒烟通过。
+>
+> 2026-12-05 三面板收口：仿真配置改为「结论条 + 7:5 驾驶舱」，目标配置新增「概览」首 tab
+> 并改为显式保存，构建报告改为「结论条 + 双列仪表盘」并新增重新编译动作；F0–F3 已完成，
+> 详见 `frontend-architecture.md` 的「三面板工作台」。
 
 ---
 
 ## 1. 结论摘要
 
 把 keil utility 的 4 个 webview 面板，从「手写 DOM + 内联字符串 HTML」迁移到 **Lit 3 + @vscode-elements + codicon**，
-布局统一为 **左侧固定导航栏 + 右侧内容区**（与 Zephyr IDE Dashboard 同构）。
+布局统一为 **顶部导航 + 单列内容区**。Zephyr 的 200px 左侧栏在其 dashboard 里成立，但 Keil 的
+烧录/设置页是宽度敏感的表单，侧栏会直接吃掉内容宽度；截图里的裁切正是这一矛盾的极端表现。
+因此保留 Zephyr 的卡片、间距和顶部品牌区，把导航改为横向 tab。
 
-设计语言以 **zephyr-ide** 为主参考（前端栈与两栏布局），**EIDE** 为辅参考（工程树信息分层、
+设计语言以 **zephyr-ide** 为主参考（前端栈、卡片与内容区组织），**EIDE** 为辅参考（工程树信息分层、
 主题映射、桥接协议与工具链交互）。EIDE 的 Vue/Naive UI 栈不引入，只借鉴其设计模式。
 
 | 决策项 | 结论 |
 | --- | --- |
 | 技术栈 | 引入 `lit`、`@vscode-elements/elements`、`@vscode/codicons`；webview 改用 esbuild 打包 |
-| 布局 | 全部 4 个面板改为左导航 + 右内容；原有 tab 一一映射为导航项，信息架构不变 |
+| 布局 | 全部 4 个面板改为顶部 tab + 单列内容；原有 tab 一一映射为导航项，窄窗不隐藏页面 |
 | 覆盖范围 | 构建报告 / 仿真配置 / 环境检查 / Target 设置（4 个面板全量） |
 | 参考项目 | zephyr-ide（主：前端栈 + 两栏布局）、EIDE（辅：信息分层 + 交互模式） |
 | 风险控制 | 分 7 个阶段，每阶段独立可验收、可回退；Target 设置用「逻辑抽离 + 视图重写」而非整段重写 |
@@ -53,7 +63,7 @@
 
 | 能力 | 位置 | 说明 |
 | --- | --- | --- |
-| **两栏布局** | `dashboard-panel.css` 的 .dashboard-layout / .dashboard-sidebar / .dashboard-content | 侧栏 200px 固定且独立滚动，内容区 flex:1 独立滚动；body overflow:hidden 避免双滚动条 |
+| **内容区与卡片** | `dashboard-panel.css` 的 .dashboard-content / 卡片间距 | `flex:1` 独立滚动、20/28/32 内容内边距、卡片层级；body overflow:hidden 避免双滚动条。侧栏本身不照搬 |
 | **左导航语义化** | `dashboard-app.ts` 的 PAGES + .dashboard-nav-item | role=tablist + role=tab + aria-selected，支持上下键导航、aria-orientation=vertical |
 | **细粒度响应式状态** | `dashboard-app.ts` 的 @state 切片 | 每个数据切片独立 @state，只有受影响组件重渲染；内存刷新不会重置用户当前的旭日图焦点 |
 | **Light DOM 渲染** | `webview_shared/lit-base.ts` 的 createRenderRoot 返回 this | 外部 CSS 依然作用于组件内容，无需 Shadow DOM 样式注入 |
@@ -476,9 +486,10 @@ npm run test:ui      # report / flash / target 三组 playwright 冒烟
 ### 6.2 人工走查
 
 - 4 个面板在暗色 / 亮色 / 高对比三种主题下均无错位、无不可读文字。
-- 侧栏与内容区独立滚动，页面无横向溢出条。
-- 左导航支持鼠标点击与上下键 / Enter / Space 键盘操作，选中态有 aria-selected。
-- 窄侧栏（< 820px）下布局正常降级。
+- 顶部栏固定、内容区独立滚动，页面无横向溢出条。
+- 顶部 tab 支持鼠标点击与左右方向键 / Home / End / Enter / Space，选中态有 aria-selected，
+  tab 与 tabpanel 通过 aria-controls / aria-labelledby 关联。
+- ≤ 720px 隐藏工程名和图标、tab 等分；360px 下全部页面仍可见，不靠横向滚动藏页面。
 - 全屏 / 窄窗来回切换 3 次，面板无错乱（保留 retainContextWhenHidden 行为）。
 
 ### 6.3 许可证合规
@@ -510,11 +521,10 @@ M2 是模式验证点：若 M2 暴露出布局或状态方案的根本问题，�
 
 ## 8. 待确认事项
 
-1. **codicon 引入方式**：直接引用 `node_modules/@vscode/codicons/dist/codicon.css`（zephyr 做法，需把 node_modules 纳入 vsix）
-   还是构建期拷进 `out/webview/assets/`（本方案默认，vsix 更干净）。
-   *注意：`@vscode/codicons` 的 LICENSE 需在安装后核对并归档，本方案不预设其授权类型。*
-2. **内存旭日图**：本方案保留 keil 现有手写 SVG 实现，不引入 d3（zephyr 用 d3-hierarchy/d3-shape）。
-   若追求与 zephyr 完全一致的视觉与交互，需追加 d3 依赖，工作量增加约 1 天。
+1. ~~**codicon 引入方式**~~：**已确认**。构建期拷进 `out/webview/assets/`，`@vscode/codicons` 的 LICENSE
+   已归档；vsix 不携带整个 `node_modules`。
+2. ~~**内存旭日图**~~：**已确认**。保留手写 SVG，不引入 d3；已补 `role=group`、数据摘要
+   `aria-label` 与方向键 / Home / End / Enter / Space 的扇区切换。
 3. ~~**环境检查的分组维度**~~：**已确认**。按 `environmentDiagnostics.ts` 现有的 `kind` 分组：
    Keil(uv4) / 编译器(compiler) / Python(python) / 调试器(gdb) / 烧录工具(openocd、jlink、pyocd)。
 4. **M7 栈用量 / 调用图**：是否投入做这一块。它依赖 Keil 是否能导出调用栈数据，

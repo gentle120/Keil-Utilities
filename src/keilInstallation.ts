@@ -2,7 +2,7 @@ import { execFile } from 'child_process';
 import { readFileSync, statSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, win32 } from 'path';
-import { KeilProduct, KeilTarget, resolveKeilPath } from './KeilProjectDocument';
+import { keilPathKey, KeilProduct, KeilTarget, resolveKeilPath } from './KeilProjectDocument';
 import { isCompilerFolder, KeilCompilerSelection, nativeArmCompilerVersion } from './compilerSelection';
 import type { EditorEnvironment } from './intellisense';
 import { decodeKeilXml } from './keilXml';
@@ -165,6 +165,7 @@ interface ArmCompilerLocation {
     directory: string;
     version?: string;
     source: 'TOOLS.INI' | 'standard';
+    requiresExplicitPath?: boolean;
 }
 
 function armCompilerLocations(installation: KeilInstallation): ArmCompilerLocation[] {
@@ -177,7 +178,8 @@ function armCompilerLocations(installation: KeilInstallation): ArmCompilerLocati
             locations.push({
                 directory: resolveKeilPath(base, registration.path),
                 version: registration.version,
-                source: 'TOOLS.INI'
+                source: 'TOOLS.INI',
+                requiresExplicitPath: !isCompilerFolder(registration.path.replace(/^\.[\\/]/, ''))
             });
         }
     }
@@ -216,6 +218,10 @@ function compilerVersion(location: ArmCompilerLocation, toolchain: 'AC5' | 'AC6'
     return parsed && parsed.toolchain === toolchain ? parsed : undefined;
 }
 
+function armCompilerExecutable(directory: string, toolchain: 'AC5' | 'AC6'): string {
+    return join(directory, 'bin', toolchain === 'AC6' ? 'armclang.exe' : 'armcc.exe');
+}
+
 export function listKeilCompilers(installation: KeilInstallation, product: KeilProduct = 'ARM'): KeilCompilerCandidate[] {
     // Legacy compiler versions belong to the installation, not an individual native target.
     if (product !== 'ARM') return [];
@@ -225,7 +231,7 @@ export function listKeilCompilers(installation: KeilInstallation, product: KeilP
         const compilerFolder = basename(normalize(location.directory));
         if (!isCompilerFolder(compilerFolder)) continue;
         for (const toolchain of ['AC5', 'AC6'] as const) {
-            const executable = join(location.directory, 'bin', toolchain === 'AC6' ? 'armclang.exe' : 'armcc.exe');
+            const executable = armCompilerExecutable(location.directory, toolchain);
             if (!toolchainStat(executable)?.isFile()) continue;
             const version = compilerVersion(location, toolchain);
             if (!version) continue;
@@ -236,6 +242,41 @@ export function listKeilCompilers(installation: KeilInstallation, product: KeilP
         }
     }
     return candidates;
+}
+
+export function findObservedArmCompiler(installation: KeilInstallation,
+    observed: Omit<KeilCompilerSelection, 'compilerFolder'>, bin: string): KeilCompilerCandidate | undefined {
+    // Drive-relative and current-drive-rooted paths do not identify one installation.
+    const absolute = process.platform === 'win32'
+        ? /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/i.test(bin) : isAbsolute(bin);
+    if (!absolute || /["<>|*?\u0000-\u001f\u007f]/.test(bin) || /^[\\/]{2}\.[\\/]/.test(bin)) return;
+    const binKey = keilPathKey(bin);
+    const locations = armCompilerLocations(installation);
+    const location = locations.find(candidate => keilPathKey(join(candidate.directory, 'bin')) === binKey);
+    if (!location || location.requiresExplicitPath) return;
+    const compilerFolder = basename(location.directory);
+    if (!isCompilerFolder(compilerFolder)) return;
+    const executable = armCompilerExecutable(location.directory, observed.toolchain);
+    if (!toolchainStat(executable)?.isFile()) return;
+    const version = compilerVersion(location, observed.toolchain);
+    const versionKey = (version: string) => version.replace(/[ \t]+/g, ' ').toLowerCase();
+    if (!version || version.versionCode !== observed.versionCode || versionKey(version.version) !== versionKey(observed.version)) return;
+
+    // A bare folder descriptor can also name a compiler under another known ARM root.
+    const sameName = new Map(locations.filter(other => basename(other.directory).toLowerCase() === compilerFolder.toLowerCase())
+        .map(other => [keilPathKey(other.directory), other]));
+    for (const base of toolchainBasePaths(installation, 'ARM')) {
+        const directory = join(base, compilerFolder);
+        const key = keilPathKey(directory);
+        if (!sameName.has(key)) sameName.set(key, { directory, source: 'standard' });
+    }
+    for (const [key, other] of sameName) {
+        if (key === keilPathKey(location.directory)) continue;
+        if (!toolchainStat(armCompilerExecutable(other.directory, observed.toolchain))?.isFile()) continue;
+        const otherVersion = compilerVersion(other, observed.toolchain);
+        if (!otherVersion || otherVersion.versionCode === version.versionCode) return;
+    }
+    return { ...version, compilerFolder, directory: location.directory, executable, source: location.source };
 }
 
 export function toolchainEnvironment(installation: KeilInstallation,

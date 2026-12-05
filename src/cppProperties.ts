@@ -7,9 +7,10 @@ import * as vscode from 'vscode';
 
 const cppProfile = 'Keil Utility';
 const runnerInclude = '${workspaceFolder}/**';
+export const cppWorkspaceFolderVariable = 'keilUtilityWorkspaceFolder';
 const generatedFields = new Set([
     'name', 'configurationProvider', 'includePath', 'defines', 'compilerPath', 'compilerArgs', 'forcedInclude',
-    'intelliSenseMode', 'cStandard', 'cppStandard', 'browse'
+    'intelliSenseMode', 'cStandard', 'cppStandard', 'browse', 'customConfigurationVariables'
 ]);
 
 export type CppProfile = Record<string, unknown>;
@@ -67,6 +68,11 @@ function parseConfigurations(text: string) {
 function isKeilProfile(entry: CppProfile | null, provider: string): entry is CppProfile & { name: string } {
     if (!entry || typeof entry.name !== 'string' || !/^Keil Utility(?: \(\d+\))?$/.test(entry.name)) return false;
     if (entry.configurationProvider !== undefined && entry.configurationProvider !== provider) return false;
+    const variables = entry.customConfigurationVariables;
+    if (variables !== undefined && (!variables || typeof variables !== 'object' || Array.isArray(variables) ||
+        Object.keys(variables).length !== 1 || typeof (variables as Record<string, unknown>)[cppWorkspaceFolderVariable] !== 'string')) {
+        return false;
+    }
     const { includePath, defines, compilerPath, cStandard, cppStandard, browse } = entry;
     const options = browse as Record<string, unknown> | undefined;
     // A user can select this provider on any profile, even one with the same name.
@@ -163,10 +169,36 @@ function insertEntry(text: string, entry: string | CppProfile, first = false) {
     return applyEdits(text, [...edits, { offset, length: 0, content }]);
 }
 
+function promoteManagedConfiguration(text: string, provider: string) {
+    const parsed = parseConfigurations(text);
+    if (!parsed) return text;
+    const index = parsed.configurations.findIndex(entry => isKeilProfile(entry, provider));
+    if (index <= 0) return text;
+    const node = parsed.nodes[index];
+    const raw = text.slice(node.offset, node.offset + node.length);
+    return insertEntry(removeEntries(text, parsed.nodes, new Set([index])), raw, true);
+}
+
+function updateEntry(text: string, index: number, entry: CppProfile, options: { formattingOptions: { tabSize: number; insertSpaces: boolean; eol: string } }) {
+    let updated = text;
+    let current = parseConfigurations(updated)?.configurations[index];
+    if (!current) return updated;
+    for (const key of Object.keys(current)) {
+        if (Object.prototype.hasOwnProperty.call(entry, key)) continue;
+        updated = applyEdits(updated, modify(updated, ['configurations', index, key], undefined, options));
+    }
+    for (const [key, value] of Object.entries(entry)) {
+        current = parseConfigurations(updated)?.configurations[index];
+        if (current && isDeepStrictEqual(current[key], value)) continue;
+        updated = applyEdits(updated, modify(updated, ['configurations', index, key], value, options));
+    }
+    return updated;
+}
+
 export async function writeCppProperties(folder: vscode.Uri, provider: string, profile?: CppProfile,
     originals: readonly CppProfile[] = [], {
-        onlyIfMissing = false, isCurrent = () => true, embedProvider = true
-    }: { onlyIfMissing?: boolean; isCurrent?: () => boolean; embedProvider?: boolean } = {}): Promise<string | undefined> {
+        onlyIfMissing = false, isCurrent = () => true, embedProvider = true, promoteManagedToFirst = false
+    }: { onlyIfMissing?: boolean; isCurrent?: () => boolean; embedProvider?: boolean; promoteManagedToFirst?: boolean } = {}): Promise<string | undefined> {
     const directory = vscode.Uri.joinPath(folder, '.vscode');
     const uri = cppPropertiesUri(folder);
     const bytes = await readProperties(uri);
@@ -174,8 +206,9 @@ export async function writeCppProperties(folder: vscode.Uri, provider: string, p
     if (!bytes && !profile) return;
     const original = bytes?.toString('utf8') ?? '{\n    "configurations": [],\n    "version": 4\n}\n';
     const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
-    const text = bom ? original.slice(1) : original;
-    const parsed = parseConfigurations(text);
+    const originalText = bom ? original.slice(1) : original;
+    let text = originalText;
+    let parsed = parseConfigurations(text);
     if (!parsed) throw new Error(`Invalid C/C++ configuration file: ${uri.fsPath}`);
     const { nodes, configurations } = parsed;
     const managed = configurations.flatMap((entry, index) => isKeilProfile(entry, provider) ? [index] : []);
@@ -203,7 +236,6 @@ export async function writeCppProperties(folder: vscode.Uri, provider: string, p
     if (typeof promote === 'number') removed.add(promote);
 
     const options = { formattingOptions: { tabSize: 4, insertSpaces: true, eol: text.includes('\r\n') ? '\r\n' : '\n' } };
-    const rawEntry = (position: number) => text.slice(nodes[position].offset, nodes[position].offset + nodes[position].length);
     let name: string | undefined;
     let entry: CppProfile | undefined;
     if (profile) {
@@ -218,21 +250,26 @@ export async function writeCppProperties(folder: vscode.Uri, provider: string, p
         }
         entry = { name, ...(embedProvider ? { configurationProvider: provider } : {}), ...profile };
     }
-    const keep = !!entry && index >= 0 && !external.some(position => position > index && !removed.has(position));
-    if (index >= 0 && !keep) removed.add(index);
-    let updated = removeEntries(text, nodes, removed);
+    const keep = !!entry && index >= 0 &&
+        (promoteManagedToFirst || !external.some(position => position > index && !removed.has(position)));
     const unchanged = !!entry && isDeepStrictEqual(configurations[index], entry);
-    if (entry && keep && !unchanged) {
-        const position = index - [...removed].filter(position => position < index).length;
-        updated = applyEdits(updated, modify(updated, ['configurations', position], entry, options));
+    if (entry && index >= 0 && !unchanged) {
+        text = updateEntry(text, index, entry, options);
+        parsed = parseConfigurations(text);
+        if (!parsed) throw new Error(`Could not update C/C++ configuration file: ${uri.fsPath}`);
     }
+    const rawEntry = (position: number) => text.slice(parsed!.nodes[position].offset,
+        parsed!.nodes[position].offset + parsed!.nodes[position].length);
+    if (index >= 0 && !keep) removed.add(index);
+    let updated = removeEntries(text, parsed.nodes, removed);
     if (typeof promote === 'number') updated = insertEntry(updated, rawEntry(promote), true);
     else if (guard) updated = insertEntry(updated, guard, true);
-    if (entry && !keep) updated = insertEntry(updated, unchanged ? rawEntry(index) : entry);
+    if (entry && !keep) updated = insertEntry(updated, index >= 0 ? rawEntry(index) : entry);
     else if (!entry && !external.length && !guard) {
         updated = insertEntry(updated, { name: process.platform === 'win32' ? 'Win32' : process.platform === 'darwin' ? 'Mac' : 'Linux' });
     }
-    if (updated === text) return name;
+    if (entry && promoteManagedToFirst && !guard) updated = promoteManagedConfiguration(updated, provider);
+    if (updated === originalText) return name;
     if (!parseConfigurations(updated)) throw new Error(`Could not update C/C++ configuration file: ${uri.fsPath}`);
     const temporary = vscode.Uri.joinPath(directory, `.keil-utility-${randomUUID()}.tmp`);
     if (isDirty(uri)) throw new Error(`Unsaved C/C++ configuration: ${uri.fsPath}`);

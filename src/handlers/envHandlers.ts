@@ -16,7 +16,7 @@ export interface EnvironmentHost {
     extensionRoot: string;
     flashProfile(): FlashProfile;
     selectedTarget(): { projectPath: string; device?: string } | undefined;
-    isChipDetecting(): boolean;
+    tryBeginChipDetection(): (() => void) | undefined;
     patchChipState(state: ChipProbeState): void;
     logError(error: unknown): void;
     autoDetectFlashTools(): Promise<void>;
@@ -59,9 +59,10 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
             await vscode.commands.executeCommand('workbench.action.openSettings', `keilUtility.${setting}`);
         },
         detectAnyChip: async () => {
-            if (host.isChipDetecting()) return false;
-            host.patchChipState({ detecting: true, error: undefined });
+            const release = host.tryBeginChipDetection();
+            if (!release) return false;
             try {
+                host.patchChipState({ detecting: true, error: undefined });
                 const stored = host.flashProfile();
                 const selected = host.selectedTarget();
                 const profile: FlashProfile = stored.backend === 'openocd' ? stored : {
@@ -81,7 +82,11 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
                 host.logError(error);
                 host.patchChipState({ error: error instanceof Error ? error.message : host.t('chipDetectFailed') });
             } finally {
-                host.patchChipState({ detecting: false });
+                try {
+                    host.patchChipState({ detecting: false });
+                } finally {
+                    release();
+                }
             }
             return true;
         },
@@ -90,14 +95,25 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
             const profile = selected ? host.flashProfile() : undefined;
             if (!selected || !profile) return false;
             if (profile.backend !== 'openocd') { void vscode.window.showWarningMessage(host.t('chipDetectOpenOcdOnly')); return false; }
+            const release = host.tryBeginChipDetection();
+            if (!release) return false;
             try {
+                host.patchChipState({ detecting: true, error: undefined });
                 const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '');
                 const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: host.t('chipDetecting') },
                     () => detectChip({ backend: 'openocd', profile, cwd: dirname(selected.projectPath), device: selected.device, configuredPath: configured }));
                 if (found.family) void vscode.window.showInformationMessage(host.t('chipDetected', found.family));
                 else void vscode.window.showWarningMessage(host.t('chipDetectFailed'));
+                return true;
             } catch (error) {
                 void vscode.window.showErrorMessage(host.t('chipDetectFailed') + ' ' + (error instanceof Error ? error.message : ''));
+                return false;
+            } finally {
+                try {
+                    host.patchChipState({ detecting: false });
+                } finally {
+                    release();
+                }
             }
         },
     };

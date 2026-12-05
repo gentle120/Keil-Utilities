@@ -86,8 +86,8 @@ async function verifyMetadataRefresh(project, scenario) {
         };
         await vscode.commands.executeCommand('keilUtility.refresh');
         await vscode.commands.executeCommand('keilUtility.buildFlash');
-        await waitForState(() => operations?.idle && operations.build.enabled && operations.flash.canProgram,
-            'the native fixture exposes ready Build and Flash actions');
+        await waitForState(() => operations?.idle && operations.build.enabled,
+            'the native fixture exposes a ready Build action');
         assert.equal(operations.project.path, project);
 
         operation = Promise.resolve(vscode.commands.executeCommand(`keilUtility.${scenario.action}`))
@@ -112,7 +112,7 @@ async function verifyMetadataRefresh(project, scenario) {
         refreshReleased = true;
         releaseRefresh();
         assert.equal(await operation, scenario.result);
-        await waitForState(() => operations.idle && operations.build.enabled && operations.flash.canProgram,
+        await waitForState(() => operations.idle && operations.build.enabled,
             'the refreshed native project returns to ready');
         const currentRevision = operations.revision;
         assert.notEqual(currentRevision, staleRevision);

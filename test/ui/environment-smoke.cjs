@@ -23,7 +23,8 @@ const fixture = {
         { id: 'python', label: 'Python', kind: 'python', status: 'missing', detail: 'python not found', action: 'keilUtility.pythonSettings' },
         { id: 'pyocd', label: 'pyOCD', kind: 'pyocd', status: 'unchecked', detail: 'Python unavailable' },
         { id: 'arm-none-eabi-gdb', label: 'Arm GNU Debugger', kind: 'gdb', status: 'ready', path: 'C:/tools/gdb.exe', version: '13.2' },
-        { id: 'flash-openocd-server', label: 'OpenOCD (Flash)', kind: 'openocd', status: 'error', detail: 'open failed', action: 'keilUtility.flashToolSettings' },
+        { id: 'flash-openocd-server', label: 'OpenOCD (Flash)', kind: 'openocd', status: 'error', path: 'C:/tools/openocd.exe',
+            detail: 'The tool check timed out.', action: 'keilUtility.openocdPath' },
         { id: 'cortex-debug', label: 'Cortex-Debug', kind: 'gdb', status: 'ready', version: '1.12.1' }
     ]
 };
@@ -74,6 +75,8 @@ const fixture = {
         });
     });
     await page.goto(`${origin}/__env__.html`, { waitUntil: 'load' });
+    const topHeading = page.locator('.ku-topbar-heading');
+    const loadingTitle = await topHeading.textContent();
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
     await page.waitForSelector('.ku-env-row');
 
@@ -87,6 +90,8 @@ const fixture = {
     // Group page filters rows and shows the group count badge.
     await page.click('.ku-nav-item[data-page-id="debugger"]');
     await page.waitForSelector('.ku-env-row');
+    assert.deepEqual([loadingTitle, await topHeading.textContent()], ['工具链环境', '工具链环境'],
+        'the localized environment navigation title remains fixed when a tool group is selected');
     assert.equal(await page.locator('.ku-env-row').count(), 2, 'debugger group shows gdb + cortex-debug');
     const count = await page.locator('.ku-nav-item[data-page-id="debugger"] .ku-nav-count').textContent();
     assert.equal(count, '2/2', 'debugger group count badge');
@@ -100,6 +105,23 @@ const fixture = {
     assert.ok(posted.some(m => m.type === 'command' && m.command === 'keilUtility.pythonSettings'), 'fix command posted');
     assert.ok(posted.some(m => m.type === 'refresh'), 'recheck posted');
     assert.ok(posted.some(m => m.type === 'ready'), 'ready handshake');
+
+    await page.click('.ku-nav-item[data-page-id="flash"]');
+    const openOcd = page.locator('.ku-env-row').filter({ hasText: 'OpenOCD (Flash)' });
+    const pathVisible = await openOcd.getByText('C:/tools/openocd.exe').isVisible();
+    const detailVisible = await openOcd.getByText('The tool check timed out.').isVisible();
+
+    await page.click('.ku-nav-item[data-page-id="debugger"]');
+    const remaining = fixture.rows.filter(row => row.kind !== 'gdb');
+    await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), { ...fixture, rows: remaining });
+    await page.waitForSelector('.ku-nav-item[data-page-id="debugger"]', { state: 'detached' });
+    assert.deepEqual({
+        pathVisible, detailVisible,
+        overviewSelected: await page.locator('.ku-nav-item[data-page-id="overview"]').getAttribute('aria-selected'),
+        overviewRowCount: await page.locator('.ku-env-row').count()
+    }, {
+        pathVisible: true, detailVisible: true, overviewSelected: 'true', overviewRowCount: 5
+    }, 'tool errors stay visible and a removed group falls back to the Overview content');
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 0, `horizontal overflow ${overflow}px`);

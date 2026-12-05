@@ -2,6 +2,7 @@
 .gitignore
 .vscode/**
 .vscode-test/**
+compile-probe.log
 dist/**
 **/*.vsix
 scripts/**

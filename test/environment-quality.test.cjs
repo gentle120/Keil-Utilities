@@ -52,7 +52,7 @@ function debugHost(options = {}) {
         extensions: { getExtension: id => id === 'marus25.cortex-debug' ? {} : undefined },
         workspace: {
             getWorkspaceFolder: () => folder,
-            getConfiguration: () => ({ inspect: () => ({ workspaceValue: entries }) }),
+            getConfiguration: () => ({ get: (_key, fallback) => fallback, inspect: () => ({ workspaceValue: entries }) }),
             fs: { stat: async uri => {
                 if (!available.has(uri.fsPath)) throw Object.assign(new Error('Missing'), { code: 'ENOENT' });
                 return { type: 1 };
@@ -94,8 +94,11 @@ function debugHost(options = {}) {
     };
     const projectCommands = loadWithHost('../out/src/projectCommands', { vscode });
     const debugExport = loadWithHost('../out/src/debugExport', { vscode });
+    const flashCommands = loadWithHost('../out/src/flashCommands', { vscode });
+    const flashConfiguration = loadWithHost('../out/src/flashConfiguration', { vscode });
     const debug = loadWithHost('../out/src/cortexDebug', {
-        vscode, './projectCommands': projectCommands, './debugExport': debugExport
+        vscode, './projectCommands': projectCommands, './debugExport': debugExport,
+        './flashCommands': flashCommands, './flashConfiguration': flashConfiguration
     });
     const state = { get: key => saved.get(key), update: async (key, value) => saved.set(key, value) };
     const t = (key, value) => value === undefined ? key : `${key}:${value}`;
@@ -132,6 +135,91 @@ test('Python linkage follows native and virtual-environment console script locat
         server: 'pyocd', targetName: 'Debug', cwd: '/Board', executable: '/Board/Board.axf',
         targetId: 'stm32f103c8', python: 'python'
     }), /absolute/i);
+});
+
+function chipHandlerFixture(options = {}) {
+    const calls = [];
+    const vscode = {
+        ProgressLocation: { Notification: 1 },
+        workspace: {
+            isTrusted: options.trusted ?? true,
+            getConfiguration: () => ({ get: () => '' })
+        },
+        window: {
+            withProgress: async (_options, action) => action(),
+            showInformationMessage: async () => undefined,
+            showWarningMessage: async () => undefined,
+            showErrorMessage: async () => undefined
+        }
+    };
+    let releaseDetection;
+    let started;
+    const detectionStarted = new Promise(resolve => { started = resolve; });
+    const handlersModule = loadWithHost('../out/src/handlers/envHandlers', {
+        vscode,
+        '../chipDetect': {
+            detectChip: async input => {
+                calls.push(input);
+                started();
+                if (options.hold && calls.length === 1) {
+                    await new Promise(resolve => { releaseDetection = resolve; });
+                }
+                return { family: 'STM32' };
+            }
+        }
+    });
+    let leased = false;
+    let blocked = !!options.blocked;
+    const host = {
+        t: key => key,
+        extensionRoot: 'D:/extension',
+        flashProfile: () => ({ backend: 'openocd', adapter: 'stlink' }),
+        selectedTarget: () => ({ projectPath: 'D:/board/Board.uvprojx', device: 'STM32F103' }),
+        tryBeginChipDetection: () => {
+            if (!vscode.workspace.isTrusted || blocked || leased) return undefined;
+            leased = true;
+            return () => { leased = false; };
+        },
+        patchChipState: () => {},
+        logError: () => {},
+        autoDetectFlashTools: async () => {}
+    };
+    return {
+        handlers: handlersModule.createEnvironmentHandlers(host),
+        calls,
+        detectionStarted,
+        release: () => releaseDetection?.(),
+        setTrusted: value => { vscode.workspace.isTrusted = value; },
+        setBlocked: value => { blocked = value; }
+    };
+}
+
+test('chip identification requires workspace trust and an available probe reservation', async () => {
+    const fixture = chipHandlerFixture({ trusted: false });
+    assert.equal(await fixture.handlers.detectChip(), false);
+    assert.equal(await fixture.handlers.detectAnyChip(), false);
+    assert.equal(fixture.calls.length, 0, 'an untrusted workspace cannot start OpenOCD');
+
+    fixture.setTrusted(true);
+    fixture.setBlocked(true);
+    assert.equal(await fixture.handlers.detectChip(), false);
+    assert.equal(await fixture.handlers.detectAnyChip(), false);
+    assert.equal(fixture.calls.length, 0, 'an occupied probe cannot start a second OpenOCD session');
+});
+
+test('chip identification serializes detect-any and selected-device probes', async () => {
+    const fixture = chipHandlerFixture({ hold: true });
+    const first = fixture.handlers.detectAnyChip();
+    try {
+        await fixture.detectionStarted;
+        assert.equal(await fixture.handlers.detectChip(), false);
+        assert.equal(fixture.calls.length, 1, 'the shared probe reservation admits only the first detection');
+    } finally {
+        fixture.release();
+        await first;
+    }
+    assert.equal(await fixture.handlers.detectChip(), true, 'the probe reservation is released after detection');
+    assert.equal(fixture.calls.length, 2);
 });
 
 test('new pyOCD binding can reuse Flash target and explicit probe without touching launch settings', async () => {

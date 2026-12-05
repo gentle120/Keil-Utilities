@@ -1,6 +1,6 @@
 # 前端架构
 
-四个编辑器面板（构建报告 / 仿真配置 / 环境检查 / Target 设置）的前端实现说明。
+四个编辑器面板（构建报告 / 烧录与调试 / 环境检查 / Target 设置）的前端实现说明。
 迁移方案与分阶段记录见 [`frontend-optimization-plan.md`](frontend-optimization-plan.md)。
 
 ## 技术栈
@@ -12,9 +12,10 @@
 | 图标 | @vscode/codicons | 构建期拷入 `out/webview/assets/`，CSP `font-src` 放行 |
 | 打包 | esbuild | 每入口 IIFE bundle，CSS 一并内联为同名 `.css` |
 
-主参考 [Zephyr IDE](https://github.com/mylonics/zephyr-ide)（Apache-2.0，前端栈与两栏布局），
+主参考 [Zephyr IDE](https://github.com/mylonics/zephyr-ide)（Apache-2.0，前端栈、卡片与内容区组织），
 辅参考 [EIDE](https://github.com/github0null/eide)（MIT，桥接协议与会话状态）。复用文件带 SPDX 头，
-许可证文本在 `LICENSES/`。
+许可证文本在 `LICENSES/`。Zephyr 的 200px 左侧栏只适合其 dashboard；Keil Utility 的表单和诊断页
+更依赖横向空间，因此多页使用顶部 tab，而不是照搬侧栏。
 
 ## 目录结构
 
@@ -22,28 +23,50 @@
 src/webview/
   shared/
     ku-lit-element.ts      # KuLitElement 基类：light DOM + post/postCommand
-    layout.ts              # ku-app-shell（左导航+右内容）、pageHeader、statusPill
+    layout.ts              # ku-app-shell（顶部导航+内容）、pageHeader、statusPill
     widgets.ts             # card / badge / kv / statTile / memoryBar / phaseStrip / table
     panel-text.ts          # panelText(key, ...values) 读取宿主注入的文案包
     host-bridge.ts         # ready 握手 + 初始化超时 + 错误码
     webview.ts             # vscode API 单例 + format 格式化
     styles/
-      layout.css           # 两栏布局、导航、窄屏折叠
+      layout.css           # 顶部导航、内容区、窄屏自适应
       components.css       # 卡片/按钮/徽章/表格/表单等共享组件
     base.css               # 全局令牌与排版
   report/                  # 构建报告：report-app + pages/* + components/memory-{tree,sunburst}
-  flash/                   # 仿真配置：flash-app + pages/* + diagnose（纯逻辑）
+  flash/                   # 烧录与调试：flash-app + pages/{flash,probe,debug,output,build,connection}
   environment/             # 环境检查：environment-app（按 kind 分组导航）
   settings/                # Target 设置：settings-app + settings-controller（纯逻辑）+ pages/*
 ```
 
 ## 布局
 
-`ku-app-shell` 提供左侧 200px 固定导航 + 右侧 `flex:1` 独立滚动内容区，`body overflow:hidden`
-避免双滚动条。导航语义为 `role=tablist` / `role=tab` / `aria-selected`，支持上下左右键、
-Enter/Space、Home/End。窄屏（< 820px）折叠为顶部横向条。
+`ku-app-shell` 提供 44px 顶部栏：左侧工程名/目标摘要，右侧横向页面 tab；下方是
+`flex:1`、独立滚动的 `.ku-content`。`#root`、四个 `ku-*-app` 与 `.ku-layout` 形成完整
+`display:flex; flex:1; min-width:0; min-height:0` 链，确保面板在编辑器任意宽度下真正撑满，
+而不是让内容按自身宽度停在左侧。
+
+导航语义为 `role=tablist` / `role=tab` / `aria-selected`，所有 tab 的 `aria-controls`
+指向同一个稳定的 `ku-panel-active` 面板，面板的 `aria-labelledby` 跟随当前 tab；每个 tab
+使用 roving `tabindex`，支持左右方向键、Home/End、Enter/Space。窄屏（≤ 720px）隐藏工程名
+和图标，tab 等分宽度；≤ 560px 时 tab 改为固定 3 列网格并换行（6 个页面为 3×2，5 个页面
+为 3+2）。烧录与调试沿用三列布局，≤ 320px 时切为两列；长标签可换行。
+`body overflow:hidden` 避免页面外层滚动。
 
 Target 设置用 `flush` 内容模式：自管 `.settings-scroll` 滚动区 + 固定底部保存栏。
+2026-12-05 起设置页以「概览」为首 tab，概览中的目标信息、编译/内存/输出摘要可跳转对应页；
+保存改为显式保存，页头不再重复 footer 的未保存计数。
+
+### 三面板工作台
+
+- **烧录与调试**：复用构建报告的 `ku-app-shell`，顶部标签依次为「烧录」「芯片识别」「调试」「烧录日志」「编译」「高级连接」。默认的「烧录」（内部 ID `workbench`）显示当前工程目标或手选 ARM ELF 的实际路径、只读的烧录连接摘要和操作进度。探针、后端和连接参数在「高级连接」编辑；宿主按阻塞原因提供相应的配置、探针选择或工具设置入口。运行中切换到「烧录日志」仍可查看输出和停止操作。
+
+  `FlashView.probe` 是烧录后端的探针列表，`FlashView.detector` 单独记录物理探针选择、枚举和读取结果。在受信任的工作区，可用 OpenOCD 和 CMSIS-DAP 或原生 ST-Link DAP，按精确序列号只读获取 SWD 标识，不依赖工程、ELF 或目标配置。枚举探针不等于识别芯片；读取结果区分部分标识与已识别芯片系列，不保证精确型号，也不写入烧录配置。
+
+  固件与烧录连接按工程目标保存在编辑器会话中，不继承或写回 µVision 的下载和调试配置。OpenOCD 只为工程目标 ELF 和已知芯片建议目标脚本（如 `STM32F103C8` 对应 `target/stm32f1x.cfg`），不覆盖显式的板级或目标脚本，也不对手选 ELF 应用建议。安装预设在所选 OpenOCD 的安装中解析，在隔离目录运行；混用显式自定义脚本时，`source [find helper.cfg]` 会先搜索安装，再搜索工程目录。依赖 `source ./helper.cfg` 等工程相对路径的配置可改用显式目标 `.cfg`，保留原有工程工作目录。「调试」独立选择 Cortex-Debug 后端，引用当前工程目标的调试输出路径生成 `launch.json`，不读取烧录或识别连接，也不直接启动调试。
+- **目标配置**：`overview` 作为首 tab，展示目标身份、编译计数、内存区域和输出摘要；
+  `compiler/paths/memory/output` 保留原结构化编辑，底部固定保存栏。
+- **构建报告**：`overview` 是结论条 + 12 列双列仪表盘；结论条包含结果、错误/警告、目标/编译器/
+  耗时和“重新编译”主操作；内存按 region 合并为行，Top5 模块用表格，诊断可跳转诊断 tab。
 
 ## 状态与桥接
 
@@ -77,4 +100,7 @@ node scripts/stage-assets.cjs          → out/webview/assets/codicon.{css,ttf}
 - `test/target-settings-draft.test.cjs`：控制器行为（草稿版本/边界/隔离、校验、序列化、磁盘变更）。
 - `test/ui/{report,flash,environment}-smoke.cjs`、`test/target-settings-smoke.cjs`：
   Playwright 冒烟，注入真实文案包与 mock VS Code API，断言导航、控件、消息协议与响应式布局。
+  flash 冒烟覆盖固件切换与恢复、无工程芯片识别、两类探针的独立选择、日志进度和窄窗标签布局。
+  report 冒烟断言唯一结论条、双列网格、内存 region 行、`rebuild` 消息与 360px 窄窗；
+  target settings 冒烟覆盖概览首 tab、278px/1030px 截图与显式保存栏。
 - `npm run compile && npm run lint && npm run test:unit && npm run test:ui`。

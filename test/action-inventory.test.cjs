@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
+const ts = require('typescript');
 
 const repoRoot = path.join(__dirname, '..');
 
@@ -33,8 +34,24 @@ function collectActionLiterals(source) {
     for (const match of source.matchAll(/\[((?:\s*'[a-zA-Z][a-zA-Z0-9]*'\s*,?)+)\]\s*\.includes\(action\)/g)) {
         for (const lit of match[1].matchAll(/'([a-zA-Z0-9]+)'/g)) actions.add(lit[1]);
     }
-    for (const match of source.matchAll(/case\s+'([a-zA-Z][a-zA-Z0-9]*)'/g)) actions.add(match[1]);
     return [...actions].sort();
+}
+
+function collectSwitchCases(source, expression) {
+    const file = ts.createSourceFile('inventory.ts', source, ts.ScriptTarget.Latest, true);
+    const actions = new Set();
+    const visit = node => {
+        if (ts.isSwitchStatement(node) && node.expression.getText(file) === expression) {
+            for (const clause of node.caseBlock.clauses) {
+                if (ts.isCaseClause(clause) && ts.isStringLiteral(clause.expression)) {
+                    actions.add(clause.expression.text);
+                }
+            }
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return [...actions];
 }
 
 // Handler tables (src/handlers/*.ts) declare actions as object keys at the first
@@ -50,31 +67,52 @@ function collectHandlerTableKeys(source) {
 // across receive() and all webview panel dispatchers. Edit deliberately when
 // adding/removing behaviour — a silent diff here means dispatch was lost.
 const HANDLED_ACTIONS = [
-    'addFiles', 'addFolder', 'addGroup', 'artifact', 'artifacts', 'attach', 'browse', 'build',
-    'buildAndProgram', 'buildFlash', 'checkEnvironment', 'clean', 'compile', 'compileFile',
-    'compiler', 'configuration', 'configureAttach', 'configureFlash', 'configureInstallation',
-    'configureLaunch', 'copyArtifactPath', 'createFile', 'createFolder', 'createTarget', 'debug',
-    'debugQuick', 'debuggerDetails', 'debuggerSettings', 'deleteSelection', 'deleteTarget',
-    'detectAnyChip', 'detectChip', 'detectInstallation', 'diagnostics', 'discover',
+    'addFiles', 'addFolder', 'addGroup', 'attach', 'browse', 'browseFirmware', 'build', 'buildAndProgram',
+    'buildFlash', 'checkEnvironment', 'clean', 'compileFile', 'configureAttach', 'configureDetectionProbe',
+    'configureEditorDebug', 'configureFlash',
+    'configureInstallation', 'configureLaunch', 'copyArtifactPath', 'createFile', 'createFolder',
+    'createTarget', 'debug', 'debugQuick', 'debuggerDetails', 'debuggerSettings', 'deleteSelection',
+    'deleteTarget', 'detectAnyChip', 'detectChip', 'detectInstallation', 'discover',
     'editSourceOptions', 'excludeSource', 'exitProject', 'export', 'exportAttach',
-    'exportCompilationDatabase', 'exportLaunch', 'extension', 'flash', 'flashToolSettings', 'gdb',
-    'import', 'includePaths', 'includeSource', 'input', 'inspectSourceOptions', 'installFlashTool',
-    'jlink', 'language', 'log', 'memory', 'memorySettings', 'moveFile', 'new', 'open',
-    'openArtifact', 'openKeil', 'openMap', 'openOutputFolder', 'openProject', 'openReport',
-    'openocd', 'output', 'previewPaths', 'problems', 'project', 'pyocd', 'python', 'pythonSettings',
+    'exportCompilationDatabase', 'exportLaunch', 'flash', 'flashToolSettings',
+    'import', 'includePaths', 'includeSource', 'inspectSourceOptions', 'installFlashTool',
+    'language', 'memorySettings', 'moveFile', 'new', 'open', 'openArtifact', 'openKeil',
+    'openMap', 'openOutputFolder', 'openProject', 'openReport', 'output', 'previewPaths',
+    'probeToolSettings', 'problems', 'project', 'pythonSettings',
     'ready', 'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts',
     'refreshOutput', 'reload', 'removeFile', 'removeGroup', 'renameGroup', 'renameSelection',
     'reset', 'restoreProject', 'reveal', 'revealArtifact', 'revealProjectFolder', 'revealSource',
-    'save', 'scanProbes', 'select', 'selectCompiler', 'selectFlashBackend', 'selectFlashProbe',
-    'setFlashBackend', 'setFlashChip', 'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target',
-    'targetPaths', 'targetSettings', 'useProject', 'uv4', 'workspaceBuild', 'workspaceRebuild',
+    'save', 'scanDetectionProbes', 'scanProbes', 'select', 'selectCompiler', 'selectFlashBackend', 'selectFlashProbe',
+    'setDetectionProbe', 'setFlashBackend', 'setFlashChip', 'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target',
+    'targetPaths', 'targetSettings', 'useProject', 'useTargetFirmware', 'workspaceBuild', 'workspaceRebuild',
 ];
 
 test('action literal inventory matches the frozen snapshot', () => {
     const tableKeys = sourceFiles(path.join(repoRoot, 'src/handlers'))
         .map(file => fs.readFileSync(file, 'utf8')).flatMap(collectHandlerTableKeys);
-    const combined = [...new Set([...collectActionLiterals(allSources), ...tableKeys])].sort();
+    // The report panel's WebviewToHost protocol uses `message.type` for
+    // commands. Other `message.type` switches handle host-to-webview data,
+    // and switches on event.key or tabs are UI state, not dispatch actions.
+    const reportPanel = fs.readFileSync(path.join(repoRoot, 'src', 'reportPanel.ts'), 'utf8');
+    const combined = [...new Set([
+        ...collectActionLiterals(allSources),
+        ...collectSwitchCases(reportPanel, 'message.type'),
+        ...tableKeys,
+    ])].sort();
     assert.deepEqual(combined, HANDLED_ACTIONS);
+});
+
+test('every unit test file is included in both standard test commands', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    const collect = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+        const file = path.join(directory, entry.name);
+        if (entry.isDirectory()) return collect(file);
+        return entry.name.endsWith('.test.cjs') ? [path.relative(repoRoot, file).replaceAll(path.sep, '/')] : [];
+    });
+    for (const file of collect(path.join(repoRoot, 'test'))) {
+        assert.ok(manifest.scripts.test.includes(file), `test script omits ${file}`);
+        assert.ok(manifest.scripts['test:unit'].includes(file), `test:unit script omits ${file}`);
+    }
 });
 
 function setMembers(name) {

@@ -8,17 +8,18 @@ import { panelText } from '../shared/panel-text.js';
 import { emptyState } from '../shared/widgets.js';
 import { SettingsController, type SettingsTab } from './settings-controller.js';
 import { focusField } from './components/field.js';
+import './pages/overview.js';
 import './pages/compiler.js';
 import './pages/paths.js';
 import './pages/memory.js';
 import './pages/output.js';
 
 const TAB_LABEL: Record<SettingsTab, string> = {
-    compiler: 'compilerOptions', paths: 'pathSettings', memory: 'memorySettings', output: 'outputOptions'
+    overview: 'overview', compiler: 'compilerOptions', paths: 'pathSettings', memory: 'memorySettings', output: 'outputOptions'
 };
 
 const TAB_ICON: Record<SettingsTab, string> = {
-    compiler: 'codicon-file-code', paths: 'codicon-folder', memory: 'codicon-circuit-board', output: 'codicon-package'
+    overview: 'codicon-dashboard', compiler: 'codicon-file-code', paths: 'codicon-folder', memory: 'codicon-circuit-board', output: 'codicon-package'
 };
 
 @customElement('ku-settings-app')
@@ -91,6 +92,7 @@ export class SettingsApp extends KuLitElement {
             ${c.visibleTabs().map(tab => {
                 const hidden = c.activeTab !== tab;
                 switch (tab) {
+                    case 'overview': return html`<ku-settings-overview .controller=${c} .revision=${revision} ?hidden=${hidden}></ku-settings-overview>`;
                     case 'paths': return html`<ku-settings-paths .controller=${c} .revision=${revision} ?hidden=${hidden}></ku-settings-paths>`;
                     case 'memory': return html`<ku-settings-memory .controller=${c} .revision=${revision} ?hidden=${hidden}></ku-settings-memory>`;
                     case 'output': return html`<ku-settings-output .controller=${c} .revision=${revision} ?hidden=${hidden}></ku-settings-output>`;
@@ -118,7 +120,7 @@ export class SettingsApp extends KuLitElement {
                         <span class="codicon codicon-discard" aria-hidden="true"></span>
                     </button>
                     <span id="dirty" aria-live="polite" ?hidden=${!count}>${count ? html`<span class="codicon codicon-check" aria-hidden="true"></span> ${c.text.unsavedCount?.replace('{0}', String(count))}` : ''}</span>
-                    <span id="result" role="status" data-state=${c.result?.state ?? nothing}>${c.result?.label ?? ''}</span>
+                    <span id="result" role="status" data-state=${c.result?.state ?? nothing}>${c.pending ? c.statusLabel : c.result?.label ?? ''}</span>
                 </div>
             </footer>
         `;
@@ -127,11 +129,18 @@ export class SettingsApp extends KuLitElement {
     override render(): TemplateResult {
         const c = this.controller;
         if (!c.settings) {
-            return html`<div class="ku-content">${emptyState(this.initError ?? panelText('loading'))}</div>`;
+            return html`
+                <ku-app-shell heading=${panelText('targetSettings')} navLabel=${panelText('navLabel')}
+                    .pages=${[]} active=""
+                    .content=${html`<div class="ku-page">${emptyState(this.initError ?? panelText('loading'))}</div>`}
+                ></ku-app-shell>
+            `;
         }
         const tabs = c.visibleTabs();
         const pages: NavItem[] = tabs.map(id => ({ id, label: c.text[TAB_LABEL[id]], icon: TAB_ICON[id] }));
-        const metadata = [c.settings.name, c.settings.device, c.settings.toolchain].filter(Boolean).join(' · ');
+        const isOverview = c.activeTab === 'overview';
+        const identity = `${c.settings.project} / ${c.settings.name}`;
+        const metadata = isOverview ? identity : [identity, c.settings.device, c.settings.toolchain].filter(Boolean).join(' · ');
         const statusTone = c.statusTone === 'success' ? 'status-success' : c.statusTone === 'warning' ? 'status-warning' : 'status-info';
         const content = html`
             <form class="settings-shell" novalidate ?inert=${!!c.pending}
@@ -140,12 +149,11 @@ export class SettingsApp extends KuLitElement {
                     <div class="container ku-page">
                         <header class="page-header ku-panel-header">
                             <div class="ku-title-wrap">
-                                <p id="project" class="ku-eyebrow" title=${c.settings.path}>${c.settings.project}</p>
                                 <h1 id="target" class="page-title">${c.text.targetSettings}</h1>
                                 <p id="metadata" class="page-subtitle">${metadata}</p>
                             </div>
                             <div class="ku-header-actions">
-                                <span id="settings-status" class="status ${statusTone}" role="status">${c.statusLabel}</span>
+                                ${!isOverview && c.statusLabel ? html`<span id="settings-status" class="status ${statusTone}" role="status">${c.statusLabel}</span>` : nothing}
                             </div>
                         </header>
                         <div id="disk-change" ?hidden=${!c.unavailable && !c.diskChangeVisible}>
@@ -161,9 +169,11 @@ export class SettingsApp extends KuLitElement {
         `;
         return html`
             <ku-app-shell
-                heading=${c.settings.project}
+                heading=${c.text.targetSettings}
+                navLabel=${c.text.navLabel}
                 .pages=${pages}
                 active=${c.activeTab}
+                workbench
                 flush
                 .content=${content}
                 @nav-select=${(event: CustomEvent<{ id: string }>) => c.selectTab(event.detail.id as SettingsTab)}

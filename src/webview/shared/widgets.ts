@@ -51,46 +51,38 @@ export function statTile(value: string, label: string, tone?: 'ok' | 'warn' | 'e
     `;
 }
 
-/** Stacked bar. Segments smaller than 10% of the bar do not print their
- *  percentage, matching the Zephyr IDE look. */
-export function memoryBar(segments: MemorySegment[], total: number | undefined): TemplateResult {
-    const sum = segments.reduce((value, segment) => value + segment.size, 0) || 1;
-    const denominator = total && total > 0 ? total : sum;
+export function memoryBar(used: number, total: number | undefined, segments: MemorySegment[]): TemplateResult | typeof nothing {
+    const parts = segments.filter(segment => segment.size > 0);
+    if (total === undefined && !parts.length) return nothing;
+    const free = total === undefined ? 0 : Math.max(0, total - used);
+    const freeLabel = free > 0 ? `${panelText('memory-free')} ${format.bytes(free)}` : '';
     return html`
         <div class="ku-bar-wrap">
-            <div class="ku-bar">
-                ${segments.map((segment, index) => {
-                    const share = segment.size / denominator;
-                    return html`
-                        <span
-                            class="ku-bar-seg ku-bar-seg-${index % 8}"
-                            style="width:${Math.max(0.4, share * 100)}%"
-                            title="${segment.label}: ${format.bytes(segment.size)} (${format.percent(segment.size, denominator)})"
-                        >${share >= 0.1 ? `${Math.round(share * 100)}%` : nothing}</span>
-                    `;
-                })}
-                ${total && total > sum ? html`
-                    <span
-                        class="ku-bar-free"
-                        style="width:${((total - sum) / total) * 100}%"
-                        title="Free: ${format.bytes(Math.max(0, total - sum))}"
-                    ></span>
-                ` : nothing}
-            </div>
-            <div class="ku-legend">
-                ${segments.map((segment, index) => html`
-                    <span class="ku-legend-item">
-                        <span class="ku-swatch ku-bar-seg-${index % 8}"></span>
-                        ${segment.label} ${format.bytes(segment.size)}
-                    </span>
-                `)}
-                ${total && total > sum ? html`
-                    <span class="ku-legend-item">
-                        <span class="ku-swatch ku-bar-free"></span>
-                        Free ${format.bytes(total - sum)}
-                    </span>
-                ` : nothing}
-            </div>
+            ${total === undefined ? nothing : html`
+                <div class="ku-bar" aria-hidden="true" title=${freeLabel}>
+                    ${(parts.length ? parts : [{ label: panelText('used'), size: used }]).map((segment, index) => html`
+                        <span class="ku-bar-seg ku-bar-seg-${index % 8}"
+                            style="width:${(segment.size / Math.max(total, used)) * 100}%"
+                            title="${segment.label}: ${format.bytes(segment.size)} (${format.percent(segment.size, total)})"></span>
+                    `)}
+                </div>
+            `}
+            ${parts.length ? html`
+                <div class="ku-legend">
+                    ${parts.map((segment, index) => html`
+                        <span class="ku-legend-item">
+                            <span class="ku-swatch ku-bar-seg-${index % 8}" aria-hidden="true"></span>
+                            ${segment.label} ${format.bytes(segment.size)}
+                        </span>
+                    `)}
+                    ${freeLabel ? html`
+                        <span class="ku-legend-item">
+                            <span class="ku-swatch ku-bar-free" aria-hidden="true"></span>
+                            ${freeLabel}
+                        </span>
+                    ` : nothing}
+                </div>
+            ` : nothing}
         </div>
     `;
 }
@@ -113,7 +105,7 @@ export function table(headers: string[], rows: unknown[][], className = ''): Tem
     return html`
         <div class="ku-table-wrap">
             <table class="ku-table ${className}">
-                <thead><tr>${headers.map(header => html`<th>${header}</th>`)}</tr></thead>
+                <thead><tr>${headers.map(header => html`<th scope="col">${header}</th>`)}</tr></thead>
                 <tbody>
                     ${rows.map(cells => html`<tr>${cells.map(cell => html`<td>${cell}</td>`)}</tr>`)}
                 </tbody>

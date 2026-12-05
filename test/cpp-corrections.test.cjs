@@ -9,6 +9,7 @@ const { parseKeilProject } = require('../out/src/KeilProjectDocument');
 const { browsePaths, sourceConfiguration, targetConfiguration } = require('../out/src/intellisense');
 const { readKeilInstallation, toolchainEnvironment } = require('../out/src/keilInstallation');
 const { inspectSourceOptions } = require('../out/src/sourceOptions');
+const { createArmccMacroResolver } = require('../out/src/armccMacros');
 
 const sourceOptionsView = (() => {
     const load = Module._load;
@@ -114,6 +115,8 @@ test('the source root gets a C/C++ profile when MDK-ARM is already a separate wo
     const { configurations } = JSON.parse(await fs.readFile(path.join(directory, '.vscode', 'c_cpp_properties.json'), 'utf8'));
     assert.equal(configurations[0].configurationProvider, undefined);
     assert.deepEqual(configurations[0].defines, ['NATIVE_BOARD']);
+    assert.equal(configurations[0].customConfigurationVariables?.keilUtilityWorkspaceFolder, sourceFolder.toString(),
+        'the generated profile identifies the C/C++ workspace client that owns it');
     assert.deepEqual(await fs.readdir(metadata), [], 'preparation writes only the new source root, not existing roots');
 });
 
@@ -185,6 +188,31 @@ test('the AC5 project claims an unlisted standalone header beside MDK-ARM', asyn
         intelliSenseMode: 'clang-arm',
         forcedInclude: [armccHeader]
     });
+});
+
+test('the C/C++ provider returns file-scoped configurations and workspace browse paths', async () => {
+    const folder = path.join(root, 'A');
+    const projectFile = path.join(folder, 'MDK-ARM', 'board.uvprojx');
+    const sourceFile = path.join(folder, 'Src', 'debug.c');
+    const target = await project(projectFile, 'Debug',
+        armOptions('<Define>TARGET_FLAG=1</Define>'),
+        group(source('../Src/debug.c', '<Define>FILE_FLAG=1</Define><IncludePath>File Headers</IncludePath>'),
+            '<Define>GROUP_FLAG=1</Define><IncludePath>Debug Headers</IncludePath>'));
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [{ project: target, target: target.targets[0], tools: {} }]);
+    const sourceUri = uri(sourceFile);
+
+    assert.equal(provider.canProvideConfiguration(sourceUri), true);
+    const [item] = provider.provideConfigurations([sourceUri]);
+    assert.equal(item.uri, sourceUri);
+    assert.deepEqual(item.configuration.defines, ['TARGET_FLAG=1', 'GROUP_FLAG=1', 'FILE_FLAG=1']);
+    assert(item.configuration.includePath.includes(path.join(path.dirname(projectFile), 'Debug Headers')));
+    assert(item.configuration.includePath.includes(path.join(path.dirname(projectFile), 'File Headers')));
+    assert.equal(item.configuration.standard, 'c11');
+
+    const browse = await provider.provideFolderBrowseConfiguration(uri(folder));
+    assert(browse.browsePath.includes(path.join(path.dirname(projectFile), 'Debug Headers')));
+    assert(browse.browsePath.includes(path.join(path.dirname(projectFile), 'File Headers')));
 });
 
 test('a nested project match wins over the parent of MDK-ARM', async () => {
@@ -363,7 +391,7 @@ test('AC6 probing uses the concrete CPU, including an explicit source override',
     assert(sourceConfiguration(folder, target, path.join(folder, 'secure.c'), env).compilerArgs.includes('-mcpu=cortex-m33'));
 });
 
-test('only AC5 with local runtime headers uses ARMCC editor compatibility', async () => {
+test('only AC5 with local runtime headers uses ARMCC header compatibility', async () => {
     const file = board('A');
     const folder = path.dirname(file);
     const armccHeader = path.join(root, 'extension', 'keil-armcc-intellisense.h');
@@ -380,6 +408,81 @@ test('only AC5 with local runtime headers uses ARMCC editor compatibility', asyn
     });
     assert.equal(targetConfiguration(folder, ac5, { armccHeader }).forcedInclude, undefined);
     assert.equal(targetConfiguration(folder, ac6, { armccHeader, toolchainInclude }).forcedInclude, undefined);
+});
+
+test('ARMCC macro queries use effective CPU and FPU, filter unrelated macros, and cache by compiler and target', async () => {
+    const calls = [];
+    const resolveDefines = createArmccMacroResolver(async (executable, args) => {
+        calls.push({ executable, args });
+        return [
+            '#define __ARMCC_VERSION 5060750',
+            '#define __TARGET_CPU_CORTEX_M4 1',
+            '#define __TARGET_ARCH_7E_M 1',
+            '#define __ARM_FEATURE_DSP 1',
+            '#define __APCS_INTERWORK 1',
+            '#define __thumb__ 1',
+            '#define __STDC__ 1',
+            '#define __EDG__ 1',
+            '#define __GNUC__ 4'
+        ].join('\n');
+    });
+    const executable = path.join(root, 'Keil', 'ARMCC', 'bin', 'armcc.exe');
+    const target = {
+        cpu: 'IRAM(0x20000000,0x10000) CPUTYPE("Cortex-M3")',
+        controls: { misc: '--cpu="Cortex-M4" --fpu FPv4-SP' }
+    };
+
+    const defines = await resolveDefines(executable, target);
+    assert.deepEqual(calls[0], {
+        executable,
+        args: ['--list_macros', '--cpu', 'Cortex-M4', '--fpu=FPv4-SP']
+    });
+    assert(defines.includes('__ARMCC_VERSION=5060750'));
+    assert(defines.includes('__TARGET_CPU_CORTEX_M4=1'));
+    assert(defines.includes('__ARM_FEATURE_DSP=1'));
+    assert(defines.includes('__APCS_INTERWORK=1'));
+    assert(defines.includes('__thumb__=1'));
+    assert.equal(defines.some(value => /__STDC__|__EDG__|__GNUC__/.test(value)), false);
+
+    await resolveDefines(executable, target);
+    await resolveDefines(executable, { ...target, controls: { misc: '--cpu Cortex-M4 --fpu=VFPv3' } });
+    await resolveDefines(path.join(root, 'Other', 'ARMCC', 'bin', 'armcc.exe'), target);
+    assert.equal(calls.length, 3, 'the cached result is scoped to one compiler, CPU, and FPU combination');
+});
+
+test('ARMCC macro query failures and unsafe or missing CPU values produce no queried macros', async () => {
+    let calls = 0;
+    const resolveDefines = createArmccMacroResolver(async () => {
+        calls++;
+        throw new Error('compiler query failed');
+    });
+    const executable = path.join(root, 'Keil', 'ARMCC', 'bin', 'armcc.exe');
+    const target = { cpu: 'CPUTYPE("Cortex-M3")' };
+
+    assert.deepEqual(await resolveDefines(executable, target), []);
+    assert.deepEqual(await resolveDefines(executable, target), []);
+    assert.deepEqual(await resolveDefines(executable, { cpu: 'invalid CPU name' }), []);
+    assert.equal(calls, 2, 'failed compiler queries can be retried after an installation is repaired');
+});
+
+test('AC5 clang IntelliSense omits ARMCC identity macros and keeps target macros', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const [target] = (await project(file, 'AC5', armOptions('<Define>BOARD=1,__CC_ARM=0</Define>'), '', false)).targets;
+    target.compilerVersionCode = '5060750';
+    const config = targetConfiguration(folder, target, {
+        compilerDefines: ['__CC_ARM=1', '__ARMCC_VERSION=5060750', '__TARGET_CPU_CORTEX_M3=1']
+    });
+    assert.deepEqual(config.defines, ['__TARGET_CPU_CORTEX_M3=1', 'BOARD=1']);
+});
+
+test('AC5 clang IntelliSense does not invent ARMCC identity macros when compiler query fails', async () => {
+    const file = board('A');
+    const folder = path.dirname(file);
+    const [target] = (await project(file, 'AC5', armOptions('<Define>BOARD=1</Define>'), '', false)).targets;
+    target.compilerVersionCode = '5060750';
+    const config = targetConfiguration(folder, target, {});
+    assert.deepEqual(config.defines, ['BOARD=1']);
 });
 
 test('AC6 keeps its local includes without probing an unknown CPU as ARM7TDMI', async () => {
@@ -415,7 +518,7 @@ test('C51 and C251 keep their legacy configuration and configured local includes
         const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'), { toolchainInclude, legacyHeader });
         assert.deepEqual(config, {
             includePath: [folder, path.join(folder, 'Custom INC'), toolchainInclude],
-            defines: [`__${product}__`],
+            defines: [`__${product}__`, `__VSCODE_${product}__`],
             compilerPath: '',
             forcedInclude: [legacyHeader],
             intelliSenseMode: 'gcc-x86',
@@ -471,7 +574,7 @@ test('C51 and C251 project native DEFINE and INCDIR directives through target, g
         </Group>`;
         const [target] = (await project(file, product, options, groups, false)).targets;
         const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
-        assert.deepEqual(config.defines, [`__${product}__`, 'BOARD=2', 'BASE', 'LOCAL=3']);
+        assert.deepEqual(config.defines, [`__${product}__`, `__VSCODE_${product}__`, 'BOARD=2', 'BASE', 'LOCAL=3']);
         assert.deepEqual(config.includePath, [folder, path.join(folder, 'Board Headers'), path.join(folder, 'Headers'),
             path.join(root, 'Group'), path.join(folder, 'Local')]);
     }
@@ -498,7 +601,7 @@ test('C251 file includes replace group includes while target and inherited INCDI
             const [target] = (await project(file, 'C251', options, groups, false)).targets;
             const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
             assert.deepEqual(config.includePath, [folder, ...includeFolders.map(name => path.join(folder, name))]);
-            assert.deepEqual(config.defines, ['__C251__', 'BOARD', 'GROUP']);
+            assert.deepEqual(config.defines, ['__C251__', '__VSCODE_C251__', 'BOARD', 'GROUP']);
         }
     }
 });

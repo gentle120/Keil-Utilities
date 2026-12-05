@@ -18,6 +18,7 @@ export interface ReportDiagnostic {
 
 export interface CompileUnit {
     name: string;
+    file?: string;
     displayFile: string;
     kind: 'c' | 'cpp' | 'asm' | 'link' | 'other';
     status: 'ok' | 'failed' | 'warning';
@@ -69,11 +70,15 @@ export interface MapSection {
     address?: string;
     size: number;
     max?: number;
+    kind?: 'load' | 'execution';
+    writable?: true;
 }
 
 export interface MapReport {
-    format: 'armlink' | 'armclang' | 'm51' | 'unknown';
+    format: 'armlink' | 'armclang' | 'm51' | 'm251' | 'unknown';
     source: string;
+    sourceDigest?: string;
+    linkerLimits?: { flash?: number; ram?: number };
     regions: MemoryRegion[];
     nodes: { ram: MemoryNode[]; rom: MemoryNode[] };
     modules: MapModule[];
@@ -104,6 +109,14 @@ export interface ReportBuild {
     hasTotals: boolean;
 }
 
+export function reportBuildResult({ result, errors, warnings }: ReportBuild): ReportBuild['result'] {
+    if (result === 'running') return 'running';
+    if (result === 'failed' || errors > 0) return 'failed';
+    if (result === 'cancelled') return 'cancelled';
+    if (result === 'warnings' || warnings > 0) return 'warnings';
+    return result;
+}
+
 export interface ReportData {
     language: ReportLanguage;
     revision: number;
@@ -123,21 +136,29 @@ export interface ReportData {
     generatedAt: number;
 }
 
-export type ReportTab = 'overview' | 'compile' | 'diagnostics' | 'memory' | 'artifacts' | 'log';
+export const reportTabs = ['overview', 'compile', 'diagnostics', 'memory', 'artifacts', 'log'] as const;
+export type ReportTab = typeof reportTabs[number];
+
+export type DisplayedReport = ReportData & { reportId: number };
 
 export type HostToWebview =
-    | { type: 'data'; data: ReportData }
+    | { type: 'data'; data: ReportData; reportId: number }
     | { type: 'tab'; tab: ReportTab }
     | { type: 'notice'; message: string }
+    | { type: 'updating' }
+    | { type: 'rebuild-state'; rebuilding: boolean }
     | { type: 'exported'; path: string };
 
 export type WebviewToHost =
     | { type: 'ready' }
     | { type: 'refresh' }
-    | { type: 'open'; path: string; line?: number; column?: number }
-    | { type: 'reveal'; path: string }
-    | { type: 'openMap' }
-    | { type: 'export'; tab: ReportTab };
+    | ({ reportId: number } & (
+        | { type: 'rebuild' }
+        | { type: 'open'; path: string; line?: number; column?: number }
+        | { type: 'reveal'; path: string }
+        | { type: 'openMap'; path?: string }
+        | { type: 'export'; tab: ReportTab }
+    ));
 
 /* Environment panel ---------------------------------------------------- */
 
@@ -173,11 +194,9 @@ export interface FlashFirmwareView {
     name: string;
     path: string;
     provenance: 'recent' | 'old' | 'unknown';
-    reason?: string;
 }
 
 export interface FlashConnectionView {
-    detail?: string;
     backend: string;
     backends?: string[];
     probe?: string;
@@ -186,14 +205,18 @@ export interface FlashConnectionView {
     /** Extra connection parameters: transport, speed, adapter, config files. */
     profileRows?: { label: string; value: string }[];
     reason?: string;
+    recovery?: 'probe' | 'configuration' | 'tool';
+    targetConfigSuggested?: boolean;
+    canConfigure: boolean;
     canProgram: boolean;
     canBuildAndProgram: boolean;
 }
 
-export interface FlashReadinessView {
-    label: string;
+export interface FlashDebugConfigurationView {
+    launchFile?: string;
+    executable?: string;
+    canConfigure: boolean;
     reason?: string;
-    enabled: boolean;
 }
 
 export interface FlashBuildView {
@@ -212,33 +235,40 @@ export interface FlashProbeView {
     ambiguous: boolean;
 }
 
-export interface FlashChipView {
-    family?: string;
-    core?: string;
-    deviceId?: string;
-}
-
 export interface FlashProbePanelView {
     scanning: boolean;
     probes: FlashProbeView[];
+    selected?: string;
+    canScan: boolean;
     error?: string;
+}
+
+export interface FlashDetectorView extends FlashProbePanelView {
     detecting: boolean;
-    chip?: FlashChipView;
-    chipError?: string;
+    canDetect: boolean;
+    detection?: { family?: string; models?: readonly string[]; core?: string; deviceId?: string; cpuid?: string; dpId?: string };
+    detectionError?: string;
+    reason?: string;
 }
 
 export interface FlashView {
     detail?: string;
+    log?: string;
     language: 'zh-cn' | 'en';
     revision: number;
     project?: { name: string; path: string; target: string; device?: string; toolchain: string; multipleTargets: boolean };
     idle: boolean;
     operation?: { label: string; cancelling: boolean };
     build?: FlashBuildView;
+    firmwareSource: 'target' | 'manual';
     firmware?: FlashFirmwareView;
+    targetFirmwarePath?: string;
+    firmwareIssue?: string;
     connection: FlashConnectionView;
     probe: FlashProbePanelView;
-    debug?: { launch: FlashReadinessView; attach: FlashReadinessView };
+    detector?: FlashDetectorView;
+    result?: { kind: 'success' | 'failed' | 'cancelled'; label: string };
+    debug?: FlashDebugConfigurationView;
 }
 
 export type FlashToWebview = { type: 'data'; data: FlashView; epoch: string };

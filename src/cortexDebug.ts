@@ -1,15 +1,62 @@
 import * as vscode from 'vscode';
-import { basename, dirname } from 'path';
+import { basename, dirname, extname, isAbsolute, relative, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
 import { keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
-import { createDebugConfiguration, debugArtifactToCheck, debuggerExtensionId, DebugConnectionContext, DebugRequest,
+import { createDebugConfiguration, debugArtifactToCheck, debuggerExtensionId, DebugConfigurationExtras, DebugConnectionContext, DebugRequest,
     DebugSelection, effectiveDebugConfiguration, LaunchDebugProfile, ProbeServer, pyOcdExecutableForPython,
     resolveDebugSelection, SavedDebugProfile, savedDebugSelection, supportedDebugConfigurations } from './debugConfig';
 import { confirmOperation } from './projectCommands';
 import { DebugExportError, readDebugExport, writeDebugExport } from './debugExport';
+import { detectRtos } from './features/rtosDetect';
+import { pyOcdTargetId } from './flashCommands';
+import { isOpenOcdConfigFile, openOcdConfigFiles, openOcdTargetCompatible, openOcdTransportSelection,
+    quoteOpenOcdWord, suggestOpenOcdTargetConfig } from './nativeFlash';
 import { TextKey } from './strings';
 
 type Text = (key: TextKey, value?: string) => string;
+
+type SvdResolver = (device: string) => Promise<string | undefined>;
+let svdResolver: SvdResolver | undefined;
+
+/** Installed by the extension host once CMSIS pack roots are known. */
+export function setSvdResolver(resolver: SvdResolver | undefined): void {
+    svdResolver = resolver;
+}
+
+async function svdFileFor(target: KeilTarget): Promise<string | undefined> {
+    const device = target.device?.trim();
+    if (!device || !svdResolver) return undefined;
+    try {
+        return await svdResolver(device);
+    } catch {
+        return undefined;
+    }
+}
+
+function readDebugSetting<T>(configuration: unknown, key: string, fallback: T): T {
+    const config = configuration as {
+        get?: (key: string, fallback: T) => T;
+        inspect?: (key: string) => { workspaceValue?: T; globalValue?: T } | undefined;
+    };
+    if (typeof config.get === 'function') return config.get(key, fallback);
+    const inspected = config.inspect?.(key);
+    return inspected?.workspaceValue ?? inspected?.globalValue ?? fallback;
+}
+
+function debugConfigurationExtras(): DebugConfigurationExtras {
+    const configuration = vscode.workspace.getConfiguration('keilUtility');
+    const runToEntryPoint = readDebugSetting<string>(configuration, 'debug.runToEntryPoint', '').trim();
+    const enabled = readDebugSetting<boolean>(configuration, 'debug.swo.enabled', false);
+    const cpuFrequency = readDebugSetting<number>(configuration, 'debug.swo.cpuFrequency', 0);
+    const swoFrequency = readDebugSetting<number>(configuration, 'debug.swo.swoFrequency', 0);
+    const source = readDebugSetting<string>(configuration, 'debug.swo.source', 'probe').trim();
+    return {
+        ...(runToEntryPoint && { runToEntryPoint }),
+        ...(enabled && cpuFrequency > 0 && swoFrequency > 0 && {
+            swoConfig: { enabled: true, cpuFrequency, swoFrequency, source: source || 'probe' }
+        })
+    };
+}
 
 async function awaitUnlessCancelled<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T | undefined> {
     if (!signal) return Promise.resolve(operation);
@@ -76,10 +123,14 @@ export function readTargetDebugConfiguration(project: KeilProjectDocument, targe
 }
 
 const servers: Record<ProbeServer, string> = { jlink: 'J-Link', openocd: 'OpenOCD', pyocd: 'pyOCD' };
+
+export function isCortexDebugServer(value: unknown): value is ProbeServer {
+    return typeof value === 'string' && Object.hasOwn(servers, value);
+}
+
 function serverName(configuration: vscode.DebugConfiguration): string | undefined {
     const server: unknown = effectiveDebugConfiguration(configuration).servertype;
-    return typeof server === 'string' && server.trim() ?
-        Object.hasOwn(servers, server) ? servers[server as ProbeServer] : server : undefined;
+    return typeof server === 'string' && server.trim() ? isCortexDebugServer(server) ? servers[server] : server : undefined;
 }
 
 function targetArtifactCheck(configuration: vscode.DebugConfiguration, target: KeilTarget) {
@@ -139,6 +190,9 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         return;
     }
     const base = { targetName: target.name, cwd, executable: executable.path, request };
+    const svdFile = await svdFileFor(target);
+    if (signal?.aborted) return;
+    const rtos = detectRtos(target);
     const profile = (configuration: vscode.DebugConfiguration): SavedDebugProfile =>
         ({ configuration, artifact: executable.artifact });
     const picked = await awaitUnlessCancelled(vscode.window.showQuickPick(Object.entries(servers)
@@ -177,7 +231,7 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         if (signal?.aborted) return;
         if (targetId) {
             return profile(createDebugConfiguration({
-                ...base, server: 'pyocd', targetId, python,
+                ...base, server: 'pyocd', targetId, python, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(reuse && connection?.probe?.trim() && { probe: connection.probe.trim() })
             }));
         }
@@ -188,14 +242,14 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         if (signal?.aborted) return;
         if (value) {
             return profile(createDebugConfiguration({
-                ...base, server: 'jlink', device: value,
+                ...base, server: 'jlink', device: value, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(reuse && { probe: connection?.probe, transport: connection?.transport, speed: connection?.speed })
             }));
         }
     } else if (picked?.server === 'openocd') {
         if (reuse && connection?.configFiles?.length) {
             return profile(createDebugConfiguration({
-                ...base, server: 'openocd', configFiles: connection.configFiles,
+                ...base, server: 'openocd', configFiles: connection.configFiles, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 probe: connection.probe, transport: connection.transport, speed: connection.speed,
                 adapter: connection.adapter, serverpath: connection.serverpath
             }));
@@ -206,7 +260,8 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         }), signal);
         if (signal?.aborted) return;
         if (files?.length && files.every(file => file.scheme === 'file')) {
-            return profile(createDebugConfiguration({ ...base, server: 'openocd', configFiles: files.map(file => file.fsPath) }));
+            return profile(createDebugConfiguration({ ...base, server: 'openocd', configFiles: files.map(file => file.fsPath),
+                ...(svdFile && { svdFile }), ...(rtos && { rtos }) }));
         }
     }
 }
@@ -302,10 +357,32 @@ export async function exportTargetDebugProfile(project: KeilProjectDocument, tar
     const selection = structuredClone(selected);
     const configuration = structuredClone(resolved.configuration);
     const folder = current.folder.uri;
+    const checkSelection = () => {
+        if (!vscode.workspace.isTrusted) throw new DebugExportStateError('editTrust');
+        const latest = binding(project, target, request, state);
+        const latestSelection = savedDebugSelection(latest.saved, request);
+        if (latest.folder?.uri.toString() !== folder.toString() ||
+            !isDeepStrictEqual(latestSelection, selection) ||
+            !latestSelection || !isDeepStrictEqual(latest.resolve(latestSelection)?.configuration, configuration)) {
+            throw new DebugExportStateError('debugProfileChanged');
+        }
+    };
+    await exportDebugConfiguration(folder, request, target.name, configuration, t, async () => {
+        checkSelection();
+        await beforeWrite();
+        checkSelection();
+    }, () => {
+        checkSelection();
+        beforeCommit?.();
+    });
+}
+
+async function exportDebugConfiguration(folder: vscode.Uri, request: DebugRequest, targetName: string,
+    configuration: vscode.DebugConfiguration, t: Text, beforeWrite: () => Promise<void>, beforeCommit: () => void): Promise<void> {
     try {
         const document = await readDebugExport(folder);
         const names = new Set(document.names);
-        const preferred = `Keil Utility: ${target.name} (${request})`;
+        const preferred = `Keil Utility: ${targetName} (${request})`;
         let suggested = preferred;
         for (let suffix = 2; names.has(suggested); suffix++) suggested = `${preferred} (${suffix})`;
         const validateInput = (value: string): string | undefined => {
@@ -324,39 +401,26 @@ export async function exportTargetDebugProfile(project: KeilProjectDocument, tar
             void vscode.window.showErrorMessage(invalid);
             return;
         }
-        const checkSelection = () => {
-            if (!vscode.workspace.isTrusted) throw new DebugExportStateError('editTrust');
-            const latest = binding(project, target, request, state);
-            const latestSelection = savedDebugSelection(latest.saved, request);
-            if (latest.folder?.uri.toString() !== folder.toString() ||
-                !isDeepStrictEqual(latestSelection, selection) ||
-                !latestSelection || !isDeepStrictEqual(latest.resolve(latestSelection)?.configuration, configuration)) {
-                throw new DebugExportStateError('debugProfileChanged');
-            }
-        };
-        await writeDebugExport(document, { ...configuration, name: entered.trim() }, async () => {
-            checkSelection();
-            await beforeWrite();
-            checkSelection();
-        }, () => {
-            checkSelection();
-            beforeCommit?.();
-        });
+        await writeDebugExport(document, { ...configuration, name: entered.trim() }, beforeWrite, beforeCommit);
         void vscode.window.showInformationMessage(t('debugExported', document.uri.fsPath));
     } catch (error) {
-        if (error instanceof DebugExportStateError) {
-            void vscode.window.showWarningMessage(t(error.key));
-        } else if (error instanceof DebugExportError) {
-            const keys: Record<DebugExportError['problem'], TextKey> = {
-                invalid: 'debugExportInvalid', dirty: 'debugExportDirty',
-                changed: 'debugExportChanged', duplicate: 'debugExportDuplicate'
-            };
-            const key = keys[error.problem];
-            void vscode.window.showErrorMessage(error.problem === 'invalid' || error.problem === 'duplicate'
-                ? t(key, error.value) : t(key));
-        } else {
-            throw error;
-        }
+        reportDebugExportError(error, t);
+    }
+}
+
+function reportDebugExportError(error: unknown, t: Text) {
+    if (error instanceof DebugExportStateError) {
+        void vscode.window.showWarningMessage(t(error.key));
+    } else if (error instanceof DebugExportError) {
+        const keys: Record<DebugExportError['problem'], TextKey> = {
+            invalid: 'debugExportInvalid', dirty: 'debugExportDirty',
+            changed: 'debugExportChanged', duplicate: 'debugExportDuplicate'
+        };
+        const key = keys[error.problem];
+        void vscode.window.showErrorMessage(error.problem === 'invalid' || error.problem === 'duplicate'
+            ? t(key, error.value) : t(key));
+    } else {
+        throw error;
     }
 }
 
@@ -479,6 +543,9 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
         return 'cancelled';
     }
     const base = { targetName: target.name, cwd: dirname(project.path), executable: target.executable, request };
+    const svdFile = await svdFileFor(target);
+    if (signal?.aborted) return 'cancelled';
+    const rtos = detectRtos(target);
     let configuration: vscode.DebugConfiguration;
     try {
         if (connection.backend === 'pyocd') {
@@ -487,7 +554,7 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
                 void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
                 return 'cancelled';
             }
-            configuration = createDebugConfiguration({ ...base, server: 'pyocd', targetId,
+            configuration = createDebugConfiguration({ ...base, server: 'pyocd', targetId, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(connection.probe?.trim() && { probe: connection.probe.trim() }), ...(connection.python && { python: connection.python }) });
         } else if (connection.backend === 'openocd') {
             const configFiles = connection.configFiles ?? [];
@@ -495,7 +562,7 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
                 void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
                 return 'cancelled';
             }
-            configuration = createDebugConfiguration({ ...base, server: 'openocd', configFiles,
+            configuration = createDebugConfiguration({ ...base, server: 'openocd', configFiles, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(connection.probe?.trim() && { probe: connection.probe.trim() }), adapter: connection.adapter,
                 transport: connection.transport, speed: connection.speed, serverpath: connection.serverpath });
         } else {
@@ -504,7 +571,7 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
                 void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
                 return 'cancelled';
             }
-            configuration = createDebugConfiguration({ ...base, server: 'jlink', device,
+            configuration = createDebugConfiguration({ ...base, server: 'jlink', device, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(connection.probe?.trim() && { probe: connection.probe.trim() }),
                 transport: connection.transport, speed: connection.speed });
         }
@@ -520,4 +587,155 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
     }
     await current.save(selection);
     return startTargetDebug(project, target, request, state, t, beforeStart, canBuild, connection, signal, false);
+}
+
+const debugVariableStart = '${';
+
+function hasUnresolvedDebugText(value: string): boolean {
+    return value.includes(debugVariableStart) || /[\u0000-\u001f\u007f]/.test(value);
+}
+
+export function debugEditorExecutable(target: KeilTarget): string | undefined {
+    const file = target.executableDisabled ? undefined : target.executable;
+    return file && isAbsolute(file) && !hasUnresolvedDebugText(file) ? file : undefined;
+}
+
+function debugWorkspacePath(file: string, folder: vscode.Uri): string {
+    const rel = relative(folder.fsPath, file);
+    if (!rel) return '${workspaceFolder}';
+    if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return file;
+    return '${workspaceFolder}/' + rel.split(sep).join('/');
+}
+
+async function editorOpenOcdOptions(target: KeilTarget, directory: string, folder: vscode.Uri, t: Text) {
+    const targetConfig = suggestOpenOcdTargetConfig(target.device);
+    if (targetConfig) {
+        const presets = [
+            { label: 'CMSIS-DAP', adapter: 'cmsis-dap' },
+            { label: 'ST-Link', adapter: 'stlink' },
+            { label: 'J-Link', adapter: 'jlink' }
+        ] as const;
+        const choice = await vscode.window.showQuickPick([
+            ...presets.filter(preset => openOcdTargetCompatible(targetConfig, preset))
+                .map(({ label, adapter }) => ({ label, description: targetConfig, adapter })),
+            { label: t('flashCustomConfig'), adapter: undefined }
+        ], { title: t('flashInterfaceConfig') });
+        if (!choice) return;
+        if (choice.adapter) {
+            const [interfaceFile, ...configFiles] = openOcdConfigFiles({ backend: 'openocd', adapter: choice.adapter, targetConfig });
+            return { configFiles, openOCDPreConfigLaunchCommands: [
+                `source [find ${quoteOpenOcdWord(interfaceFile)}]`, openOcdTransportSelection(choice.adapter)
+            ] };
+        }
+    }
+    const files = await vscode.window.showOpenDialog({
+        title: t('openOcdFiles'), defaultUri: vscode.Uri.file(directory), canSelectFiles: true, canSelectMany: true,
+        filters: { [t('cfgFiles')]: ['cfg'] }
+    });
+    if (!files?.length) return;
+    if (files.some(file => file.scheme !== 'file' || !isAbsolute(file.fsPath) || !isOpenOcdConfigFile(file.fsPath))) {
+        void vscode.window.showWarningMessage(t('flashInvalidConfig'));
+        return;
+    }
+    return { configFiles: files.map(file => debugWorkspacePath(file.fsPath, folder)) };
+}
+
+async function editorDebugConfiguration(project: KeilProjectDocument, target: KeilTarget, folder: vscode.Uri,
+    server: ProbeServer, t: Text): Promise<vscode.DebugConfiguration | undefined> {
+    const executable = debugEditorExecutable(target);
+    const directory = dirname(project.path);
+    if (!executable || !isAbsolute(directory) || hasUnresolvedDebugText(directory)) {
+        void vscode.window.showWarningMessage(t('debugEditorExecutable'));
+        return;
+    }
+    const targetName = `${basename(project.path, extname(project.path))} / ${target.name} (${servers[server]})`
+        .replaceAll(debugVariableStart, '$ {').replace(/[\u0000-\u001f\u007f]/g, ' ');
+    const base = { ...debugConfigurationExtras(), targetName, cwd: debugWorkspacePath(directory, folder),
+        executable: debugWorkspacePath(executable, folder) };
+    const settings = vscode.workspace.getConfiguration('keilUtility', folder);
+    const toolPath = (key: string) => {
+        const value = readDebugSetting<unknown>(settings, key, '');
+        if (typeof value !== 'string' || !value.trim()) return undefined;
+        const path = value.trim();
+        if (!isAbsolute(path) || hasUnresolvedDebugText(path)) throw new DebugExportStateError('debugExportToolPath');
+        return path;
+    };
+    if (server === 'openocd') {
+        const serverpath = toolPath('openocdPath');
+        const options = await editorOpenOcdOptions(target, directory, folder, t);
+        return options && { ...createDebugConfiguration({ ...base, server, configFiles: options.configFiles, serverpath }), ...options };
+    }
+    if (server === 'jlink') {
+        const valid = (device: string) => /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$/.test(device);
+        let device = target.device?.trim() ?? '';
+        if (!valid(device)) {
+            device = (await vscode.window.showInputBox({
+                title: t('probeDevice'), validateInput: value => valid(value.trim()) ? undefined : t('flashInvalidDevice')
+            }))?.trim() ?? '';
+        }
+        return valid(device) ? createDebugConfiguration({ ...base, server, device, transport: 'swd' }) : undefined;
+    }
+    const targetId = pyOcdTargetId(target.device) ?? pyOcdTargetId(await vscode.window.showInputBox({
+        title: t('pyocdTarget'), validateInput: value => pyOcdTargetId(value) ? undefined : t('flashInvalidChip')
+    }));
+    return targetId ? {
+        ...createDebugConfiguration({ ...base, server, targetId, python: toolPath('pyocdPython') }),
+        serverArgs: ['--no-wait', '-O', 'auto_unlock=false'],
+        overrideGDBServerStartedRegex: 'GDB server (?:started (?:at|on)|listening on) port'
+    } : undefined;
+}
+
+export async function configureFlashEditorDebug(project: KeilProjectDocument, target: KeilTarget, backend: ProbeServer,
+    t: Text, beforeWrite: () => Promise<void>, beforeCommit?: () => void): Promise<boolean> {
+    if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage(t('editTrust'));
+        return false;
+    }
+    const currentFolder = () => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.path))?.uri;
+    const folder = currentFolder();
+    if (folder?.scheme !== 'file') {
+        void vscode.window.showWarningMessage(t('debugExportLocal'));
+        return false;
+    }
+    const checkFolder = () => {
+        if (!vscode.workspace.isTrusted) throw new DebugExportStateError('editTrust');
+        if (currentFolder()?.toString() !== folder.toString()) throw new DebugExportStateError('debugExportLocal');
+    };
+    try {
+        const configuration = await editorDebugConfiguration(project, target, folder, backend, t);
+        if (!configuration) return false;
+        checkFolder();
+        const document = await readDebugExport(folder);
+        const check = async () => {
+            checkFolder();
+            await beforeWrite();
+            checkFolder();
+        };
+        for (let suffix = 1; ; suffix++) {
+            const name = suffix === 1 ? configuration.name : `${configuration.name} (${suffix})`;
+            const named = { ...configuration, name };
+            const matches = document.configurations.filter(entry => entry.name === name);
+            if (!matches.length) {
+                await writeDebugExport(document, named, check, () => {
+                    checkFolder();
+                    beforeCommit?.();
+                });
+                break;
+            }
+            // JSONC objects have null prototypes; compare the data, not the prototypes.
+            if (matches.length === 1 && isDeepStrictEqual(structuredClone(matches[0]), named)) {
+                await check();
+                break;
+            }
+        }
+        try {
+            await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(document.uri));
+        } catch {
+            void vscode.window.showInformationMessage(t('debugExported', document.uri.fsPath));
+        }
+        return true;
+    } catch (error) {
+        reportDebugExportError(error, t);
+        return false;
+    }
 }

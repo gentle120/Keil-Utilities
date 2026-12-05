@@ -1,6 +1,6 @@
-import { html, type TemplateResult } from 'lit';
+import { html, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import type { ReportData } from '../../../report/protocol.js';
+import type { DisplayedReport } from '../../../report/protocol.js';
 import { KuLitElement } from '../../shared/ku-lit-element.js';
 import { panelText } from '../../shared/panel-text.js';
 import { badge, card, emptyState, table } from '../../shared/widgets.js';
@@ -9,8 +9,15 @@ type Filter = 'all' | 'error' | 'warning' | 'information';
 
 @customElement('ku-report-diagnostics')
 export class DiagnosticsPage extends KuLitElement {
-    @property({ attribute: false }) data!: ReportData;
+    @property({ attribute: false }) data!: DisplayedReport;
     @state() private filter: Filter = 'all';
+
+    protected override willUpdate(changed: PropertyValues<this>): void {
+        if (changed.has('data') && this.filter === 'information' &&
+            !this.data.diagnostics.some(entry => entry.severity === 'information')) {
+            this.filter = 'all';
+        }
+    }
 
     override render(): TemplateResult {
         const data = this.data;
@@ -48,13 +55,15 @@ export class DiagnosticsPage extends KuLitElement {
         `;
     }
 
-    private row(entry: ReportData['diagnostics'][number]): unknown[] {
+    private row(entry: DisplayedReport['diagnostics'][number]): unknown[] {
         const tone = entry.severity === 'error' ? 'err' : entry.severity === 'warning' ? 'warn' : 'muted';
         const label = entry.severity === 'error' ? panelText('errors') : entry.severity === 'warning' ? panelText('warnings') : panelText('info');
         return [
             badge(label, tone),
             html`<button type="button" class="ku-link" title=${entry.file}
-                @click=${() => this.postCommand('open', { path: entry.file, line: entry.line, column: entry.column })}
+                @click=${() => this.postCommand('open', {
+                    reportId: this.data.reportId, path: entry.file, line: entry.line, column: entry.column
+                })}
             >${entry.displayFile}:${entry.line}:${entry.column}</button>`,
             html`<div class="ku-diag-cell">
                 <span class="ku-diag-message">${entry.message}</span>

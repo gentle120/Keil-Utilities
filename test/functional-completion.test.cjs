@@ -57,12 +57,14 @@ const vscode = {
 const originalLoad = Module._load;
 let changeSourceOnDisk;
 let WorkbenchViews;
+let mirrorArtifacts;
 try {
     Module._load = function (request, parent, isMain) {
         return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain);
     };
     ({ changeSourceOnDisk } = require('../out/src/sourceOperations'));
     ({ WorkbenchViews } = require('../out/src/workbenchViews'));
+    ({ mirrorArtifacts } = require('../out/src/outputMirror'));
 } finally {
     Module._load = originalLoad;
 }
@@ -164,6 +166,41 @@ test('source tree protects root and external disk actions without losing ordinar
     assert.equal(views.activeProjectItems(externalRoot)[0].contextValue, 'sourceFileProtected');
     target.groups.at(-1).files[0].excluded = true;
     assert.equal(views.activeProjectItems(externalRoot)[0].contextValue, 'sourceFileExcludedProtected');
+});
+
+test('the active target shows an existing legacy out folder next to its source tree', async t => {
+    const { root, snapshot } = await sourceFixture(t);
+    const directory = path.join(root, 'out', 'Debug');
+    const artifact = path.join(directory, 'board.elf');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(artifact, 'previous build');
+
+    const views = workbench({ snapshot, target: snapshot.project.targets[0], revision: 1 });
+    const children = views.activeProjectItems(views.activeProjectItems()[0]);
+    const output = children.find(item => item.contextValue === 'outputMirror');
+    assert.equal(output?.label, 'out');
+    assert.equal(output.path, directory);
+    assert.equal(views.activeProjectItems(output)[0]?.path, artifact);
+});
+
+test('an old out row stops expanding after the active target publishes new artifacts', async t => {
+    const { root, snapshot } = await sourceFixture(t);
+    const target = snapshot.project.targets[0];
+    const legacy = path.join(root, 'out', 'Debug');
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'board.elf'), 'previous build');
+    const views = workbench({ snapshot, target, revision: 1 });
+    const rootItem = views.activeProjectItems()[0];
+    const oldOutput = views.activeProjectItems(rootItem).find(item => item.contextValue === 'outputMirror');
+    assert.equal(oldOutput?.path, legacy);
+
+    const source = path.join(root, 'board.elf');
+    await fs.writeFile(source, 'new build');
+    const result = await mirrorArtifacts(snapshot.project, target, [source]);
+    const newOutput = views.activeProjectItems(rootItem).find(item => item.contextValue === 'outputMirror');
+    assert.equal(newOutput?.path, result.directory);
+    assert.deepEqual(views.activeProjectItems(oldOutput), []);
+    assert.equal(views.activeProjectItems(newOutput)[0]?.path, path.join(result.directory, 'board.elf'));
 });
 
 test('Utilities compiler action follows the shared compiler capability', () => {

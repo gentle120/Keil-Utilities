@@ -186,6 +186,40 @@ test('uVision cancellation holds the operation until child close', async t => {
     assert.equal(fake.spawnCount, 1);
 });
 
+test('uVision does not report cancellation after the child exits while final log polling continues', async t => {
+    const controller = new AbortController();
+    const fake = await simulatedUv4(t, undefined, controller.signal);
+    const open = fs.open;
+    let childClosed = false;
+    let readStarted;
+    let releaseRead;
+    let readBlocked = false;
+    const finalReadStarted = new Promise(resolve => { readStarted = resolve; });
+    const finalReadGate = new Promise(resolve => { releaseRead = resolve; });
+    t.after(() => releaseRead());
+    t.mock.method(fs, 'open', async (...args) => {
+        if (args[0] === fake.logPath && childClosed && !readBlocked) {
+            readBlocked = true;
+            readStarted();
+            await finalReadGate;
+        }
+        return open(...args);
+    });
+    await fs.writeFile(fake.logPath, 'build complete\r\n');
+
+    childClosed = true;
+    fake.child.finish(0);
+    await finalReadStarted;
+    controller.abort();
+    releaseRead();
+
+    const result = await fake.pending;
+    assert.equal(result.cancelled, false, 'a stop after child close cannot turn a completed build into a cancellation');
+    assert.equal(result.output, 'build complete\r\n');
+    assert.equal(uv4Succeeded('build', result), true);
+    assert.equal(fake.stopCount, 0, 'a closed child does not receive a stop request');
+});
+
 test('pyOCD keeps its ordinary inventory stdout and stderr contract', async t => {
     const fake = processDouble(t);
     const pending = runPyOcd('python.exe', ['-m', 'pyocd', 'json', '--probes'], '.');

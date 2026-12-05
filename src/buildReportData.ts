@@ -1,14 +1,16 @@
-import { createHash } from 'crypto';
-import { mkdir, readFile, stat, writeFile } from 'fs/promises';
-import { basename, dirname, extname, join, relative } from 'path';
+import { createHash, randomUUID } from 'crypto';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { basename, dirname, extname, join, relative, resolve } from 'path';
 import type { Uri } from 'vscode';
 import { buildArtifacts, outputDirectory, targetFirmware } from './artifacts';
 import type { BuildReport } from './buildLog';
 import { parseBuildTranscript } from './buildPhases';
 import type { KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
 import { keilPathKey, keilOutputName, resolveKeilPath } from './KeilProjectDocument';
+import { decodeKeilXml, element, elements, parseXml, value, type XmlNode } from './keilXml';
 import { applySnapshot, mapTotals, readMapReport, snapshotOf, type MapSnapshot } from './mapFile';
-import type { ArtifactKind, ArtifactRow, ReportBuild, ReportData, ReportDiagnostic, ReportLanguage } from './report/protocol';
+import { armCpuMemory } from './nativeTargetOptions';
+import type { ArtifactKind, ArtifactRow, MapReport, ReportBuild, ReportData, ReportDiagnostic, ReportLanguage } from './report/protocol';
 
 const logLimit = 400 * 1024;
 
@@ -24,14 +26,21 @@ export interface ReportInput {
     language: ReportLanguage;
     revision: number;
     project: KeilProjectDocument;
+    projectBytes?: Buffer;
     target: KeilTarget;
     report?: BuildReport;
     log?: string;
     build?: ReportBuildInfo;
+    capturedMemory?: CapturedReportMemory;
 }
 
-/** Assemble everything the report webview renders. Read-only: the only write
- *  is the memory snapshot used for the delta column. */
+export interface CapturedReportMemory {
+    readonly owner: string;
+    readonly map: MapReport | undefined;
+    readonly previous?: MapSnapshot;
+}
+
+/** Assemble a report without changing the build or the delta baseline. */
 export async function collectReportData(input: ReportInput, storage: Uri | undefined, options: { memoryDelta?: boolean } = {}): Promise<ReportData> {
     const { project, target } = input;
     const output = outputDirectory(project, target);
@@ -42,20 +51,20 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
         ? input.log.slice(0, Math.round(logLimit / 6)) + '\n[... ' + Math.round((input.log.length - logLimit) / 1024) + ' KB omitted ...]\n' + input.log.slice(-Math.round(logLimit * 5 / 6))
         : input.log;
     if (input.log && transcriptLog !== input.log) notes.push(`log trimmed to ${Math.round(logLimit / 1024)} KB (head and tail kept)`);
-    const transcript = parseBuildTranscript(transcriptLog, diagnostics, input.build?.elapsedMs);
-    const artifacts = await readArtifacts(project, target, output);
-    const memory = await readMemory(project, target, output, listing, firmPath => artifacts.find(entry => keilPathKey(entry.path) === keilPathKey(firmPath))?.path);
-    const capacity = await readCapacity(project, target);
-    if (memory && capacity) {
-        // The map can omit the execution-region ceiling; fall back to the
-        // target's configured IRAM/IROM size so the report still shows capacity.
-        for (const region of memory.regions) {
-            const total = region.id === 'ram' ? capacity.ram : capacity.flash;
-            if (total && (!region.total || total > region.total)) region.total = total;
-        }
-    }
+    const transcript = parseBuildTranscript(input.log, diagnostics, input.build?.elapsedMs, {
+        root: dirname(project.path),
+        sources: target.groups?.flatMap(group => group.files.map(file => file.path)),
+        errors: input.report?.errors,
+        failed: input.build?.status === 'failed'
+    });
+    const capture = input.capturedMemory?.owner === baselineOwner(project, target) ? input.capturedMemory : undefined;
+    const [artifacts, memory, capacity] = await Promise.all([
+        readArtifacts(project, target, output, storage?.fsPath),
+        capture ? structuredClone(capture.map) : readMemory(project, target, output, listing),
+        readCapacity(project, target, input.projectBytes)
+    ]);
     if (memory) {
-        if (options.memoryDelta !== false) await applyDelta(memory, storage, project, target);
+        if (options.memoryDelta !== false) applySnapshot(memory, capture?.previous);
     } else {
         notes.push('no linker listing found: enable "Linker Listing" in the target options to get the memory view');
     }
@@ -115,10 +124,11 @@ function relativeDisplay(root: string, file: string): string {
     return (rel && !rel.startsWith('..') ? rel : file).replace(/\\/g, '/');
 }
 
-function buildSize(report: BuildReport | undefined, memory: Awaited<ReturnType<typeof readMapReport>>): ReportData['size'] {
+function buildSize(report: BuildReport | undefined, memory: MapReport | undefined): ReportData['size'] {
     const parsed = report?.size;
     if (parsed?.kind === 'arm') {
-        return { kind: 'arm', code: 0, ro: 0, rw: 0, zi: 0, flash: parsed.flash, ram: parsed.ram };
+        const totals = memory ? mapTotals(memory) : { code: 0, ro: 0, rw: 0, zi: 0 };
+        return { kind: 'arm', ...totals, flash: parsed.flash, ram: parsed.ram };
     }
     if (parsed?.kind === '8051') {
         return {
@@ -127,14 +137,24 @@ function buildSize(report: BuildReport | undefined, memory: Awaited<ReturnType<t
             ...(parsed.extendedData !== undefined ? { extendedData: parsed.extendedData } : {})
         };
     }
-    if (memory) {
+    if (memory?.regions.length) {
+        if (memory.format === 'm51' || memory.format === 'm251') {
+            const size = (id: 'rom' | 'ram', pattern: RegExp) =>
+                memory.regions.find(region => region.id === id)?.segments
+                    .filter(segment => pattern.test(segment.label)).reduce((sum, segment) => sum + segment.size, 0) ?? 0;
+            return {
+                kind: '8051', code: size('rom', /CODE/), constant: size('rom', /CONST/),
+                data: size('ram', /^(?:REG|DATA|IDATA|BIT)$/), xdata: size('ram', /^(?:XDATA|PDATA)$/),
+                ...(memory.format === 'm251' ? { extendedData: size('ram', /^(?:EDATA|HDATA)$/) } : {})
+            };
+        }
         const totals = mapTotals(memory);
         return { kind: 'arm', code: totals.code, ro: totals.ro, rw: totals.rw, zi: totals.zi, flash: totals.flash, ram: totals.ram };
     }
 }
 
-async function readArtifacts(project: KeilProjectDocument, target: KeilTarget, output: string): Promise<ArtifactRow[]> {
-    const files = await buildArtifacts(project, target).catch(() => []);
+async function readArtifacts(project: KeilProjectDocument, target: KeilTarget, output: string, storageRoot?: string): Promise<ArtifactRow[]> {
+    const files = await buildArtifacts(project, target, storageRoot).catch(() => []);
     const firmware = targetFirmware(project, target);
     const rows: ArtifactRow[] = [];
     for (const file of files) {
@@ -173,42 +193,53 @@ function artifactKind(file: string): ArtifactKind {
 }
 
 async function readMemory(project: KeilProjectDocument, target: KeilTarget, output: string, listing: string,
-    fallback: (path: string) => string | undefined): Promise<Awaited<ReturnType<typeof readMapReport>>> {
-    const candidates: string[] = [];
-    const firmware = targetFirmware(project, target);
-    if (firmware) {
-        const stem = basename(firmware, extname(firmware));
-        candidates.push(join(listing, `${stem}.map`), join(output, `${stem}.map`), join(listing, `${stem}.m51`), join(output, `${stem}.m51`));
+    allowListing?: ReadonlySet<string>): Promise<MapReport | undefined> {
+    const image = targetFirmware(project, target) ?? target.executable ?? (target.output && keilOutputName(target.output));
+    if (!image || allowListing?.size === 0) return;
+    const stem = basename(image, extname(image)).toLowerCase();
+    const extensions = target.product === 'C251' ? ['.m251', '.map', '.m51']
+        : target.product === 'C51' ? ['.m51', '.map'] : ['.map'];
+    let unreadable: MapReport | undefined;
+    const folders = [...new Set([resolve(listing), resolve(output)])];
+    const listings = await Promise.all(folders.map(async directory => {
+        const names = await readdir(directory, { withFileTypes: true }).catch(() => []);
+        return new Map(names.filter(entry => entry.isFile()).map(entry => [entry.name.toLowerCase(), join(directory, entry.name)]));
+    }));
+    for (const extension of extensions) {
+        for (const entries of listings) {
+            const candidate = entries.get(`${stem}${extension}`);
+            if (!candidate || (allowListing && !allowListing.has(keilPathKey(candidate)))) continue;
+            const report = await readMapReport(candidate);
+            if (report && report.format !== 'unknown') return report;
+            if (report) unreadable ??= report;
+        }
     }
-    const chosen = candidates.find(Boolean);
-    for (const candidate of candidates) {
-        const report = await readMapReport(candidate);
-        if (report) return report;
-    }
-    const fallbackPath = chosen && fallback(chosen);
-    return fallbackPath ? readMapReport(fallbackPath) : undefined;
+    return unreadable;
 }
 
 export function memoryCapacity(text: string, targetName: string): ReportData['capacity'] {
-    // Every <Target> block carries its own copy, so scope the scan to this target.
-    const blocks = text.match(/<Target>[\s\S]*?<\/Target>/g) ?? [];
-    const escaped = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const scoped = blocks.find(block => new RegExp('<TargetName>\\s*' + escaped + '\\s*</TargetName>').test(block))
-        ?? (blocks.length === 1 ? blocks[0] : undefined);
+    let targets: XmlNode[];
+    try {
+        targets = elements(element(parseXml(text), 'Targets'), 'Target');
+    } catch {
+        return;
+    }
+    const scoped = targets.find(target => value(target, 'TargetName') === targetName);
     if (!scoped) return;
-    // uVision writes either IRAM(0x20000000,0x00005000) or the range form
-    // IRAM(0x20000000-0x20004FFF). Some projects only carry the per-bank
-    // <IRAM><Size> elements, so fall back to those as well.
+    const banks = armCpuMemory(value(scoped, 'TargetOption', 'TargetCommonOption', 'Cpu') ?? value(scoped, 'Cpu'));
+    // Chip capacity is independent of how the target or scatter file allocates it.
     const sizes = (prefix: 'IRAM' | 'IROM') => {
-        let total = 0;
-        const range = new RegExp(`${prefix}\\d*\\(0x([0-9A-Fa-f]+)\\s*-\\s*0x([0-9A-Fa-f]+)\\)`, 'g');
-        const pair = new RegExp(`${prefix}\\d*\\(0x[0-9A-Fa-f]+\\s*,\\s*0x([0-9A-Fa-f]+)\\)`, 'g');
-        let match: RegExpExecArray | null;
-        while ((match = range.exec(scoped))) total += Math.max(0, parseInt(match[2], 16) - parseInt(match[1], 16) + 1);
-        while ((match = pair.exec(scoped))) total += parseInt(match[1], 16);
+        let total = banks.reduce((sum, bank) => bank.name.startsWith(prefix) ? sum + bank.size : sum, 0);
         if (total) return total;
-        const bank = new RegExp(`<${prefix}\\d*>[\\s\\S]*?<\\/\\s*${prefix}\\d*>`, 'g');
-        while ((match = bank.exec(scoped))) total += parseInt(/<Size>\s*0x([0-9A-Fa-f]+)\s*<\/Size>/i.exec(match[0])?.[1] ?? '', 16) || 0;
+        const bank = new RegExp(`^${prefix}\\d*$`, 'i');
+        const walk = (node: XmlNode): void => {
+            if (bank.test(node.name)) {
+                const size = value(node, 'Size');
+                if (size && /^0x[0-9A-F]+$/i.test(size)) total += parseInt(size, 16);
+            }
+            for (const child of node.children) walk(child);
+        };
+        walk(scoped);
         return total || undefined;
     };
     const flash = sizes('IROM');
@@ -216,38 +247,56 @@ export function memoryCapacity(text: string, targetName: string): ReportData['ca
     return flash || ram ? { ...(flash ? { flash } : {}), ...(ram ? { ram } : {}) } : undefined;
 }
 
-async function readCapacity(project: KeilProjectDocument, target: KeilTarget): Promise<ReportData['capacity']> {
+async function readCapacity(project: KeilProjectDocument, target: KeilTarget, projectBytes?: Buffer): Promise<ReportData['capacity']> {
     if (target.product !== 'ARM') return;
-    const text = await readFile(project.path, 'utf8').catch(() => undefined);
-    if (!text) return;
-    return memoryCapacity(text, target.name);
+    const bytes = projectBytes ?? await readFile(project.path).catch(() => undefined);
+    try {
+        return bytes && memoryCapacity(decodeKeilXml(bytes).text, target.name);
+    } catch {
+        return;
+    }
 }
 
-async function applyDelta(memory: NonNullable<ReportData['memory']>, storage: Uri | undefined,
-    project: KeilProjectDocument, target: KeilTarget): Promise<void> {
-    const snapshot = snapshotOf(memory);
-    if (!storage) return;
+/** Call once while the completed full build still owns its linker output. */
+export async function captureReportMemory(project: KeilProjectDocument, target: KeilTarget,
+    storage: Uri | undefined, allowListing?: ReadonlySet<string>): Promise<CapturedReportMemory> {
+    const output = outputDirectory(project, target);
+    const listing = target.listing ? resolveKeilPath(dirname(project.path), target.listing) : output;
+    const map = await readMemory(project, target, output, listing, allowListing);
+    const owner = baselineOwner(project, target);
+    if (!map?.regions.length || !storage) return { owner, map };
     const directory = join(storage.fsPath, 'builds');
-    const { file, legacy } = baselineFiles(directory, project, target);
-    const previous = await readFile(file, 'utf8').catch(() => readFile(legacy, 'utf8')).then(text => {
+    const { file } = baselineFiles(directory, project, target);
+    const previous = await readFile(file, 'utf8').then(text => {
         try {
             const parsed = JSON.parse(text) as Partial<MapSnapshot> | undefined;
-            return parsed && typeof parsed === 'object' && parsed.modules && typeof parsed.modules === 'object'
+            return parsed && typeof parsed === 'object' && parsed.modules && typeof parsed.modules === 'object' && !Array.isArray(parsed.modules)
                 ? parsed as MapSnapshot : undefined;
         } catch { return undefined; }
     }, () => undefined);
-    if (previous) applySnapshot(memory, previous);
-    await mkdir(directory, { recursive: true }).catch(() => undefined);
-    await writeFile(file, JSON.stringify(snapshot), 'utf8').catch(() => undefined);
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+        await mkdir(directory, { recursive: true });
+        await writeFile(temporary, JSON.stringify(snapshotOf(map)), 'utf8');
+        await rename(temporary, file);
+    } catch {
+        // Reports still work when optional workspace storage is unavailable.
+        await rm(temporary, { force: true }).catch(() => undefined);
+    }
+    return { owner, map, previous };
 }
 
 function safe(value: string): string {
     return value.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80) || 'target';
 }
 
-/** Baseline snapshot location; the path hash keeps same-named projects in different folders apart. */
+function baselineOwner(project: KeilProjectDocument, target: KeilTarget): string {
+    return JSON.stringify([keilPathKey(project.path), target.name]);
+}
+
+/** Hash the exact project and raw target name; the filename's prefix is only for readability. */
 export function baselineFiles(directory: string, project: KeilProjectDocument, target: KeilTarget): { file: string; legacy: string } {
     const stem = `${basename(project.path, extname(project.path))}-${safe(target.name)}`;
-    const pathHash = createHash('sha256').update(keilPathKey(project.path)).digest('hex').slice(0, 12);
+    const pathHash = createHash('sha256').update(baselineOwner(project, target)).digest('hex').slice(0, 16);
     return { file: join(directory, `${stem}-${pathHash}.json`), legacy: join(directory, `${stem}.json`) };
 }
