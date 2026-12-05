@@ -1,50 +1,35 @@
-import { html, nothing, type TemplateResult } from 'lit';
+import { html, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { FlashToWebview, FlashView } from '../../report/protocol.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
-import { KuLitElement } from '../shared/ku-lit-element.js';
 import { pageHeader, type NavItem } from '../shared/layout.js';
 import { panelText } from '../shared/panel-text.js';
-import { emptyState } from '../shared/widgets.js';
-import { vscode } from '../shared/webview.js';
-import './pages/overview.js';
+import { badge, emptyState } from '../shared/widgets.js';
+import { FlashPage } from './flash-page.js';
 import './pages/build.js';
-import './pages/flash.js';
-import './pages/probe.js';
+import './pages/connection.js';
 import './pages/debug.js';
+import type { DebugBackend } from './pages/debug.js';
+import './pages/flash.js';
 import './pages/output.js';
+import './pages/probe.js';
 
-type Tab = 'overview' | 'build' | 'flash' | 'probe' | 'debug' | 'output';
-
-const TABS: readonly Tab[] = ['overview', 'build', 'flash', 'probe', 'debug', 'output'];
-
-const TAB_LABEL: Record<Tab, string> = {
-    overview: 'tabOverview', build: 'tabBuild', flash: 'tabFlash', probe: 'tabProbe', debug: 'tabDebug', output: 'tabOutput'
-};
-
-const TAB_ICON: Record<Tab, string> = {
-    overview: 'codicon-dashboard',
-    build: 'codicon-tools',
-    flash: 'codicon-zap',
-    probe: 'codicon-plug',
-    debug: 'codicon-debug',
-    output: 'codicon-output'
-};
+const TABS = [
+    { id: 'workbench', label: 'flash', icon: 'codicon-zap' },
+    { id: 'probe', label: 'tabProbe', icon: 'codicon-chip' },
+    { id: 'debug', label: 'debug', icon: 'codicon-debug-alt' },
+    { id: 'output', label: 'output', icon: 'codicon-output' },
+    { id: 'build', label: 'tabBuild', icon: 'codicon-file-code' },
+    { id: 'connection', label: 'advancedConnection', icon: 'codicon-plug' }
+] as const;
+type FlashTab = typeof TABS[number];
 
 @customElement('ku-flash-app')
-export class FlashApp extends KuLitElement {
-    @state() private view?: FlashView;
-    @state() private loaded = false;
+export class FlashApp extends FlashPage {
+    @state() private tab: FlashTab = TABS[0];
+    @state() private debugBackend: DebugBackend = 'pyocd';
     @state() private initError?: string;
-    @state() private tab: Tab;
-
     private handshake?: ReadyHandshake;
-
-    constructor() {
-        super();
-        const saved = vscode.getState() as { tab?: Tab } | undefined;
-        this.tab = saved?.tab && TABS.includes(saved.tab) ? saved.tab : 'overview';
-    }
 
     override connectedCallback(): void {
         super.connectedCallback();
@@ -66,69 +51,70 @@ export class FlashApp extends KuLitElement {
         if (message?.type !== 'data' || !message.data) return;
         this.handshake?.cancel();
         this.view = message.data;
-        this.loaded = true;
         this.initError = undefined;
     };
 
     private selectTab(id: string): void {
-        const tab = id as Tab;
-        if (!TABS.includes(tab) || this.tab === tab) return;
+        const tab = TABS.find(item => item.id === id);
+        if (!tab || tab === this.tab) return;
         this.tab = tab;
-        vscode.setState({ tab });
+        const pane = this.querySelector('.ku-content');
+        if (pane) pane.scrollTop = 0;
     }
 
-    private act(action: string): void {
-        this.post({ type: 'action', action, revision: this.view?.revision ?? 0 });
+    private openConnection(): void {
+        this.selectTab('connection');
+        this.querySelector<HTMLElement>('#ku-tab-connection')?.focus();
     }
 
-    private renderPage(): TemplateResult | typeof nothing {
-        const view = this.view;
-        if (!view) return nothing;
-        switch (this.tab) {
-            case 'build': return html`<ku-flash-build .view=${view}></ku-flash-build>`;
-            case 'flash': return html`<ku-flash-flash .view=${view}></ku-flash-flash>`;
+    private renderPage(view: FlashView): TemplateResult {
+        switch (this.tab.id) {
             case 'probe': return html`<ku-flash-probe .view=${view}></ku-flash-probe>`;
-            case 'debug': return html`<ku-flash-debug .view=${view}></ku-flash-debug>`;
+            case 'debug': return html`<ku-flash-debug .view=${view} .backend=${this.debugBackend}
+                @flash-debug-backend=${(event: CustomEvent<DebugBackend>) => { this.debugBackend = event.detail; }}
+            ></ku-flash-debug>`;
             case 'output': return html`<ku-flash-output .view=${view}></ku-flash-output>`;
-            default: return html`<ku-flash-overview .view=${view}></ku-flash-overview>`;
+            case 'build': return html`<ku-flash-build .view=${view}></ku-flash-build>`;
+            case 'connection': return html`<ku-flash-connection-options .view=${view}></ku-flash-connection-options>`;
+            default: return html`<ku-flash-flash .view=${view}
+                @flash-open-connection=${() => this.openConnection()}></ku-flash-flash>`;
         }
+    }
+
+    private renderActiveOperation(operation: NonNullable<FlashView['operation']>): TemplateResult {
+        return html`
+            <div class="ku-flash-facts ku-flash-tab-operation">
+                <div class="ku-flash-operation">
+                    <div role="status" aria-live="polite">${badge(operation.label, 'busy')}</div>
+                    <div class="ku-actions">
+                        ${this.button(panelText('stop'), 'stop', false, operation.cancelling, operation.label)}
+                    </div>
+                </div>
+                ${this.progress(operation.label)}
+            </div>
+        `;
     }
 
     override render(): TemplateResult {
         const view = this.view;
-        const pages: NavItem[] = TABS.map(id => ({
-            id, label: panelText(TAB_LABEL[id]), icon: TAB_ICON[id],
-            busy: id === 'flash' && !!view?.operation
-        }));
-        const parts = view ? [view.project?.name, view.project?.target, view.connection.chip ?? view.project?.device].filter(Boolean) : [];
-        const blocked = !!view && !view.connection.canProgram;
-        const header = pageHeader({
-            title: panelText('title'),
-            subtitle: parts.join(' · ') || panelText('subtitle'),
-            status: view
-                ? view.operation
-                    ? { label: panelText('running'), tone: 'busy' }
-                    : blocked
-                        ? { label: panelText('blocked'), tone: 'warn' }
-                        : { label: panelText('idle'), tone: 'ok' }
-                : undefined,
-            actions: html`
-                <button type="button" class="ku-button" @click=${() => this.act('refreshArtifacts')}>
-                    <span class="codicon codicon-refresh" aria-hidden="true"></span> ${panelText('detect')}
-                </button>
-                <button type="button" class="ku-button" @click=${() => this.act('configureFlash')}>
-                    <span class="codicon codicon-settings-gear" aria-hidden="true"></span> ${panelText('flashSettings')}
-                </button>
-            `
-        });
-        const content = view
-            ? html`${header}${this.renderPage()}`
-            : html`${header}${emptyState(this.initError ?? (this.loaded ? panelText('empty') : panelText('loading')))}`;
+        const project = view?.project;
+        const identity = project && this.tab.id !== 'probe' ? `${project.name} / ${project.target}` : undefined;
+        const workbench = this.tab.id === 'workbench';
+        const pages: NavItem[] = TABS.map(({ id, label, icon }) => ({ id, label: panelText(label), icon }));
+        const content = html`
+            ${pageHeader({ title: panelText(this.tab.label), subtitle: identity })}
+            ${view ? html`
+                ${!workbench && view.operation ? this.renderActiveOperation(view.operation) : ''}
+                ${this.renderPage(view)}
+            ` : emptyState(this.initError ?? panelText('loading'))}
+        `;
         return html`
             <ku-app-shell
-                heading=${view?.project ? `${view.project.name} / ${view.project.target}` : panelText('title')}
+                heading=${panelText('title')}
+                navLabel=${panelText('navLabel')}
+                workbench
                 .pages=${pages}
-                active=${this.tab}
+                active=${this.tab.id}
                 .content=${content}
                 @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectTab(event.detail.id)}
             ></ku-app-shell>

@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { constants, createReadStream, createWriteStream, readdirSync } from 'fs';
-import { access, mkdtemp, open, rm, stat, writeFile } from 'fs/promises';
+import { access, mkdtemp, open, realpath, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'path';
 import { addAbortSignal, Transform } from 'stream';
@@ -10,7 +10,8 @@ import type { FlashProfile } from './flashProbes';
 import { BoundedOutputLines, BoundedText, terminateProcessTree } from './processControl';
 
 export type NativeFlashIssue = 'backend' | 'probe' | 'target' | 'transport' | 'speed' | 'adapter'
-    | 'interfaceConfig' | 'targetConfig' | 'configFiles' | 'executable' | 'image' | 'imageChanged' | 'configChanged';
+    | 'interfaceConfig' | 'targetConfig' | 'configFiles' | 'installationScripts' | 'executable' | 'image'
+    | 'imageChanged' | 'configChanged';
 
 const issueMessages: Record<NativeFlashIssue, string> = {
     backend: 'Select OpenOCD or SEGGER J-Link for native programming.',
@@ -22,6 +23,7 @@ const issueMessages: Record<NativeFlashIssue, string> = {
     interfaceConfig: 'Select an OpenOCD interface .cfg file, not a Tcl command.',
     targetConfig: 'Select an OpenOCD target/board .cfg file.',
     configFiles: 'Additional OpenOCD configuration must be a list of .cfg files, not commands.',
+    installationScripts: 'Could not find the required configuration scripts in the selected OpenOCD installation.',
     executable: 'Select an existing native executable using an absolute path, or leave the tool setting empty to search PATH.',
     image: 'Native programming requires an ARM AXF, ELF or OUT executable with loadable data.',
     imageChanged: 'Firmware changed after confirmation. Confirm the current image again.',
@@ -40,30 +42,89 @@ export function isNativeFlashImage(image?: string): image is string {
     return !!image && ['.axf', '.elf', '.out'].includes(extname(image).toLowerCase());
 }
 
-function validConfig(value: unknown): value is string {
+type OpenOcdInterface = Pick<FlashProfile, 'adapter' | 'interfaceConfig'>;
+
+export function openOcdTargetCompatible(config: string, connection: OpenOcdInterface): boolean {
+    if (!/(?:^|[\\/])rp2040\.cfg$/i.test(config) || connection.adapter !== 'stlink') return true;
+    const file = connection.interfaceConfig ?? 'stlink.cfg';
+    return !/(?:^|[\\/])stlink(?:-hla|-v[12](?:-1)?)?\.cfg$/i.test(file);
+}
+
+export function suggestOpenOcdTargetConfig(device?: string, connection: OpenOcdInterface = {}): string | undefined {
+    const name = device?.trim().toUpperCase();
+    if (!name) return;
+    // STM32F10x XL-density parts need a separate dual-bank configuration.
+    if (/^STM32F10[012357][A-Z][468BCDE][A-Z0-9]{0,4}$/.test(name)) return 'target/stm32f1x.cfg';
+    const stm32 = /^STM32(F0|F2|F3|F4|F7|G0|G4|L4)\d{2}[A-Z0-9]{2,7}$/.exec(name);
+    if (stm32) return `target/stm32${stm32[1].toLowerCase()}x.cfg`;
+    if (/^NRF528(?:05|10|11|20|32|33|40)(?:_XX[A-Z]{2})?$/.test(name)) return 'target/nrf52.cfg';
+    if (name === 'RP2040' && openOcdTargetCompatible('target/rp2040.cfg', connection)) return 'target/rp2040.cfg';
+}
+
+export type OpenOcdFlashFailure = 'configuration' | 'probe' | 'target' | 'verify' | 'program';
+
+const flashCompleteMarker = 'KEIL_UTILITY_FLASH_COMPLETE';
+const logMetadata = String.raw`(?:\d+\s+\d+\s+\S+:\d+\s+\w+\(\):\s*)?`;
+const openOcdLogPrefix = new RegExp(String.raw`^(?:error|warn|info|user|debug)\s*:\s*${logMetadata}`, 'i');
+
+export function openOcdFlashCompleted(stdout: string): boolean {
+    return stdout.split(/\r?\n/).includes(flashCompleteMarker);
+}
+
+const openOcdFailurePatterns: readonly (readonly [OpenOcdFlashFailure, RegExp])[] = [
+    ['configuration', /^(?:(?:can't|cannot|could not|unable to) (?:find|open) .+\.(?:cfg|tcl)\b|the selected interface does not define an ST-Link adapter\b)/i],
+    ['configuration', /^(?:invalid (?:command name|subcommand)\b|unknown command\b|wrong # args\b|missing close-(?:brace|bracket|quote)\b|extra characters after close-(?:brace|quote)\b|can't read .+: no such variable\b)/i],
+    ['probe', /^(?:unable to find a matching (?:CMSIS-DAP|ST-LINK|J-Link|debug adapter)\b|no (?:ST-LINK|J-Link|CMSIS-DAP)(?: device)? (?:detected|found)\b|ST-LINK open failed\b)/i],
+    ['probe', /^(?:no device matches the serial string\b|open failed\b|CMSIS[-_]DAP:?\s+(?:command|transfer count) mismatch\b)/i],
+    ['probe', /^(?:(?:can't|cannot|could not|unable to|failed to) open (?:the )?(?:USB device|device|probe|adapter)\b|libusb_(?:open|claim_interface)\(\) failed\b)/i],
+    ['target', /^(?:(?:can't|cannot|could not|unable to|failed to) (?:connect to|examine|halt|reset) (?:the )?target\b|\*\* Unable to reset target \*\*$)/i],
+    ['target', /^(?:init mode failed\b|error connecting DP\b|JTAG scan chain interrogation failed\b|(?:target [\w.-]+ )?examination failed\b|unexpected idcode\b)/i],
+    ['verify', /^(?:\*\* Verify Failed \*\*$|verify failed\b|verification failed\b|checksum mismatch\b)/i],
+    ['program', /^(?:\*\* Programming Failed \*\*$|error writing to flash\b|failed (?:to write|writing to) flash\b|failed erasing sectors\b|no flash bank found for address\b)/i]
+];
+
+export function classifyOpenOcdFlashFailure(stdout: string, stderr: string): OpenOcdFlashFailure | undefined {
+    const messages = `${stdout}\n${stderr}`.split(/\r?\n/).map(line => line.trim()
+        .replace(openOcdLogPrefix, '')
+        .replace(/^.+?\.(?:cfg|tcl):\d+:\s*/i, '')
+        .replace(openOcdLogPrefix, '')
+        .replace(/^\[[^\]]+\]\s*/, ''));
+    return openOcdFailurePatterns.find(([, pattern]) => messages.some(message => pattern.test(message)))?.[0];
+}
+
+export function isOpenOcdConfigFile(value: unknown): value is string {
     return typeof value === 'string' && value === value.trim() && value.length <= 4096
         && !value.startsWith('-') && !/[\u0000-\u001f\u007f"'`;${}[\]]/.test(value) && /\.cfg$/i.test(value);
 }
 
-function validSerial(value: unknown, jlink: boolean): value is string {
+export function isOpenOcdBuiltinConfigFile(value: unknown): value is string {
+    return isOpenOcdConfigFile(value) && !value.includes(':')
+        && value.split(/[\\/]/).every(part => part && part !== '.' && part !== '..');
+}
+
+export function isNativeProbeSerial(value: unknown, adapter?: FlashProfile['adapter']): value is string {
     if (typeof value !== 'string' || value !== value.trim()) return false;
-    return jlink ? /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0xffffffff
+    return adapter === 'jlink' ? /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 0xffffffff
         : /^[A-Za-z0-9][A-Za-z0-9_.: -]{0,127}$/.test(value);
 }
 
 export function nativeFlashConfigurationIssue(profile: FlashProfile): NativeFlashIssue | undefined {
     if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return 'backend';
-    if (!validSerial(profile.probe, profile.backend === 'jlink' || profile.adapter === 'jlink')) return 'probe';
+    if (!isNativeProbeSerial(profile.probe, profile.backend === 'jlink' ? 'jlink' : profile.adapter)) return 'probe';
     if (profile.transport !== undefined && profile.transport !== 'swd' && profile.transport !== 'jtag') return 'transport';
     if (profile.speed !== undefined && (!Number.isInteger(profile.speed) || profile.speed < 1 || profile.speed > 100000)) return 'speed';
     if (profile.target !== undefined && (typeof profile.target !== 'string' || profile.target !== profile.target.trim()
         || (profile.target !== '' && !/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$/.test(profile.target)))) return 'target';
     if (profile.backend === 'jlink') return profile.target ? undefined : 'target';
     if (profile.adapter !== undefined && !['cmsis-dap', 'stlink', 'jlink'].includes(profile.adapter)) return 'adapter';
-    if (profile.interfaceConfig !== undefined && profile.interfaceConfig !== '' && !validConfig(profile.interfaceConfig)) return 'interfaceConfig';
-    if (profile.targetConfig !== undefined && profile.targetConfig !== '' && !validConfig(profile.targetConfig)) return 'targetConfig';
+    if (profile.interfaceConfig !== undefined && profile.interfaceConfig !== '' && !isOpenOcdConfigFile(profile.interfaceConfig)) return 'interfaceConfig';
+    if (profile.targetConfig !== undefined && profile.targetConfig !== '' && !isOpenOcdConfigFile(profile.targetConfig)) return 'targetConfig';
+    if (profile.targetConfigSource === 'installation' && !isOpenOcdBuiltinConfigFile(profile.targetConfig)) return 'targetConfig';
     if (profile.configFiles !== undefined && (!Array.isArray(profile.configFiles) || profile.configFiles.length > 32
-        || profile.configFiles.some(value => !validConfig(value)))) return 'configFiles';
+        || profile.configFiles.some(value => !isOpenOcdConfigFile(value)))) return 'configFiles';
+    if ([profile.targetConfig, ...profile.configFiles ?? []].some(config => config && !openOcdTargetCompatible(config, profile))) {
+        return 'interfaceConfig';
+    }
     if (!profile.targetConfig && !profile.configFiles?.length) return 'targetConfig';
 }
 
@@ -86,17 +147,21 @@ export function quoteOpenOcdWord(value: string): string {
     return `"${value.replace(/[\\$"[\]]/g, character => `\\${character}`)}"`;
 }
 
+export function openOcdTransportSelection(adapter?: FlashProfile['adapter'], transport = 'swd'): string {
+    return adapter === 'stlink'
+        ? `if {[adapter name] eq "st-link"} {set ku_legacy_transport dapdirect_${transport}}`
+            + ` elseif {[adapter name] eq "hla"} {set ku_legacy_transport hla_${transport}}`
+            + ' else {error {The selected interface does not define an ST-Link adapter.}}; '
+            + 'if {[lsearch -exact [capture {transport list}] $ku_legacy_transport] >= 0}'
+            + ` {transport select $ku_legacy_transport} else {transport select ${transport}}`
+        : `transport select ${transport}`;
+}
+
 export function openOcdAdapterCommands(profile: FlashProfile): string[] {
     const issue = nativeFlashConfigurationIssue(profile);
     if (issue) throw new NativeFlashError(issue);
-    const transport = profile.transport ?? 'swd';
-    const selection = profile.adapter === 'stlink'
-        ? `if {[adapter name] eq "st-link"} {transport select dapdirect_${transport}}`
-            + ` elseif {[adapter name] eq "hla"} {transport select hla_${transport}}`
-            + ' else {error {The selected interface does not define an ST-Link adapter.}}'
-        : `transport select ${transport}`;
     return [`adapter serial ${quoteOpenOcdWord(profile.probe!)}`,
-        selection, `adapter speed ${profile.speed ?? 4000}`];
+        openOcdTransportSelection(profile.adapter, profile.transport), `adapter speed ${profile.speed ?? 4000}`];
 }
 
 export async function resolveNativeFlashExecutable(backend: 'openocd' | 'jlink', configured = '',
@@ -163,7 +228,8 @@ export class NativeFlashExecutionError extends Error {
 }
 
 export function runNativeFlashTool(tool: string, executable: string, args: string[], cwd: string, signal?: AbortSignal,
-    onOutput?: (line: string) => void, timeoutMs = 120000): Promise<{ code: number; stdout: string; stderr: string }> {
+    onOutput?: (line: string) => void, timeoutMs = 120000,
+    env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
     return new Promise((resolveResult, reject) => {
         if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
             reject(new RangeError('Native flash timeout must be a positive finite number.'));
@@ -173,7 +239,7 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
             reject(new NativeFlashExecutionError('aborted', null, '', '', null, tool, timeoutMs, signal.reason));
             return;
         }
-        const child = spawn(executable, args, { cwd, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(executable, args, { cwd, env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
         const stdout = new BoundedText(1024 * 1024, 64 * 1024);
         const stderr = new BoundedText(16000);
         const lines: BoundedOutputLines[] = [];
@@ -231,7 +297,7 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
     });
 }
 
-interface ConfigReference { requested: string; value: string; digest?: string; }
+interface ConfigReference { value: string; digest?: string; }
 
 async function digestFile(file: string, signal?: AbortSignal): Promise<string> {
     abortIfNeeded(signal);
@@ -242,20 +308,58 @@ async function digestFile(file: string, signal?: AbortSignal): Promise<string> {
     return hash.digest('hex');
 }
 
-async function configReference(value: string, cwd: string, scriptDirectories: string[],
-    signal?: AbortSignal): Promise<ConfigReference> {
-    const candidates = isAbsolute(value) ? [value] : [resolve(cwd, value), ...scriptDirectories.map(directory => resolve(directory, value))];
+async function existingConfigReference(candidates: string[], signal?: AbortSignal): Promise<ConfigReference | undefined> {
     for (const candidate of candidates) {
         abortIfNeeded(signal);
         const info = await stat(candidate).catch(() => undefined);
-        if (info?.isFile()) return { requested: value, value: candidate, digest: await digestFile(candidate, signal) };
+        if (info?.isFile()) return { value: candidate, digest: await digestFile(candidate, signal) };
     }
-    if (isAbsolute(value) || value.startsWith('.')) throw new NativeFlashError('configFiles', value);
-    // Built-in names are resolved by OpenOCD, whose compiled search path need not be next to its executable.
-    return { requested: value, value };
 }
 
-async function assertArmElf(file: string, signal?: AbortSignal): Promise<void> {
+async function configReference(value: string, cwd: string, scriptDirectories: string[],
+    signal?: AbortSignal): Promise<ConfigReference> {
+    const candidates = isAbsolute(value) ? [value] : [resolve(cwd, value), ...scriptDirectories.map(directory => resolve(directory, value))];
+    const config = await existingConfigReference(candidates, signal);
+    if (config) return config;
+    if (isAbsolute(value) || value.startsWith('.')) throw new NativeFlashError('configFiles', value);
+    // Built-in names are resolved by OpenOCD, whose compiled search path need not be next to its executable.
+    return { value };
+}
+
+async function openOcdScriptDirectories(executable: string, installedPreset: boolean): Promise<string[]> {
+    const bin = dirname(await realpath(executable).catch(() => executable));
+    const installed = [
+        resolve(bin, '../share/openocd/scripts'), resolve(bin, '../scripts'), resolve(bin, '../openocd/scripts'),
+        resolve(bin, 'scripts')
+    ];
+    const override = installedPreset ? undefined : process.env.OPENOCD_SCRIPTS;
+    const extra = override && isAbsolute(override) ? [override] : [];
+    return [...new Set([...extra, ...installed])];
+}
+
+async function resolveOpenOcdConfigs(profile: FlashProfile, cwd: string, scriptDirectories: string[],
+    signal?: AbortSignal): Promise<{ files: ConfigReference[]; directories: string[] }> {
+    const names = openOcdConfigFiles(profile);
+    if (profile.targetConfigSource === 'installation') {
+        const stockNames = profile.interfaceConfig ? [profile.targetConfig!] : [names[0], profile.targetConfig!];
+        for (const directory of scriptDirectories) {
+            const stock = await Promise.all(stockNames.map(name =>
+                existingConfigReference([resolve(directory, name.replaceAll('\\', '/'))], signal)));
+            if (stock.some(config => !config)) continue;
+            const custom = names.some(name => !stockNames.includes(name));
+            return {
+                files: await Promise.all(names.map(name => stock[stockNames.indexOf(name)]
+                    ?? configReference(name, cwd, [directory], signal))),
+                directories: custom ? [...new Set([directory, resolve(cwd)])] : [directory]
+            };
+        }
+        throw new NativeFlashError('installationScripts', stockNames.join(', '));
+    }
+    return { files: await Promise.all(names.map(name => configReference(name, cwd, scriptDirectories, signal))),
+        directories: [...new Set([resolve(cwd), ...scriptDirectories])] };
+}
+
+export async function assertArmElf(file: string, signal?: AbortSignal): Promise<void> {
     const input = await open(file, 'r');
     try {
         const header = Buffer.alloc(52);
@@ -302,12 +406,9 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
     const backend = selected.backend as 'openocd' | 'jlink';
     const executable = await resolveNativeFlashExecutable(backend, backend === 'openocd' ? tools.openocdPath : tools.jlinkPath);
     const approved = Object.freeze({ path: resolve(cwd, image.path), digest: image.digest.toLowerCase() });
-    const scriptDirectories = backend === 'openocd' ? [...new Set([
-        ...(process.env.OPENOCD_SCRIPTS ? [process.env.OPENOCD_SCRIPTS] : []),
-        resolve(dirname(executable), '../share/openocd/scripts'), resolve(dirname(executable), '../scripts')
-    ])].filter(directory => isAbsolute(directory)) : [];
-    const configs = backend === 'openocd' ? await Promise.all(openOcdConfigFiles(selected)
-        .map(value => configReference(value, cwd, scriptDirectories, signal))) : [];
+    const installedPreset = backend === 'openocd' && selected.targetConfigSource === 'installation';
+    const search = backend === 'openocd' ? await openOcdScriptDirectories(executable, installedPreset) : [];
+    const openocd = backend === 'openocd' ? await resolveOpenOcdConfigs(selected, cwd, search, signal) : undefined;
     const tool = backend === 'openocd' ? 'OpenOCD' : 'J-Link';
     const connection = `${tool} · ${selected.target || selected.targetConfig || selected.configFiles?.join(', ')}`
         + ` · ${selected.adapter || (backend === 'jlink' ? 'J-Link' : 'CMSIS-DAP')} (${selected.probe})`
@@ -334,14 +435,15 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                 if (hash.digest('hex') !== approved.digest) throw new NativeFlashError('imageChanged');
                 await assertArmElf(firmware, signal);
                 let args: string[];
-                if (backend === 'openocd') {
-                    args = ['-s', cwd, ...scriptDirectories.flatMap(directory => ['-s', directory]),
+                if (openocd) {
+                    args = [...openocd.directories.flatMap(directory => ['-s', directory]),
                         '-c', 'gdb_port disabled; tcl_port disabled; telnet_port disabled',
-                        '-f', configs[0].value,
+                        '-f', openocd.files[0].value,
                         ...openOcdAdapterCommands(selected).flatMap(command => ['-c', command]),
-                        ...configs.slice(1).flatMap(config => ['-f', config.value]),
+                        ...openocd.files.slice(1).flatMap(config => ['-f', config.value]),
                         '-c', `adapter serial ${quoteOpenOcdWord(selected.probe!)}; adapter speed ${selected.speed ?? 4000}`,
-                        '-c', `program ${quoteOpenOcdWord(firmware)} verify reset exit`];
+                        // Unlike echo, Tcl stdout is not redirected by log_output.
+                        '-c', `program ${quoteOpenOcdWord(firmware)} verify reset; puts stdout "\\n${flashCompleteMarker}"; shutdown`];
                 } else {
                     if (/[\u0000-\u001f\u007f"]/.test(firmware)) throw new NativeFlashError('image');
                     const commander = join(temporary, 'flash.jlink');
@@ -357,15 +459,22 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                     throw new NativeFlashError('imageChanged', undefined, error);
                 });
                 if (currentDigest !== approved.digest) throw new NativeFlashError('imageChanged');
-                for (const config of configs) {
-                    const current = await configReference(config.requested, cwd, scriptDirectories, signal).catch(error => {
+                if (openocd) {
+                    const current = await resolveOpenOcdConfigs(selected, cwd, search, signal).catch(error => {
                         abortIfNeeded(signal);
                         throw new NativeFlashError('configChanged', undefined, error);
                     });
-                    if (current.value !== config.value || current.digest !== config.digest) throw new NativeFlashError('configChanged');
+                    if (openocd.files.some((config, index) =>
+                        current.files[index].value !== config.value || current.files[index].digest !== config.digest)) {
+                        throw new NativeFlashError('configChanged');
+                    }
                 }
                 abortIfNeeded(signal);
-                return await runNativeFlashTool(tool, executable, args, cwd, signal, log);
+                // OpenOCD searches its working directory before -s and also consults OPENOCD_SCRIPTS.
+                const env = installedPreset
+                    ? Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'OPENOCD_SCRIPTS'))
+                    : undefined;
+                return await runNativeFlashTool(tool, executable, args, installedPreset ? temporary : cwd, signal, log, undefined, env);
             } finally { await rm(temporary, { recursive: true, force: true }); }
         }
     });

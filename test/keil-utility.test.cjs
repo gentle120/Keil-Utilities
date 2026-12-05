@@ -61,9 +61,10 @@ test('contributes native project and build trees with localized menus and task t
     }
     const targetEntries = Object.entries(menus).flatMap(([placement, entries]) =>
         entries.filter(entry => entry.command === 'keilUtility.targetSettings').map(entry => ({ placement, ...entry })));
-    assert.equal(targetEntries.find(entry => entry.placement === 'commandPalette')?.when,
-        'keilUtility.hasProject && keilUtility.canEdit',
-        'Target Options is available from the command palette when project editing is allowed');
+    const settingsWhen = 'keilUtility.hasProject && isWorkspaceTrusted';
+    assert.equal(commands.find(entry => entry.command === 'keilUtility.targetSettings').enablement, settingsWhen,
+        'opening Target Options remains available during builds and after failed reads without enabling project edits');
+    assert.equal(targetEntries.find(entry => entry.placement === 'commandPalette')?.when, settingsWhen);
     const visibleTargets = targetEntries.filter(entry => entry.placement !== 'commandPalette');
     assert.deepEqual(visibleTargets.map(entry => [entry.placement, entry.group]), [['view/title', 'navigation@2']],
         'Target Options keeps exactly one title bar shortcut');
@@ -294,6 +295,72 @@ test('edits ARM memory and linker paths in the selected native target only', asy
     await assert.rejects(editProject(saved, 'Target 1', { kind: 'settings', native: { 'ROM1-start': '0x100000000' } }),
         /memory/i);
     assert.equal(fs.readFileSync(file, 'utf8'), xml);
+});
+
+const implicitArmMemory = () => fs.readFileSync(path.join(__dirname, 'fixtures', 'ARM-implicit-memory.uvprojx'), 'utf8');
+
+function armMemoryRegions(project) {
+    return Object.fromEntries(project.targets[0].native.memory.filter(group => group.name).map(group => [
+        group.name, ['start', 'size', 'enabled'].map(field => group.fields.find(entry => entry.id === `${group.name}-${field}`).value)
+    ]));
+}
+
+test('shows Keil device defaults for enabled ARM slots with implicit geometry', async () => {
+    const { parseKeilProject } = require('../out/src/KeilProjectDocument');
+    const parsed = await parseKeilProject('stm32l496.uvprojx', implicitArmMemory());
+    assert.deepEqual(armMemoryRegions(parsed), {
+        ROM1: ['0x0', '0x0', false],
+        IROM1: ['0x8000000', '0x80000', true],
+        IROM2: ['0x0', '0x0', true],
+        IRAM1: ['0x20000000', '0x40000', true],
+        IRAM2: ['0x10000000', '0x10000', true]
+    });
+});
+
+test('prefers explicit ARM geometry and does not inherit disabled region defaults', async () => {
+    const { parseKeilProject } = require('../out/src/KeilProjectDocument');
+    const xml = implicitArmMemory()
+        .replace(/<Cpu>.*<\/Cpu>/, '<Cpu>IRAM1(0x20000000,0x40000) IRAM2(0x10000000,0x10000) IROM(0x8000000,0x80000) IROM2(0x8100000,0x20000)</Cpu>')
+        .replace('<OCR_RVCT4><Type>1</Type><StartAddress /><Size />',
+            '<OCR_RVCT4><Type>1</Type><StartAddress>0x0</StartAddress><Size>0x20000</Size>')
+        .replace('<OCR_RVCT5><Type>1</Type><StartAddress>0x0</StartAddress><Size>0x0</Size>',
+            '<OCR_RVCT5><Type>1</Type><StartAddress>0x8200000</StartAddress><Size>0x8000</Size>')
+        .replace('<Ir2Chk>1</Ir2Chk>', '<Ir2Chk>0</Ir2Chk>')
+        .replace('<Im2Chk>1</Im2Chk>', '<Im2Chk>0</Im2Chk>');
+    const { IROM1, IROM2, IRAM1, IRAM2 } = armMemoryRegions(await parseKeilProject('stm32l496.uvprojx', xml));
+    assert.deepEqual({ IROM1, IROM2, IRAM1, IRAM2 }, {
+        IROM1: ['0x0', '0x20000', true],
+        IROM2: ['0x8200000', '0x8000', false],
+        IRAM1: ['0x20000000', '0x40000', true],
+        IRAM2: ['0x0', '0x0', false]
+    });
+});
+
+test('does not write ARM memory defaults while saving another setting', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const xml = implicitArmMemory();
+    fs.writeFileSync(file, xml);
+    const snapshot = await readProjectSnapshot(file);
+    assert.equal(fs.readFileSync(file, 'utf8'), xml);
+    const saved = await editProject(snapshot, 'stm32l496', { kind: 'settings', native: {
+        listingDirectory: 'Reports', 'IROM1-start': '0x8000000', 'IRAM2-size': '65536'
+    } });
+    assert.equal(saved.projectBytes.toString('utf8'), xml.replace('<ListingPath />', '<ListingPath>Reports\\</ListingPath>'));
+});
+
+test('keeps the inherited start address when the user changes an ARM bank size', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const xml = implicitArmMemory();
+    fs.writeFileSync(file, xml);
+    const snapshot = await readProjectSnapshot(file);
+    const saved = await editProject(snapshot, 'stm32l496', { kind: 'settings', native: { 'IRAM2-size': '0x8000' } });
+    assert.deepEqual(armMemoryRegions(saved.project).IRAM2, ['0x10000000', '0x8000', true]);
+    assert.equal(saved.projectBytes.toString('utf8'), xml.replace(
+        '<OCR_RVCT10><Type>0</Type><StartAddress>0x0</StartAddress><Size>0x0</Size>',
+        '<OCR_RVCT10><Type>0</Type><StartAddress>0x10000000</StartAddress><Size>0x8000</Size>'
+    ));
 });
 
 test('round-trips C51 and C251 external memory through their native target tags', async t => {
@@ -1176,7 +1243,7 @@ test('updates native compiler options and derives inherited include paths and de
     assert.deepEqual(cfg.includePath, [
         root, path.resolve(root, '..', 'Shared'), path.join(root, 'Board Includes'), path.join(root, 'group'), path.join(root, 'detail')
     ]);
-    assert.deepEqual(cfg.defines, ['__CC_ARM=1', 'VALUE=1', 'GROUP=3', 'LOG="a, b"', 'F(x,y)=(x + y)']);
+    assert.deepEqual(cfg.defines, ['VALUE=1', 'GROUP=3', 'LOG="a, b"', 'F(x,y)=(x + y)']);
     assert.equal(sourceConfiguration(root, debug, path.resolve(root, 'unrelated.c')), undefined);
 });
 
@@ -1344,6 +1411,30 @@ test('reports Flash and RAM sizes for ARM without interpreting C51 bit addresses
     assert.equal(incomplete.hasTotals, false);
 });
 
+test('identifies repeated native compilation without counting copies or link steps', () => {
+    const { nativeCompilationSignature } = require('../out/src/buildLog');
+    const compiler = "*** Using Compiler 'V6.24', folder: 'D:\\Keil ARM\\ARMCLANG\\Bin'";
+    const target = "Build target 'Debug profile'";
+    const first = [compiler, target, 'assembling device.s...', 'copying support.o...',
+        'compiling "src\\main.c"...', 'linking...'].join('\r\n');
+    const reordered = [compiler, target, 'compiling src/main.c...', 'assembling device.s...'].join('\n');
+    const signature = nativeCompilationSignature(first, 'Debug profile');
+    assert.ok(signature, 'compiler work in a native Build must be observable');
+    assert.equal(signature, nativeCompilationSignature(reordered, 'Debug profile'));
+    assert.notEqual(signature, nativeCompilationSignature(`${reordered}\ncompiling init.c...`, 'Debug profile'));
+    assert.notEqual(signature, nativeCompilationSignature(`${reordered}\nassembling device.s...`, 'Debug profile'));
+    for (const log of [
+        [compiler, target, 'copying support.o...', 'linking...'].join('\n'),
+        reordered.replace(target, "Build target 'Other'"),
+        reordered.replace(target, "Rebuild target 'Debug profile'"),
+        `${reordered}\n${target}`,
+        `${reordered}\n${compiler}`,
+        reordered.replace(compiler, "*** Using Compiler 'V6.24'")
+    ]) {
+        assert.equal(nativeCompilationSignature(log, 'Debug profile'), undefined);
+    }
+});
+
 test('treats µVision warnings as a completed build, not errors or interrupted runs', () => {
     const { uv4Succeeded } = require('../out/src/uv4');
     for (const [code, signal, expected] of [[0, null, true], [1, null, true], [2, null, false], [11, null, false], [null, 'SIGTERM', false]]) {
@@ -1480,11 +1571,12 @@ function debugHost() {
         }
     };
     // Only the VS Code boundary is replaced; profile resolution and confirmation still use production code.
+    const hostModules = new Set(['./projectCommands', './debugExport', './flashCommands', './flashConfiguration']);
     const load = modulePath => {
         const filename = require.resolve(modulePath);
         const localRequire = createRequire(filename);
         const requireHost = name => name === 'vscode' ? vscode
-            : name === './projectCommands' || name === './debugExport' ? load(localRequire.resolve(name)) : localRequire(name);
+            : hostModules.has(name) ? load(localRequire.resolve(name)) : localRequire(name);
         const module = { exports: {} };
         compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', 'exports'], { filename })(
             requireHost, module, module.exports

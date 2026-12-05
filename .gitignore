@@ -2,6 +2,8 @@
 /out/
 /dist/
 /.vscode-test/
+/.vscode/keil-assistant.log
+/compile-probe.log
 *.vsix
 lint.json
 lint-report.json

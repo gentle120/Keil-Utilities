@@ -12,9 +12,21 @@ import { TextKey } from './strings';
 
 type Text = (key: TextKey, value?: string) => string;
 
-export async function confirmOperation(title: string, action: string, cancel: string, detail?: string, warning?: string, description?: string) {
+export async function confirmOperation(title: string, action: string, cancel: string, detail?: string, warning?: string,
+    description?: string, signal?: AbortSignal) {
+    if (signal?.aborted) return false;
     const proceed = { label: action, detail, description };
-    return await vscode.window.showQuickPick([{ label: cancel }, proceed], { title, placeHolder: warning }) === proceed;
+    const cancellation = signal && new vscode.CancellationTokenSource();
+    const cancelPick = () => cancellation?.cancel();
+    signal?.addEventListener('abort', cancelPick, { once: true });
+    try {
+        const picked = await vscode.window.showQuickPick([{ label: cancel }, proceed], { title, placeHolder: warning },
+            cancellation?.token);
+        return picked === proceed && !signal?.aborted;
+    } finally {
+        signal?.removeEventListener('abort', cancelPick);
+        cancellation?.dispose();
+    }
 }
 
 export async function promptProjectEdit(action: string, target: KeilTarget, t: Text,
@@ -165,13 +177,6 @@ export async function chooseMoveTargetGroup(target: KeilTarget, sourceGroup: num
     }))?.group;
 }
 
-export function promptSourceFolder(parent: string, t: Text) {
-    return vscode.window.showInputBox({
-        title: t('createFolder'), prompt: t('sourceFolderLocation', parent), ignoreFocusOut: true,
-        validateInput: name => validSourceName(name) ? undefined : t('invalidSourceFolder')
-    });
-}
-
 /** Normalizes a user-entered relative path; returns undefined for unsafe paths. */
 function relativeSourcePath(value: string): string | undefined {
     const normalized = value.trim().replace(/\\/g, '/');
@@ -181,22 +186,8 @@ function relativeSourcePath(value: string): string | undefined {
     return parts.join('/');
 }
 
-const presetPaths = new Map<string, { name: string; at: number }>();
-
-/** Supplies the name typed inline in the project tree to the next create command. */
-export function presetSourcePath(parent: string, kind: 'file' | 'folder', name: string): boolean {
-    const relativePath = relativeSourcePath(name);
-    if (!relativePath) return false;
-    presetPaths.set(`${kind}\0${keilPathKey(parent)}`, { name: relativePath, at: Date.now() });
-    return true;
-}
-
 /** Explorer-style name prompt for a new file or folder; supports nested relative paths. */
 export async function promptSourcePath(parent: string, kind: 'file' | 'folder', t: Text): Promise<string | undefined> {
-    const key = `${kind}\0${keilPathKey(parent)}`;
-    const preset = presetPaths.get(key);
-    presetPaths.delete(key);
-    if (preset && Date.now() - preset.at < 10_000) return preset.name;
     const value = kind === 'file' ? 'new.c' : 'NewFolder';
     const answer = await vscode.window.showInputBox({
         title: t(kind === 'file' ? 'createFile' : 'createFolder'),

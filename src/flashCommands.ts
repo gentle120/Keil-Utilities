@@ -2,9 +2,11 @@ import { extname, isAbsolute } from 'path';
 import * as vscode from 'vscode';
 import { matchingProbe, parsePyOcdProbes, programExactProbe, runPyOcd } from './flashProbes';
 import type { FlashProbe, FlashProfile } from './flashProbes';
+import { mergeProbeInventory, scanJLinkInventory } from './features/probeInventory';
+import type { ProbeInventoryEntry } from './features/probeInventory';
 import type { KeilTarget } from './KeilProjectDocument';
 import type { TextKey } from './strings';
-import { NativeFlashError, prepareNativeFlash as prepareNative } from './nativeFlash';
+import { NativeFlashError, prepareNativeFlash as prepareNative, resolveNativeFlashExecutable } from './nativeFlash';
 
 export { isNativeFlashImage, nativeFlashConfigurationIssue } from './nativeFlash';
 
@@ -34,8 +36,32 @@ async function connectedProbes(executable: string, cwd: string, t: Text, signal?
     }
 }
 
-export function scanFlashProbes(cwd: string, t: Text) {
-    return connectedProbes(pyOcdPython(t), cwd, t);
+export function scanFlashProbes(cwd: string, t: Text, signal?: AbortSignal) {
+    return connectedProbes(pyOcdPython(t), cwd, t, signal);
+}
+
+async function jlinkProbes(cwd: string): Promise<ProbeInventoryEntry[]> {
+    const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('jlinkPath', '').trim();
+    try {
+        const executable = await resolveNativeFlashExecutable('jlink', configured);
+        return await scanJLinkInventory(executable, cwd);
+    } catch {
+        return [];
+    }
+}
+
+export async function scanProbeInventory(cwd: string, t: Text,
+    options: { preserveAmbiguity?: boolean } = {}): Promise<ProbeInventoryEntry[]> {
+    let pyocdError: unknown;
+    const pyocd = await scanFlashProbes(cwd, t).then(
+        probes => probes.map(probe => ({ ...probe, backend: 'pyocd' as const })),
+        error => {
+            pyocdError = error;
+            return [];
+        });
+    const jlink = await jlinkProbes(cwd);
+    if (!pyocd.length && !jlink.length && pyocdError) throw pyocdError;
+    return options.preserveAmbiguity ? [...pyocd, ...jlink] : mergeProbeInventory(pyocd, jlink);
 }
 
 export function pyOcdTargetId(value: unknown) {
@@ -50,13 +76,22 @@ export function isPyOcdImage(image?: string): image is string {
 
 export async function selectFlashProbe(profile: FlashProfile, target: KeilTarget, cwd: string, t: Text): Promise<FlashProfile | undefined> {
     const probes = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: t('flashScanningProbes') },
-        () => scanFlashProbes(cwd, t));
-    const unique = probes.filter(probe => matchingProbe(probes, probe.id));
+        () => scanProbeInventory(cwd, t));
     const picked = await vscode.window.showQuickPick([
-        { label: t('flashProbeAuto'), description: t('flashProbeAutoDetail'), id: undefined, target: undefined },
-        ...unique.map(probe => ({ label: probe.name, description: probe.id, id: probe.id, target: probe.target }))
+        { label: t('flashProbeAuto'), description: t('flashProbeAutoDetail'), id: undefined, target: undefined, backend: undefined },
+        ...probes.map(probe => ({
+            label: probe.name, description: `${probe.id} · ${probe.backend}`, id: probe.id, target: probe.target, backend: probe.backend
+        }))
     ], { title: t('flashProbeTitle'), placeHolder: probes.length ? profile.probe : t('flashNoProbes') });
     if (!picked) return;
+    if (picked.backend === 'jlink') {
+        const device = target.device ?? profile.target;
+        if (!device) {
+            void vscode.window.showWarningMessage(t('flashTargetRequired'));
+            return;
+        }
+        return { backend: 'jlink', probe: picked.id, target: device };
+    }
     const targetId = await vscode.window.showInputBox({
         title: t('pyocdTarget'), value: profile.target ?? picked.target ?? target.device?.toLowerCase() ?? '',
         validateInput: value => pyOcdTargetId(value) ? undefined : t('flashInvalidChip')
@@ -93,6 +128,7 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
         if (!(error instanceof NativeFlashError)) throw error;
         const key = error.issue === 'imageChanged' ? 'flashNativeImageChanged'
             : error.issue === 'configChanged' ? 'flashNativeConfigChanged'
+                : error.issue === 'installationScripts' ? 'openOcdFlashScriptsMissing'
                 : error.issue === 'executable' ? 'flashNativeToolPath' : 'flashNativeConfiguration';
         throw new FlashGuidance(t(key, error.message), { cause: error });
     };

@@ -36,10 +36,13 @@
         "esbuild:webview": "node scripts/esbuild-webview.cjs",
         "watch": "tsc -watch -p ./",
         "lint": "eslint .",
-        "test": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
-        "test:unit": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
+        "test": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
+        "test:unit": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
         "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs && node test/ui/environment-smoke.cjs && node test/ui/frontend-edge-cases.cjs",
         "test:host": "npm run compile && node test/run-host.cjs",
+        "test:host:incremental": "npm run compile && node test/run-host-incremental-build.cjs",
+        "test:host:import": "npm run compile && node test/run-host-workspace-import.cjs",
+        "test:host:probe": "npm run compile && node test/run-host-probe-reservation.cjs",
         "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
         "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
     },
@@ -306,7 +309,7 @@
                 "title": "%command.targetSettings%",
                 "category": "Keil Utility",
                 "icon": "$(settings-gear)",
-                "enablement": "keilUtility.canEdit"
+                "enablement": "keilUtility.hasProject && isWorkspaceTrusted"
             },
             {
                 "command": "keilUtility.selectCompiler",
@@ -678,7 +681,7 @@
                 "title": "%command.flashOrBuild%",
                 "category": "Keil Utility",
                 "icon": "$(zap)",
-                "enablement": "keilUtility.hasProject"
+                "enablement": "keilUtility.hasDebug && keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.showEnvironment",
@@ -1093,7 +1096,7 @@
             "commandPalette": [
                 {
                     "command": "keilUtility.targetSettings",
-                    "when": "keilUtility.hasProject && keilUtility.canEdit"
+                    "when": "keilUtility.hasProject && isWorkspaceTrusted"
                 },
                 {
                     "command": "keilUtility.createTarget",
@@ -1138,6 +1141,10 @@
                 {
                     "command": "keilUtility.exportAttach",
                     "when": "keilUtility.hasDebug && keilUtility.canDebug"
+                },
+                {
+                    "command": "keilUtility.flashOrBuild",
+                    "when": "false"
                 },
                 {
                     "command": "keilUtility.compileFile",
@@ -1244,7 +1251,7 @@
                 },
                 {
                     "command": "keilUtility.flashOrBuild",
-                    "when": "keilUtility.hasProject",
+                    "when": "keilUtility.hasDebug",
                     "group": "navigation@11"
                 }
             ]
@@ -1331,7 +1338,7 @@
             {
                 "command": "keilUtility.flashOrBuild",
                 "key": "ctrl+alt+f",
-                "when": "keilUtility.hasProject"
+                "when": "keilUtility.hasDebug && keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.debug",
@@ -1396,6 +1403,9 @@
                         "id": "import",
                         "title": "%walkthrough.import%",
                         "description": "%walkthrough.import.help%",
+                        "media": {
+                            "markdown": "media/walkthrough/import.md"
+                        },
                         "completionEvents": [
                             "onCommand:keilUtility.import"
                         ]
@@ -1404,6 +1414,9 @@
                         "id": "target",
                         "title": "%walkthrough.target%",
                         "description": "%walkthrough.target.help%",
+                        "media": {
+                            "markdown": "media/walkthrough/target.md"
+                        },
                         "completionEvents": [
                             "onCommand:keilUtility.selectTarget"
                         ]
@@ -1412,6 +1425,9 @@
                         "id": "build",
                         "title": "%walkthrough.build%",
                         "description": "%walkthrough.build.help%",
+                        "media": {
+                            "markdown": "media/walkthrough/build.md"
+                        },
                         "completionEvents": [
                             "onCommand:keilUtility.build"
                         ]
@@ -1420,6 +1436,9 @@
                         "id": "flash",
                         "title": "%walkthrough.flash%",
                         "description": "%walkthrough.flash.help%",
+                        "media": {
+                            "markdown": "media/walkthrough/flash.md"
+                        },
                         "completionEvents": [
                             "onCommand:keilUtility.flashOrBuild"
                         ]

@@ -10,6 +10,8 @@ export interface WebviewAssets {
     codicon?: string;
     /** Merged host text bundle injected as JSON for the webview `panelText`. */
     messages?: Record<string, string>;
+    /** VS Code language id, used for the document lang attribute. */
+    language?: string;
 }
 
 /** Minimal document shell: the webview owns its DOM, the host only supplies
@@ -26,8 +28,9 @@ export function webviewDocument(assets: WebviewAssets): string {
     const messages = assets.messages
         ? `\n    <script type="application/json" id="ku-messages" nonce="${nonce}">${JSON.stringify(assets.messages).replace(/</g, '\\u003c')}</script>`
         : '';
+    const lang = (assets.language ?? 'en').replace(/[^a-zA-Z-]/g, '') || 'en';
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${lang}">
 <head>
     <meta charset="UTF-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${assets.cspSource} data:; style-src ${assets.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; font-src ${assets.cspSource};">
@@ -36,7 +39,7 @@ export function webviewDocument(assets: WebviewAssets): string {
 ${links}${codicon}
 </head>
 <body class="${assets.bodyClass ?? ''}">
-    <div id="root" role="main"></div>${messages}
+    <div id="root"></div>${messages}
     <script nonce="${nonce}" src="${assets.script}"></script>
 </body>
 </html>`;

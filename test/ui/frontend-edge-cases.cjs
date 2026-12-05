@@ -146,7 +146,7 @@ const overflow = page => page.evaluate(() => document.documentElement.scrollWidt
             await page.evaluate(d => window.postMessage({ type: 'data', data: d }, '*'), reportFixture);
             await page.waitForSelector('.ku-nav-item[data-page-id="log"]');
             await page.click('.ku-nav-item[data-page-id="log"]');
-            await page.click('.ku-header-actions .ku-button:nth-child(3)');
+            await page.locator('.ku-header-actions').getByRole('button', { name: /导出/ }).click();
             const posted = await page.evaluate(() => window.__posted);
             check(posted.some(m => m.type === 'export' && m.tab === 'log'), 'export posts active tab');
             // Keyboard Home/End.
@@ -164,6 +164,8 @@ const overflow = page => page.evaluate(() => document.documentElement.scrollWidt
             const { page, errors } = await openPanel(browser, server, 'settings', 1030);
             await page.waitForFunction(() => window.__posted.length > 0);
             await page.evaluate(d => window.postMessage(d, '*'), { ...settingsFixture, resetDraft: true });
+            await page.waitForSelector('.ku-nav-item[data-page-id="overview"][aria-selected="true"]');
+            await page.click('.ku-nav-item[data-page-id="compiler"]');
             await page.waitForSelector('#define');
             // Make a memory address invalid, return to the compiler tab, then
             // Ctrl+S must switch back to memory and focus the bad field.
@@ -187,14 +189,14 @@ const overflow = page => page.evaluate(() => document.documentElement.scrollWidt
             if (panel === 'report') await page.evaluate(d => window.postMessage({ type: 'data', data: d }, '*'), reportFixture);
             if (panel === 'settings') await page.evaluate(d => window.postMessage(d, '*'), { ...settingsFixture, resetDraft: true });
             if (panel === 'flash') await page.evaluate(() => window.postMessage({ type: 'data', epoch: '1', data: {
-                language: 'zh-cn', revision: 1, idle: true,
-                connection: { backend: 'pyocd', backends: ['pyocd', 'openocd'], rows: [], canProgram: true, canBuildAndProgram: true },
-                probe: { scanning: false, probes: [], detecting: false }
+                language: 'zh-cn', revision: 1, idle: true, firmwareSource: 'target',
+                connection: { backend: 'pyocd', backends: ['pyocd', 'openocd'], rows: [], canConfigure: true, canProgram: true, canBuildAndProgram: true },
+                probe: { scanning: false, probes: [], canScan: true }
             } }, '*'));
             if (panel === 'environment') await page.evaluate(() => window.postMessage({ type: 'data', data: {
                 language: 'zh-cn', rows: [{ id: 'uv4', label: 'Keil', kind: 'uv4', status: 'ready', path: 'C:/Keil/UV4.exe' }]
             } }, '*'));
-            await page.waitForSelector('.ku-nav-item');
+            await page.waitForSelector(panel === 'flash' ? '#ku-act-flash' : '.ku-nav-item');
             await page.waitForTimeout(200);
             check(await overflow(page) <= 1, `${panel} narrow (400px) horizontal overflow`);
             const navDir = await page.$eval('.ku-layout', n => getComputedStyle(n).flexDirection);

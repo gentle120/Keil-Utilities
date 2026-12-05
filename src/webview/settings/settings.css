@@ -1,7 +1,4 @@
-/* Target settings panel — ported from media/target-settings.css (M5.2).
- * Field layouts, memory table, save bar and narrow-viewport rules are kept
- * verbatim; the outer form grid became .settings-shell inside the shared
- * two-column layout, and lucide mask icons became codicons. */
+@import '../shared/styles/workbench.css';
 
 :root {
     --muted: var(--vscode-descriptionForeground);
@@ -14,27 +11,26 @@ body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
 body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
 
 ku-settings-app { display: flex; flex: 1; min-height: 0; }
-ku-settings-compiler, ku-settings-paths, ku-settings-memory, ku-settings-output { display: block; min-width: 0; }
+ku-settings-overview, ku-settings-compiler, ku-settings-paths, ku-settings-memory, ku-settings-output { display: block; min-width: 0; }
 .settings-shell { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .settings-scroll { overflow: auto; flex: 1; min-height: 0; }
 .settings-scroll > .container.ku-page {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
     max-width: 980px;
     margin: 0 auto;
-    padding: 20px 24px 28px;
+    padding: 12px 20px 18px;
 }
 .settings-scroll > .container.ku-page > * { min-width: 0; }
-#project, #target, #metadata, .ku-title-wrap { overflow-wrap: anywhere; word-break: break-word; }
+#target, #metadata, .ku-title-wrap { overflow-wrap: anywhere; word-break: break-word; }
 
-header.ku-panel-header {
-    margin: 0 0 14px;
-    padding: 0 0 14px;
+.settings-shell .ku-panel-header {
+    margin: 0;
+    padding: 0 0 8px;
     border-bottom: 1px solid var(--line);
 }
-#project { margin: 0 0 2px; font-size: 12px; color: var(--muted); }
-#target { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+#target { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; letter-spacing: 0; }
 #metadata { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
 #metadata:empty { display: none; }
 
@@ -49,13 +45,7 @@ header.ku-panel-header {
     background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
 }
 
-section.ku-card {
-    margin: 0;
-    padding: 14px 16px 16px;
-    min-width: 0;
-}
-
-.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
 .field {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -107,13 +97,13 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 .path-list { align-items: start; }
 #output-paths { display: contents; }
 
-/* Compiler and output tabs: report-like rows inside one card. */
+/* Compiler and output tabs: settings rows separated by dividers. */
 #compiler > .fields, #output > .fields { display: block; }
 #compiler .field, #output .field {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 12px 0;
+    padding: 8px 0;
     border-top: 1px solid var(--line);
     border-left: 0;
 }
@@ -127,29 +117,23 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 #output .field > select, #output .field > .path-control { width: 100%; }
 #compiler .field > textarea { margin-top: 4px; }
 #output .field > .path-preview { margin-top: 4px; }
-#output .field-note { margin: 10px 0 14px; color: var(--muted); font-size: 12px; }
+#output .field-note { margin: 8px 0 10px; color: var(--muted); font-size: 12px; }
 #output .field:has(> .field-heading .check) { flex-direction: column; }
 #compiler label, #output label { font-weight: 400; font-size: 13px; }
 
 /* Paths and memory tabs keep their compact grouped rows. */
 .settings-group { padding: 0; }
 .settings-group + .settings-group {
-    margin-top: 16px;
-    padding-top: 16px;
+    margin-top: 12px;
+    padding-top: 12px;
     border-top: 1px solid var(--line);
-}
-.settings-group h2 {
-    margin: 0 0 10px;
-    color: var(--vscode-settings-headerForeground, var(--vscode-editor-foreground));
-    font-size: 13px;
-    font-weight: 600;
 }
 #paths .settings-group h2 { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 #paths .field {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 12px 0;
+    padding: 8px 0;
     border-bottom: 1px solid var(--line);
     border-left: 0;
 }
@@ -193,7 +177,7 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
     padding: 5px 0;
     border-bottom: 1px solid var(--line);
 }
-#memory .linker-summary { margin-bottom: 8px; }
+#memory .linker-summary { margin-bottom: 6px; }
 .linker-context {
     display: flex;
     flex-wrap: wrap;
@@ -213,9 +197,9 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 .check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--focus); }
 .check label { cursor: pointer; }
 
-#memory-options { margin-bottom: 13px; }
+#memory-options { margin-bottom: 10px; }
 #memory-options:empty { display: none; }
-#memory-hint { margin: 0 0 8px; }
+#memory-hint { margin: 0 0 6px; }
 .memory-table { border-collapse: collapse; width: 100%; table-layout: fixed; }
 .memory-table th, .memory-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 .memory-table thead th {
@@ -257,23 +241,19 @@ textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
 kbd { font: 11px/1.4 var(--mono); opacity: .8; white-space: nowrap; }
 
 footer {
-    visibility: hidden;
-    border-top: 1px solid transparent;
-    background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-}
-footer:has(#revert-all:not(:disabled), #dirty:not(:empty), #result:not(:empty)) {
     visibility: visible;
-    border-top-color: var(--line);
+    border-top: 1px solid var(--line);
+    background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
 }
 footer #revert-all:disabled { display: none; }
 .save-controls {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 7px 10px;
+    gap: 6px 10px;
     max-width: 980px;
     margin: 0 auto;
-    padding: 10px 24px 12px;
+    padding: 7px 20px 8px;
 }
 button {
     display: inline-flex;
@@ -318,8 +298,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 #result:empty { display: none; }
 #dirty:not(:empty) .codicon { color: var(--vscode-testing-iconPassed, #3fb950); font-size: 12px; }
 
-/* Autosave: the save button is gone; footer becomes a status strip. */
-footer #save { display: none !important; }
+/* Explicit save: the footer is the single place that owns save/revert/dirty
+ * state. Autosave was removed so the button, the dirty counter and the
+ * header status can never disagree about whether an edit is persisted. */
+#save { color: var(--vscode-button-foreground); }
+#save:disabled {
+    opacity: 1;
+    color: var(--vscode-disabledForeground, var(--muted));
+    background: var(--vscode-button-secondaryBackground, transparent);
+    border-color: var(--line);
+}
 
 /* Wide editor: label/hint on the left, control on the right — the VS Code
  * settings convention. Checkbox rows stay stacked. */
@@ -341,8 +329,47 @@ footer #save { display: none !important; }
     #output .field:has(> .field-heading .check) { display: flex; flex-direction: column; }
 }
 
+.settings-overview > .ku-workbench-section + .ku-workbench-section {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+}
+.settings-overview-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+}
+.settings-overview-header .ku-workbench-section-title {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.settings-overview-status { max-width: 100%; min-width: 0; }
+.settings-overview-status .ku-badge {
+    display: block;
+    height: auto;
+    min-height: 18px;
+    padding-block: 2px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.settings-overview-list { margin: 3px 0 0; font-size: 13px; }
+.settings-overview-row {
+    display: grid;
+    grid-template-columns: min(42%, 160px) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 10px;
+    padding: 2px 0;
+}
+.settings-overview-row dt, .settings-overview-row dd { margin: 0; overflow-wrap: anywhere; }
+.settings-overview-row dt, .settings-overview-path { color: var(--muted); }
+.settings-overview-row code { font: 12px/1.4 var(--mono); }
+.settings-overview-path { display: block; margin-top: 2px; }
+
 @media (max-width: 620px) {
-    .settings-scroll > .container.ku-page { padding: 14px 12px 20px; }
+    .settings-scroll > .container.ku-page { padding: 10px 12px 16px; }
     .save-controls { padding-inline: 12px; }
     .fields { grid-template-columns: minmax(0, 1fr); }
     #compiler .field, #output .field { grid-template-columns: minmax(0, 1fr); gap: 4px; }

@@ -65,6 +65,10 @@ const fixture = {
     generatedAt: Date.now()
 };
 
+function postReport(data) {
+    window.postMessage({ type: 'data', data, reportId: 300 + data.revision }, '*');
+}
+
 function serve() {
     const messages = JSON.stringify(webviewMessages('report', 'zh-cn')).replace(/</g, '\\u003c');
     const server = createServer((request, response) => {
@@ -98,6 +102,39 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
     return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
+function navigationGeometry(page) {
+    return page.$$eval('.ku-nav-item', nodes => {
+        const tablist = nodes[0]?.closest('[role="tablist"]');
+        const navigation = tablist?.getBoundingClientRect();
+        const attributes = document.querySelector('.ku-report-attributes');
+        const main = (attributes?.closest('main') ?? attributes)?.getBoundingClientRect();
+        const tabs = nodes.map(node => node.getBoundingClientRect());
+        return {
+            orientation: tablist ? (tablist.getAttribute('aria-orientation') ?? 'horizontal') : null,
+            inOneRow: tabs.length === 6 && tabs.slice(1).every((tab, i) =>
+                tab.left >= tabs[i].right - 1 && Math.abs(tab.top - tabs[i].top) <= 1),
+            stacked: tabs.length === 6 && tabs.slice(1).every((tab, i) => tab.top >= tabs[i].bottom - 1),
+            aboveContent: Boolean(navigation && main && navigation.bottom <= main.top + 1 &&
+                navigation.left < main.right && navigation.right > main.left),
+            offscreen: tabs.filter(tab => tab.width <= 0 || tab.height <= 0 || tab.left < -1 ||
+                tab.right > innerWidth + 1 || tab.top < -1 || tab.bottom > innerHeight + 1).length
+        };
+    });
+}
+
+function overviewMemory(page) {
+    return page.$$eval('.ku-region-row', rows => rows.map(row => {
+        const bar = row.querySelector('.ku-bar');
+        const usedWidth = bar ? [...bar.querySelectorAll('.ku-bar-seg')]
+            .reduce((sum, segment) => sum + segment.getBoundingClientRect().width, 0) : 0;
+        return {
+            text: row.innerText.replace(/\s+/g, ' ').trim(),
+            occupied: bar ? usedWidth / bar.clientWidth : null,
+            height: bar?.getBoundingClientRect().height ?? 0
+        };
+    }));
+}
+
 (async () => {
     if (!existsSync(join(root, 'out', 'webview', 'report', 'index.js'))) {
         console.error('report-smoke: run `npm run compile` first (missing out/webview/report/index.js)');
@@ -109,7 +146,7 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
     const browser = await chromium.launch({ channel: 'msedge' });
     const failures = [];
     try {
-        const page = await browser.newPage({ viewport: { width: 980, height: 760 } });
+        const page = await browser.newPage({ viewport: { width: 1080, height: 760 } });
         const errors = [];
         page.on('pageerror', error => errors.push(String(error)));
         page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -124,19 +161,96 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
         });
         await page.goto(url);
         await page.waitForSelector('.ku-nav-item', { timeout: 10000 });
+        const topHeading = page.locator('.ku-topbar-heading');
+        const loadingTitle = await topHeading.textContent();
         const tabs = await page.$$eval('.ku-nav-item', nodes => nodes.map(node => node.textContent.trim()));
         if (tabs.length !== 6) failures.push(`expected 6 nav items, got ${tabs.length}: ${tabs.join(',')}`);
         const selected = await page.$eval('.ku-nav-item[aria-selected="true"]', node => node.getAttribute('data-page-id'));
         if (selected !== 'overview') failures.push(`initial page is ${selected}, expected overview`);
-        await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
+        await page.evaluate(postReport, fixture);
         await page.waitForSelector('.ku-bar', { timeout: 5000 });
+        const reportTitle = await topHeading.textContent();
+        if (loadingTitle !== '构建报告' || reportTitle !== '构建报告') {
+            failures.push(`report navigation title should stay 构建报告 after loading: "${loadingTitle}" -> "${reportTitle}"`);
+        }
+        const reportContext = page.getByRole('tabpanel').locator('.page-subtitle');
+        const subtitle = await reportContext.textContent();
+        if (!subtitle.includes('motion / Debug') || !subtitle.includes('STM32F407VG')) {
+            failures.push(`report subtitle should show the project, target and device: "${subtitle}"`);
+        }
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         if (overflow > 1) failures.push(`overview overflows horizontally by ${overflow}px`);
+        const conclusion = await page.$$eval('.ku-conclusion', nodes => nodes.length);
+        if (conclusion !== 1) failures.push(`expected one conclusion strip, got ${conclusion}`);
+        const capacityRows = await overviewMemory(page);
+        for (const [index, label, usage, occupied] of [
+            [0, 'Flash', '40.3 KB / 1.00 MB 3.9%', 0.0393],
+            [1, 'RAM', '18.5 KB / 192.0 KB 9.6%', 0.0961]
+        ]) {
+            const row = capacityRows[index];
+            if (!row?.text.includes(`${label} ${usage}`)) {
+                failures.push(`${label} should show used and total capacity next to its bar: ${row?.text}`);
+            }
+            if (row?.occupied == null || Math.abs(row.occupied - occupied) > 0.002 || row.height > 12) {
+                failures.push(`${label} should show its share of total capacity in a thin bar: ${JSON.stringify(row)}`);
+            }
+        }
+        if (!capacityRows[0]?.text.includes('Code 29.3 KB') || !capacityRows[1]?.text.includes('ZI data 16.6 KB')) {
+            failures.push('capacity bars should retain the segment byte counts');
+        }
+        for (const width of [721, 1080]) {
+            await page.setViewportSize({ width, height: 760 });
+            const nav = await navigationGeometry(page);
+            if (nav.orientation !== 'horizontal' || !nav.inOneRow || !nav.aboveContent || nav.offscreen) {
+                failures.push(`expected one visible horizontal row of tabs above the report at ${width}px, got ${JSON.stringify(nav)}`);
+            }
+        }
+        const sections = await page.evaluate(() =>
+            ['attributes', 'build', 'memory-summary'].map(name => {
+                const section = document.querySelector(`.ku-report-${name}`);
+                if (!section) return null;
+                const { left, top, right, bottom } = section.getBoundingClientRect();
+                return { left, top, right, bottom, text: section.innerText.replace(/\s+/g, ' ').trim() };
+            })
+        );
+        if (!sections.every(Boolean) || !sections.slice(1).every((section, i) => {
+            const previous = sections[i];
+            return section.top >= previous.bottom - 1 && Math.abs(section.left - previous.left) <= 1 &&
+                Math.abs(section.right - previous.right) <= 1;
+        })) failures.push('overview should stack build attributes, build and outputs, and memory in one column');
+        const memoryHeadings = await page.$$eval('.ku-overview h2', nodes => nodes.map(node => node.textContent.trim()));
+        if (!memoryHeadings.includes('内存') || memoryHeadings.some(heading => /内存摘要|内存分布|memoryBreakdown/.test(heading))) {
+            failures.push(`overview should show one localized memory section, got ${memoryHeadings.join(', ')}`);
+        }
+        if (!sections[0]?.text.includes('STM32F407VG')) failures.push('build attributes do not display the target device');
+        if (!sections[1]?.text.includes('motion.axf')) failures.push('build and outputs does not display the primary output');
+        const buildText = sections[1]?.text ?? '';
+        if (!/(?:\b1\s*错误|错误\s*[:：]?\s*1\b)/.test(buildText)) failures.push('build and outputs does not display the reported error count of 1');
+        const rebuild = await page.$eval('.ku-conclusion .ku-button-primary', node => node.textContent.trim());
+        if (!rebuild) failures.push('conclusion strip has no rebuild action');
+        await page.setViewportSize({ width: 1080, height: 960 });
         await page.screenshot({ path: join(shot, 'report-overview-dark.png'), fullPage: false });
+        await page.setViewportSize({ width: 1080, height: 760 });
+        await page.click('.ku-conclusion .ku-button-primary');
+        if (!(await page.$eval('.ku-conclusion .ku-button-primary', node => node.disabled))) {
+            failures.push('rebuild action was not disabled while pending');
+        }
 
         // Memory page via nav click; sunburst + tree must render.
         await page.click('.ku-nav-item[data-page-id="memory"]');
         await page.waitForSelector('.ku-arc', { timeout: 5000 });
+        const detailCapacity = async () => (await page.locator('.ku-memory-capacities').allTextContents())
+            .join(' ').replace(/\s+/g, ' ').trim();
+        const allCapacity = await detailCapacity();
+        if (!allCapacity.includes('Flash 40.3 KB / 1.00 MB 3.9%') || !allCapacity.includes('RAM 18.5 KB / 192.0 KB 9.6%')) {
+            failures.push(`memory details should show both capacities in the total view: ${allCapacity}`);
+        }
+        await page.getByRole('tab', { name: 'RAM', exact: true }).click();
+        const ramCapacity = await detailCapacity();
+        if (ramCapacity.includes('Flash') || !ramCapacity.includes('RAM 18.5 KB / 192.0 KB')) {
+            failures.push(`RAM view should only display RAM capacity: ${ramCapacity}`);
+        }
+        await page.getByRole('tab', { name: '总计', exact: true }).click();
         const arcs = await page.$$eval('.ku-arc', nodes => nodes.length);
         if (arcs < 4) failures.push(`sunburst rendered ${arcs} arcs`);
         const rows = await page.$$eval('.ku-tree-row', nodes => nodes.length);
@@ -149,6 +263,42 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
         const firstName = await page.$eval('.ku-tree-row .ku-tree-label', node => node.textContent);
         if (firstName !== 'bss') failures.push(`name-asc sort: first row is "${firstName}", expected bss`);
 
+        // Search reveals matching descendants without changing the expansion or chart inputs.
+        const tree = page.locator('ku-memory-tree');
+        const sourceGroup = tree.locator('[data-key="/rom/src"]');
+        const motorRow = tree.locator('[data-key="/rom/src/motor.c"]');
+        const mainRow = tree.locator('[data-key="/rom/src/main.c"]');
+        await sourceGroup.press('ArrowLeft');
+        if (await sourceGroup.getAttribute('aria-expanded') !== 'false' || await motorRow.count()) {
+            failures.push('expected the source group to be collapsed before searching');
+        }
+        const chart = page.locator('ku-memory-sunburst');
+        const chartInputs = await chart.evaluateHandle(node => ({ roots: node.roots, update: node.updateComplete }));
+        const searchMemory = async query => {
+            await page.locator('.ku-search').fill(query);
+            await tree.evaluate(node => node.updateComplete);
+        };
+        await searchMemory('SRC');
+        if ((await sourceGroup.locator('mark').allTextContents()).join('') !== 'src' ||
+            await sourceGroup.getAttribute('aria-expanded') === 'true' || await motorRow.count() || await mainRow.count()) {
+            failures.push('matching a group name should not reveal its unrelated descendants');
+        }
+        await searchMemory('MOTOR');
+        if (await sourceGroup.getAttribute('aria-expanded') !== 'true' ||
+            (await motorRow.locator('mark').allTextContents()).join('') !== 'motor' || await mainRow.count()) {
+            failures.push('memory search should reveal and highlight matches under collapsed groups');
+        }
+        if (!await chart.evaluate((node, saved) => node.roots === saved.roots && node.updateComplete === saved.update, chartInputs)) {
+            failures.push('list-only search should not replace chart inputs or schedule a chart render');
+        }
+        await chartInputs.dispose();
+        if (await motorRow.count()) await motorRow.click();
+        await searchMemory('');
+        if (await sourceGroup.getAttribute('aria-expanded') !== 'false' || await motorRow.count()) {
+            failures.push('clearing search should restore the explicit collapse even after selecting a result');
+        }
+        await sourceGroup.press('ArrowRight');
+
         // Sunburst → tree selection sync: clicking the src arc selects the tree row.
         await page.evaluate(() => {
             const arcs = [...document.querySelectorAll('.ku-arc')];
@@ -160,11 +310,20 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
         if (!selectedKey || !selectedKey.startsWith('/rom/')) failures.push(`sunburst click selected "${selectedKey}", expected a /rom/ key`);
         await page.screenshot({ path: join(shot, 'report-memory-dark.png'), fullPage: false });
 
-        // Keyboard navigation: ArrowDown from memory moves to artifacts.
-        await page.focus('.ku-nav-item[data-page-id="memory"]');
-        await page.keyboard.press('ArrowDown');
-        const keyboardPage = await page.$eval('.ku-nav-item[aria-selected="true"]', node => node.getAttribute('data-page-id'));
-        if (keyboardPage !== 'artifacts') failures.push(`ArrowDown selected ${keyboardPage}, expected artifacts`);
+        // Keyboard navigation moves selection and focus across the top tabs.
+        for (const [key, expected] of [
+            ['ArrowRight', 'artifacts'],
+            ['ArrowLeft', 'diagnostics'],
+            ['Home', 'overview'],
+            ['End', 'log']
+        ]) {
+            await page.click('.ku-nav-item[data-page-id="memory"]');
+            await page.keyboard.press(key);
+            const keyboardPage = await page.$eval('.ku-nav-item[aria-selected="true"]', node => node.getAttribute('data-page-id'));
+            if (keyboardPage !== expected) failures.push(`${key} selected ${keyboardPage}, expected ${expected}`);
+            const keyboardFocus = await page.evaluate(() => document.activeElement?.dataset.pageId);
+            if (keyboardFocus !== expected) failures.push(`${key} focused ${keyboardFocus}, expected ${expected}`);
+        }
 
         // Every nav page renders without errors.
         for (const id of ['overview', 'compile', 'diagnostics', 'memory', 'artifacts', 'log']) {
@@ -173,8 +332,124 @@ body{margin:0}</style></head><body class="ku-report"><div id="root"></div>
         }
         const posted = await page.evaluate(() => globalThis.__posted);
         if (!posted.some(message => message && message.type === 'ready')) failures.push('webview never posted ready');
-        const exportDisabled = await page.$eval('.ku-header-actions .ku-button:nth-child(3)', node => node.disabled);
+        if (!posted.some(message => message && message.type === 'rebuild' && message.reportId === 307)) {
+            failures.push('rebuild action was not bound to the displayed report');
+        }
+        const exportDisabled = await page.locator('.ku-header-actions').getByRole('button', { name: /导出/ }).isDisabled();
         if (exportDisabled) failures.push('export button disabled with data present');
+
+        // Narrow window: all six tabs and the dashboard must stay on-screen.
+        await page.click('.ku-nav-item[data-page-id="overview"]');
+        await page.setViewportSize({ width: 360, height: 760 });
+        const narrowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (narrowOverflow > 1) failures.push(`narrow overview overflows horizontally by ${narrowOverflow}px`);
+        const narrowNav = await navigationGeometry(page);
+        if (narrowNav.orientation !== 'horizontal' || narrowNav.stacked || !narrowNav.aboveContent) {
+            failures.push(`expected horizontal tabs above the report at 360px, got ${JSON.stringify(narrowNav)}`);
+        }
+        if (narrowNav.offscreen) failures.push(`${narrowNav.offscreen} nav items are off-screen at 360px`);
+        await page.screenshot({ path: join(shot, 'report-overview-narrow.png'), fullPage: false });
+        await page.evaluate(postReport, {
+            ...fixture,
+            capacity: { ram: 196608 },
+            memory: { ...fixture.memory, regions: [
+                { ...fixture.memory.regions[0], label: 'Flash (unconfigured)', total: undefined },
+                fixture.memory.regions[1]
+            ] }
+        });
+        await page.getByText('Flash (unconfigured)', { exact: true }).first().waitFor();
+        const [unknown] = await overviewMemory(page);
+        if (unknown?.occupied !== null || !unknown.text.includes('40.3 KB 总容量未知') || !unknown.text.includes('Code 29.3 KB')) {
+            failures.push(`unknown total should keep the used amount and legend without a bar: ${JSON.stringify(unknown)}`);
+        }
+        await page.evaluate(postReport, { ...fixture, memory: undefined });
+        await page.getByText('Flash', { exact: true }).first().waitFor();
+        const [buildSizeOnly] = await overviewMemory(page);
+        if (!buildSizeOnly?.text.includes('Flash 40.3 KB / 1.00 MB 3.9%') ||
+            buildSizeOnly.occupied == null || Math.abs(buildSizeOnly.occupied - 0.0393) > 0.003) {
+            failures.push(`capacity should also work with the build size when there is no map: ${JSON.stringify(buildSizeOnly)}`);
+        }
+        await page.evaluate(postReport, {
+            ...fixture, memory: {
+                ...fixture.memory, format: 'unknown', regions: [], nodes: { rom: [], ram: [] }, sections: [], modules: []
+            }
+        });
+        await page.click('.ku-nav-item[data-page-id="memory"]');
+        await page.waitForSelector('.ku-memory');
+        const whenMapIsUnreadable = await detailCapacity();
+        if (!whenMapIsUnreadable.includes('Flash 40.3 KB / 1.00 MB 3.9%') ||
+            await page.locator('ku-memory-sunburst').count()) {
+            failures.push(`memory details should keep the build-size fallback instead of an empty map chart: ${whenMapIsUnreadable}`);
+        }
+        await page.evaluate(postReport, {
+            ...fixture, revision: 8, capacity: { flash: 1024 },
+            memory: {
+                ...fixture.memory,
+                regions: [{ id: 'rom', label: 'Flash', used: 100, total: 128, segments: [{ label: 'Code', size: 100 }] }],
+                nodes: { ram: [], rom: [{ name: 'A', size: 60, children: [{ name: 'A1', size: 60 }] }, { name: 'B', size: 40 }] }
+            }
+        });
+        await page.waitForFunction(() => document.querySelectorAll('.ku-arc').length === 3);
+        const plot = await page.$$eval('.ku-arc', ([a, a1, b]) => {
+            const fill = (path, x) => path.isPointInFill(new DOMPoint(x, 0));
+            return {
+                a: [fill(a, 80), fill(a, -80)],
+                a1: [fill(a1, 120), fill(a1, -120)],
+                b: [fill(b, 80), fill(b, -80)]
+            };
+        });
+        if (JSON.stringify(plot) !== JSON.stringify({ a: [true, false], a1: [true, false], b: [false, true] })) {
+            failures.push(`sunburst sectors must stay in their parent's angle without covering siblings: ${JSON.stringify(plot)}`);
+        }
+        const capped = await detailCapacity();
+        if (!capped.includes('100 B / 128 B 78.1%') || !capped.includes('链接上限') || !capped.includes('芯片总容量 1.00 KB')) {
+            failures.push(`memory detail should show the linker limit and full chip capacity independently: ${capped}`);
+        }
+        const narrowChartOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        if (narrowChartOverflow > 1) failures.push(`narrow memory view overflows horizontally by ${narrowChartOverflow}px`);
+        await page.locator('.ku-sunburst').focus();
+        await page.keyboard.press('Home');
+        await page.keyboard.press('Enter');
+        const keyboardArc = await page.evaluate(() => document.querySelector('.ku-tree-selected')?.getAttribute('data-key'));
+        if (keyboardArc !== '/rom/A') failures.push(`sunburst Home and Enter should select A, got ${keyboardArc}`);
+        await page.evaluate(postReport, {
+            ...fixture, revision: 9, project: { ...fixture.project, target: 'Release' },
+            memory: {
+                ...fixture.memory,
+                regions: [{ id: 'rom', label: 'Flash', used: 100000, segments: [{ label: 'Code', size: 100000 }] }],
+                nodes: { ram: [], rom: [{ name: 'Big', size: 99999 }, { name: 'Small', size: 1 }] }
+            }
+        });
+        await page.waitForFunction(() => document.querySelectorAll('.ku-arc').length === 2);
+        const refreshedTitle = await topHeading.textContent();
+        const refreshedSubtitle = await reportContext.textContent();
+        if (refreshedTitle !== '构建报告' || !refreshedSubtitle.includes('motion / Release')) {
+            failures.push(`changing the report target should update only the content subtitle: "${refreshedTitle}", "${refreshedSubtitle}"`);
+        }
+        const almostFull = await page.$$eval('.ku-arc', ([big, small]) => {
+            const angle = -Math.PI / 2 - Math.PI / 100000;
+            const shared = new DOMPoint(80 * Math.cos(angle), 80 * Math.sin(angle));
+            return { big: big.isPointInFill(shared), small: small.isPointInFill(shared),
+                dimmed: [big, small].some(path => path.getAttribute('opacity') === '0.25') };
+        });
+        if (almostFull.big || !almostFull.small || almostFull.dimmed) {
+            failures.push(`tiny sibling sectors must keep their angle and clear a previous target's selection: ${JSON.stringify(almostFull)}`);
+        }
+
+        // The Info chip is only available while a report contains informational diagnostics.
+        await page.click('.ku-nav-item[data-page-id="diagnostics"]');
+        const infoEntry = { ...fixture.diagnostics[0], severity: 'information', message: 'Information from the previous build' };
+        await page.evaluate(postReport, { ...fixture, revision: 10, diagnostics: [...fixture.diagnostics, infoEntry] });
+        const infoChip = page.getByRole('button', { name: '信息 1', exact: true });
+        await infoChip.click();
+        if (await infoChip.getAttribute('aria-pressed') !== 'true') failures.push('could not select the Info filter');
+        await page.evaluate(postReport, { ...fixture, revision: 11 });
+        await infoChip.waitFor({ state: 'detached' });
+        const allChip = page.getByRole('button', { name: '全部 2', exact: true });
+        if (await allChip.getAttribute('aria-pressed') !== 'true' ||
+            !await page.locator('.ku-diagnostics-body').getByText(fixture.diagnostics[0].message, { exact: true }).count()) {
+            failures.push('refreshing without Info should select All and show the new diagnostics');
+        }
         if (errors.length) failures.push(`page errors: ${errors.slice(0, 3).join(' | ')}`);
         console.log(`report-smoke: tabs=${tabs.join('/')} arcs=${arcs} rows=${rows}`);
     } finally {

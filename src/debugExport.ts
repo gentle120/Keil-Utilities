@@ -19,6 +19,7 @@ export interface DebugExportDocument {
     uri: vscode.Uri;
     bytes: Buffer | undefined;
     names: readonly string[];
+    configurations: readonly { name: string }[];
 }
 
 function isDirty(uri: vscode.Uri) {
@@ -50,12 +51,12 @@ function parseLaunch(text: string, uri: vscode.Uri) {
         throw new DebugExportError('invalid', uri.fsPath);
     }
     const nodes = array?.children ?? [];
-    const names = nodes.flatMap(node => {
+    const configurations = nodes.flatMap(node => {
         const entry: unknown = getNodeValue(node);
-        const name = entry && typeof entry === 'object' && 'name' in entry ? entry.name : undefined;
-        return typeof name === 'string' ? [name] : [];
+        return entry && typeof entry === 'object' && 'name' in entry && typeof entry.name === 'string'
+            ? [entry as { name: string }] : [];
     });
-    return { array, nodes, names };
+    return { array, nodes, configurations, names: configurations.map(entry => entry.name) };
 }
 
 export async function readDebugExport(folder: vscode.Uri): Promise<DebugExportDocument> {
@@ -64,8 +65,8 @@ export async function readDebugExport(folder: vscode.Uri): Promise<DebugExportDo
     if (isDirty(uri)) throw new DebugExportError('dirty');
     const bytes = await readLaunch(uri);
     if (isDirty(uri)) throw new DebugExportError('dirty');
-    const { names } = parseLaunch(launchText(bytes).text, uri);
-    return { directory, uri, bytes, names };
+    const { names, configurations } = parseLaunch(launchText(bytes).text, uri);
+    return { directory, uri, bytes, names, configurations };
 }
 
 function appendConfiguration(text: string, configuration: vscode.DebugConfiguration, uri: vscode.Uri) {

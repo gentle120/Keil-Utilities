@@ -28,6 +28,7 @@ interface FlatRow {
     depth: number;
     region: 'ram' | 'rom';
     hasChildren: boolean;
+    expanded: boolean;
 }
 
 function sortNodes(nodes: MemoryNode[], key: SortKey, dir: SortDir): MemoryNode[] {
@@ -73,10 +74,13 @@ export class MemoryTree extends KuLitElement {
         }
         if (changed.has('selected') && this.selected) {
             // Auto-expand ancestors so the selected row is visible, then scroll
-            // it into view without yanking the whole page.
-            const expanded = new Set(this.expanded);
-            for (const key of ancestorKeys(this.selected)) expanded.add(key);
-            if (expanded.size !== this.expanded.size) this.expanded = expanded;
+            // it into view. Filtered rows are already visible without opening
+            // their ancestors in the unfiltered tree.
+            if (!this.query) {
+                const expanded = new Set(this.expanded);
+                for (const key of ancestorKeys(this.selected)) expanded.add(key);
+                if (expanded.size !== this.expanded.size) this.expanded = expanded;
+            }
             requestAnimationFrame(() => {
                 const row = this.querySelector<HTMLElement>(`[data-key="${cssEscape(this.selected)}"]`);
                 row?.scrollIntoView({ block: 'nearest' });
@@ -84,9 +88,10 @@ export class MemoryTree extends KuLitElement {
         }
     }
 
-    private toggleExpand(key: string): void {
+    private toggleExpand(row: FlatRow): void {
+        if (this.query || !row.hasChildren) return;
         const next = new Set(this.expanded);
-        if (next.has(key)) next.delete(key); else next.add(key);
+        if (next.has(row.key)) next.delete(row.key); else next.add(row.key);
         this.expanded = next;
     }
 
@@ -101,15 +106,25 @@ export class MemoryTree extends KuLitElement {
 
     private flatten(): FlatRow[] {
         const query = this.query;
-        const matches = (node: MemoryNode): boolean => !query || node.name.toLowerCase().includes(query);
-        const subtreeMatches = (node: MemoryNode): boolean => matches(node) || (node.children ?? []).some(subtreeMatches);
+        const matching = query ? new Map<MemoryNode, boolean>() : undefined;
+        const subtreeMatches = (node: MemoryNode): boolean => {
+            if (!matching) return true;
+            const cached = matching.get(node);
+            if (cached !== undefined) return cached;
+            const matches = node.name.toLowerCase().includes(query) || (node.children ?? []).some(subtreeMatches);
+            matching.set(node, matches);
+            return matches;
+        };
         const rows: FlatRow[] = [];
         const walk = (node: MemoryNode, depth: number, region: 'ram' | 'rom', path: string): void => {
             if (!subtreeMatches(node)) return;
             const key = `${path}/${node.name}`;
-            rows.push({ key, node, depth, region, hasChildren: !!node.children?.length });
-            if (node.children?.length && this.expanded.has(key)) {
-                for (const child of sortNodes(node.children, this.sortKey, this.sortDir)) {
+            const children = query ? node.children?.filter(subtreeMatches) : node.children;
+            const hasChildren = !!children?.length;
+            const expanded = hasChildren && (!!query || this.expanded.has(key));
+            rows.push({ key, node, depth, region, hasChildren, expanded });
+            if (expanded && children) {
+                for (const child of sortNodes(children, this.sortKey, this.sortDir)) {
                     walk(child, depth + 1, region, key);
                 }
             }
@@ -127,7 +142,7 @@ export class MemoryTree extends KuLitElement {
     private onRowClick(row: FlatRow, event: MouseEvent): void {
         const target = event.target as HTMLElement;
         if (target.classList.contains('ku-tree-toggle') || target.classList.contains('ku-tree-label')) {
-            this.toggleExpand(row.key);
+            this.toggleExpand(row);
         }
         this.dispatchEvent(new CustomEvent('row-select', { detail: { key: row.key }, bubbles: true }));
     }
@@ -138,7 +153,7 @@ export class MemoryTree extends KuLitElement {
             case 'Enter':
             case ' ':
                 event.preventDefault();
-                if (row.hasChildren) this.toggleExpand(row.key);
+                this.toggleExpand(row);
                 this.dispatchEvent(new CustomEvent('row-select', { detail: { key: row.key }, bubbles: true }));
                 return;
             case 'ArrowDown':
@@ -154,15 +169,15 @@ export class MemoryTree extends KuLitElement {
                 return;
             }
             case 'ArrowRight':
-                if (row.hasChildren && !this.expanded.has(row.key)) {
+                if (!this.query && row.hasChildren && !row.expanded) {
                     event.preventDefault();
-                    this.toggleExpand(row.key);
+                    this.toggleExpand(row);
                 }
                 return;
             case 'ArrowLeft':
-                if (row.hasChildren && this.expanded.has(row.key)) {
+                if (!this.query && row.expanded) {
                     event.preventDefault();
-                    this.toggleExpand(row.key);
+                    this.toggleExpand(row);
                 }
                 return;
             default:
@@ -181,7 +196,7 @@ export class MemoryTree extends KuLitElement {
         const active = this.sortKey === key;
         return html`
             <button type="button" class="ku-tree-sort${active ? ' ku-tree-sort-active' : ''}"
-                aria-sort=${active ? (this.sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                aria-pressed=${String(active)}
                 @click=${() => this.setSort(key)}>
                 ${label}
                 <span class="codicon ${active ? (this.sortDir === 'asc' ? 'codicon-arrow-up' : 'codicon-arrow-down') : 'codicon-arrow-down'}"
@@ -201,7 +216,7 @@ export class MemoryTree extends KuLitElement {
                     ${this.sortHeader('percent', panelText('table-percent'))}
                     <span>${panelText('table-region')}</span>
                 </div>
-                <div class="ku-tree-body" role="tree">
+                <div class="ku-tree-body" role="tree" aria-label=${panelText('memory-title')}>
                     ${rows.length ? rows.map(row => this.renderRow(row, rows, total)) : html`
                         <div class="ku-tree-row ku-muted">${panelText('diagnostics-empty')}</div>
                     `}
@@ -211,14 +226,16 @@ export class MemoryTree extends KuLitElement {
     }
 
     private renderRow(row: FlatRow, rows: FlatRow[], total: number): TemplateResult {
-        const expanded = this.expanded.has(row.key);
+        const { expanded } = row;
         const selected = this.selected === row.key;
         const delta = format.delta(row.node.delta);
         return html`
             <div class="ku-tree-row${selected ? ' ku-tree-selected' : ''}"
                 role="treeitem"
-                tabindex=${selected ? '0' : '-1'}
-                aria-expanded=${String(expanded)}
+                tabindex=${selected || rows[0]?.key === row.key ? '0' : '-1'}
+                aria-level=${String(row.depth + 1)}
+                aria-selected=${String(selected)}
+                aria-expanded=${row.hasChildren ? String(expanded) : nothing}
                 data-key=${row.key}
                 @click=${(event: MouseEvent) => this.onRowClick(row, event)}
                 @keydown=${(event: KeyboardEvent) => this.onKeydown(event, row, rows)}>

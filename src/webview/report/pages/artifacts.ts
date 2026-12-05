@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import type { ArtifactRow, ReportData } from '../../../report/protocol.js';
+import type { ArtifactRow, DisplayedReport } from '../../../report/protocol.js';
 import { KuLitElement } from '../../shared/ku-lit-element.js';
 import { panelText } from '../../shared/panel-text.js';
 import { badge, card, emptyState, table } from '../../shared/widgets.js';
@@ -8,7 +8,7 @@ import { format } from '../../shared/webview.js';
 
 @customElement('ku-report-artifacts')
 export class ArtifactsPage extends KuLitElement {
-    @property({ attribute: false }) data!: ReportData;
+    @property({ attribute: false }) data!: DisplayedReport;
 
     override render(): TemplateResult {
         const data = this.data;
@@ -27,23 +27,24 @@ export class ArtifactsPage extends KuLitElement {
     }
 
     private row(artifact: ArtifactRow): unknown[] {
+        const action = { reportId: this.data.reportId, path: artifact.path };
         return [
             format.bytes(artifact.size),
             format.date(artifact.modified),
             html`
                 <span class="ku-file-cell">
                     <button type="button" class="ku-link${artifact.primary ? ' ku-primary-artifact' : ''}" title=${artifact.path}
-                        @click=${() => this.postCommand('open', { path: artifact.path })}
+                        @click=${() => this.postCommand('open', action)}
                     >${artifact.name}</button>
                     ${artifact.primary ? badge(panelText('artifacts-primary'), 'ok') : nothing}
                     <span class="ku-row-actions">
                         <button type="button" class="ku-icon-button" title=${panelText('reveal')}
-                            @click=${() => this.postCommand('reveal', { path: artifact.path })}>
+                            @click=${() => this.postCommand('reveal', action)}>
                             <span class="codicon codicon-folder-opened" aria-hidden="true"></span>
                         </button>
                         ${artifact.kind === 'map' || artifact.kind === 'listing' ? html`
                             <button type="button" class="ku-icon-button" title=${panelText('open-map')}
-                                @click=${() => this.postCommand('openMap')}>
+                                @click=${() => this.postCommand('openMap', action)}>
                                 <span class="codicon codicon-list-flat" aria-hidden="true"></span>
                             </button>
                         ` : nothing}

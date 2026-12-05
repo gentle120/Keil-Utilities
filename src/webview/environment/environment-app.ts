@@ -78,6 +78,9 @@ export class EnvironmentApp extends KuLitElement {
         if (message?.type !== 'data') return;
         this.handshake?.cancel();
         this.view = message.data;
+        if (this.group !== 'overview' && !this.view?.rows?.some(row => groupOf(row) === this.group)) {
+            this.selectGroup('overview');
+        }
         this.loaded = true;
         this.initError = undefined;
     };
@@ -96,7 +99,7 @@ export class EnvironmentApp extends KuLitElement {
     }
 
     private renderRow(row: EnvironmentRow): TemplateResult {
-        const detail = [row.version, row.path ?? row.detail].filter(Boolean).join(' · ');
+        const detail = [row.version, row.path, row.detail].filter(Boolean).join(' · ');
         return html`
             <div class="ku-env-row">
                 <span class="ku-env-dot ku-env-${row.status}" aria-hidden="true"></span>
@@ -144,7 +147,7 @@ export class EnvironmentApp extends KuLitElement {
         const visible = this.rows();
         const header = pageHeader({
             title: panelText('title'),
-            subtitle: rows.length ? panelText('count', ready, rows.length) : panelText('subtitle'),
+            subtitle: panelText('subtitle'),
             status: rows.length
                 ? { label: panelText('count', ready, rows.length), tone: ready === rows.length ? 'ok' : 'warn' }
                 : undefined,
@@ -164,6 +167,7 @@ export class EnvironmentApp extends KuLitElement {
         return html`
             <ku-app-shell
                 heading=${panelText('title')}
+                navLabel=${panelText('navLabel')}
                 .pages=${pages}
                 active=${this.group}
                 .content=${html`${header}${body}`}

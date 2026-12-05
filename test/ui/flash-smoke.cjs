@@ -1,13 +1,13 @@
 /**
- * Flash & debug panel smoke (Lit migration): serves the compiled bundle over
- * HTTP, injects the host text bundle + a state message, and checks the six nav
- * pages, the vscode-single-select backend switch and the action protocol.
+ * Flash editor smoke: serves the compiled bundle and exercises the separate
+ * programming, chip identification, and debugging flows.
  * Screenshots land in dist/validation.
  */
 const { strict: assert } = require('node:assert');
 const { createServer } = require('node:http');
 const { readFileSync, existsSync, mkdirSync } = require('node:fs');
 const { extname, join, resolve } = require('node:path');
+const { after, before, test } = require('node:test');
 const { chromium } = require('playwright-core');
 const { webviewMessages } = require('../../out/src/webviewText.js');
 
@@ -16,32 +16,71 @@ const out = join(root, 'out', 'webview');
 const shotDir = join(root, 'dist', 'validation');
 const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8', '.ttf': 'font/ttf' };
 
-const fixture = {
+const projectView = {
     language: 'zh-cn',
     revision: 7,
     project: { name: 'motion', path: 'D:/work/motion/Objects/motion.uvprojx', target: 'Debug', device: 'STM32F407VGTx', toolchain: 'ARMCC', multipleTargets: false },
     idle: true,
-    firmware: { name: 'motion.axf', path: 'D:/work/motion/Objects/motion.axf', provenance: 'old', reason: '固件比源文件旧' },
+    firmwareSource: 'target',
+    targetFirmwarePath: 'D:/work/motion/Objects/motion.elf',
+    firmware: { name: 'motion.elf', path: 'D:/work/motion/Objects/motion.elf', provenance: 'old' },
     build: { enabled: true, result: 'warnings', label: '编译成功（1 警告）', summary: '0 错误 · 1 警告', elapsed: '4.2 s', metrics: [{ label: 'Flash', value: '40.3 KB' }, { label: 'RAM', value: '18.5 KB' }], artifacts: [{ name: 'motion.axf', path: 'D:/work/motion/Objects/motion.axf' }] },
     connection: {
-        backend: 'pyocd', backends: ['uv4', 'pyocd', 'openocd', 'jlink'],
+        backend: 'pyocd', backends: ['pyocd', 'openocd', 'jlink'],
         probe: 'CMSIS-DAP (E6624A8D)', chip: 'STM32F407VGTx',
-        rows: [{ label: '传输', value: 'SWD' }, { label: '速率', value: '4 MHz' }],
-        reason: '探针被占用，先关闭调试会话', canProgram: false, canBuildAndProgram: true
+        rows: [{ label: '传输', value: 'SWD' }],
+        profileRows: [{ label: '速率', value: '4000 kHz' }],
+        reason: '探针被占用，先关闭调试会话', canConfigure: true, canProgram: false, canBuildAndProgram: false
     },
-    probe: { scanning: false, probes: [], detecting: false },
+    probe: {
+        scanning: false, canScan: true, selected: 'E6624A8D',
+        probes: [
+            { id: 'E6624A8D', name: 'CMSIS-DAP', ambiguous: false },
+            { id: 'B5224103', name: 'DAPLink', ambiguous: false },
+            { id: 'DUPLICATE', name: 'CMSIS-DAP', ambiguous: true }
+        ]
+    },
     debug: {
-        launch: { label: 'Cortex-Debug (pyOCD)', reason: '缺少 launch.json，可一键写入', enabled: false },
-        attach: { label: '附加到运行中的目标', enabled: true }
+        executable: 'D:/work/motion/Objects/motion.axf',
+        launchFile: 'D:/work/motion/.vscode/launch.json',
+        canConfigure: true
     }
 };
 
-(async () => {
-    let origin = '';
-    const messages = JSON.stringify(webviewMessages('flash', 'zh-cn')).replace(/</g, '\\u003c');
-    const html = () => `<!doctype html><html><head><meta charset="utf-8">
-        <link rel="stylesheet" href="${origin}/flash/index.css">
-        <link rel="stylesheet" href="${origin}/assets/codicon.css">
+const readyView = {
+    ...projectView,
+    connection: { ...projectView.connection, reason: undefined, canProgram: true, canBuildAndProgram: true }
+};
+const detector = {
+    scanning: false, canScan: true, detecting: false, canDetect: false,
+    probes: [
+        { id: 'USB-101', name: 'ST-LINK', ambiguous: false },
+        { id: 'DAP-208', name: 'CMSIS-DAP', ambiguous: false },
+        { id: 'DUPLICATE', name: 'CMSIS-DAP', ambiguous: true }
+    ]
+};
+const standaloneView = {
+    language: 'zh-cn', revision: 21, idle: true, firmwareSource: 'target',
+    connection: { backend: 'pyocd', backends: [], rows: [], canConfigure: false, canProgram: false, canBuildAndProgram: false },
+    probe: { scanning: false, canScan: false, probes: [] },
+    detector: { ...detector, probes: [] }
+};
+
+const update = (page, data) => page.evaluate(data => new Promise(resolve => {
+    window.addEventListener('message', () => requestAnimationFrame(() => resolve()), { once: true });
+    window.postMessage({ type: 'data', data, epoch: `${data.revision}` }, '*');
+}), data);
+const posted = (page, action, revision, value) => page.waitForFunction(expected => window.__posted.some(message =>
+    message.type === 'action' && message.action === expected.action && message.revision === expected.revision &&
+    message.value === expected.value), { action, revision, value });
+
+let baseUrl = '';
+let http;
+let browser;
+before(async () => {
+    const html = language => `<!doctype html><html lang="${language}"><head><meta charset="utf-8">
+        <link rel="stylesheet" href="${baseUrl}/flash/index.css">
+        <link rel="stylesheet" href="${baseUrl}/assets/codicon.css">
         <style>:root{color-scheme:dark;--vscode-font-family:"Segoe UI",sans-serif;--vscode-font-size:13px;
         --vscode-foreground:#cccccc;--vscode-editor-background:#1e1e1e;--vscode-descriptionForeground:#9d9d9d;
         --vscode-input-background:#3c3c3c;--vscode-input-foreground:#cccccc;--vscode-textLink-foreground:#3794ff;
@@ -50,17 +89,20 @@ const fixture = {
         --vscode-list-activeSelectionForeground:#ffffff;--vscode-panel-border:#454545;
         --vscode-sideBar-background:#252526;--vscode-sideBarSectionHeader-foreground:#bbbbbb;
         --vscode-editorWidget-background:#252526;--vscode-editorWidget-border:#454545;
-        --vscode-dropdown-background:#3c3c3c;--vscode-dropdown-foreground:#cccccc;--vscode-dropdown-border:#454545}
+        --vscode-dropdown-background:#3c3c3c;--vscode-dropdown-foreground:#cccccc;--vscode-dropdown-border:#454545;
+        --vscode-progressBar-background:#0e70c0;--vscode-editorWarning-foreground:#cca700;
+        --vscode-errorForeground:#f48771;--vscode-testing-iconPassed:#89d185}
         body{margin:0}</style>
         </head><body class="ku-flash"><div id="root"></div>
-        <script type="application/json" id="ku-messages">${messages}</script>
-        <script src="${origin}/flash/index.js"></script></body></html>`;
-    const http = createServer((request, response) => {
-        const url = decodeURIComponent((request.url ?? '/').split('?')[0]);
+        <script type="application/json" id="ku-messages">${JSON.stringify(webviewMessages('flash', language)).replace(/</g, '\\u003c')}</script>
+        <script src="${baseUrl}/flash/index.js"></script></body></html>`;
+    http = createServer((request, response) => {
+        const requestUrl = new URL(request.url ?? '/', baseUrl);
+        const url = decodeURIComponent(requestUrl.pathname);
         if (url === '/favicon.ico') { response.writeHead(204).end(); return; }
         if (url === '/__flash__.html') {
             response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-            response.end(html());
+            response.end(html(requestUrl.searchParams.get('lang') === 'en' ? 'en' : 'zh-cn'));
             return;
         }
         const file = join(out, url);
@@ -70,12 +112,25 @@ const fixture = {
     });
     await new Promise(done => http.listen(0, '127.0.0.1', done));
     const port = http.address().port;
-    origin = `http://127.0.0.1:${port}`;
+    baseUrl = `http://127.0.0.1:${port}`;
 
-    const browser = await chromium.launch({ channel: 'msedge' });
-    const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
+    browser = await chromium.launch({ channel: 'msedge' });
+    mkdirSync(shotDir, { recursive: true });
+});
+
+after(async () => {
+    await browser?.close();
+    await new Promise(done => http.close(done));
+});
+
+async function openFlash(t, view, language = 'zh-cn', width = 900) {
+    const page = await browser.newPage({ viewport: { width, height: 640 } });
     const failures = [];
     page.on('pageerror', error => failures.push(String(error)));
+    t.after(async () => {
+        await page.close();
+        assert.deepEqual(failures, [], `page errors: ${failures.join('; ')}`);
+    });
     await page.addInitScript(() => {
         window.__posted = [];
         window.acquireVsCodeApi = () => ({
@@ -84,58 +139,428 @@ const fixture = {
             setState: () => undefined
         });
     });
-    await page.goto(`${origin}/__flash__.html`, { waitUntil: 'load' });
-    await page.waitForFunction(() => window.__posted.length > 0);
-    await page.evaluate(data => window.postMessage({ type: 'data', data, epoch: '1' }, '*'), fixture);
-    await page.waitForSelector('.ku-card');
-    if (failures.length) console.error('page errors:', failures);
+    page.setDefaultTimeout(3000);
+    await page.goto(`${baseUrl}/__flash__.html?lang=${language}`, { waitUntil: 'load' });
+    await page.waitForFunction(() => window.__posted.some(message => message.type === 'ready'));
+    await update(page, view);
+    const tabs = page.getByRole('tablist');
+    const main = page.getByRole('tabpanel');
+    const tab = name => tabs.getByRole('tab', { name, exact: true });
+    const action = name => main.locator(`#ku-act-${name}`);
+    const switchTo = async name => {
+        await tab(name).click();
+        await page.getByRole('tabpanel', { name, exact: true }).waitFor();
+    };
+    return { page, tabs, main, tab, action, switchTo };
+}
 
-    assert.equal(await page.locator('.ku-nav-item').count(), 6, 'six nav items');
-    assert.ok(await page.locator('.ku-card').count() >= 1, 'overview renders cards');
-    await page.screenshot({ path: join(shotDir, 'flash-debug-overview-dark.png') });
-    assert.equal(await page.locator('button.ku-button-primary').count(), 1, 'one primary flash action');
-    await page.locator('.ku-nav-item[data-page-id="build"]').click();
-    await page.waitForSelector('.ku-card');
-    assert.ok(await page.locator('.ku-button-primary').count() >= 1, 'compile tab offers a primary build action');
-    assert.equal(await page.locator('.ku-badge-warn').count(), 1, 'build result badge');
-    assert.ok(await page.locator('.ku-kv').count() >= 2, 'build metrics render');
-    await page.screenshot({ path: join(shotDir, 'flash-debug-build-dark.png') });
-    await page.locator('.ku-nav-item[data-page-id="flash"]').click();
-    await page.waitForSelector('.ku-detect-row');
-    const rows = await page.locator('.ku-detect-row').count();
-    assert.ok(rows >= 5, `connection rows render (${rows})`);
-    const backend = page.locator('#ku-backend-select');
-    assert.equal(await backend.evaluate(node => node.value), 'pyocd', 'backend select reflects the state');
-    assert.equal(await backend.locator('vscode-option').count(), 4, 'every backend is offered');
-    await backend.locator('.select-face').click();
-    await page.locator('#ku-backend-select li.option', { hasText: 'OPENOCD' }).click();
-    assert.ok(await page.evaluate(() => window.__posted.some(message =>
-        message.action === 'setFlashBackend' && message.value === 'openocd')), 'backend change is posted');
-    await page.screenshot({ path: join(shotDir, 'flash-debug-flash-dark.png') });
-    await page.locator('.ku-nav-item[data-page-id="probe"]').click();
-    await page.waitForSelector('.ku-card');
-    assert.ok(await page.locator('.ku-card').count() >= 2, 'probe tab renders probe and chip cards');
-    await page.screenshot({ path: join(shotDir, 'flash-debug-probe-dark.png') });
-    await page.locator('.ku-nav-item[data-page-id="debug"]').click();
-    await page.waitForSelector('.ku-debug-card');
-    assert.equal(await page.locator('.ku-debug-card').count(), 2, 'launch and attach cards');
-    assert.ok(await page.locator('button', { hasText: '一键调试' }).count() >= 1, 'quick debug action is offered');
-    await page.screenshot({ path: join(shotDir, 'flash-debug-debug-dark.png') });
-    await page.locator('.ku-nav-item[data-page-id="output"]').click();
-    await page.waitForSelector('.ku-page .ku-card');
-    assert.equal(await page.locator('.ku-card').count(), 1, 'output tab shows one card');
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    assert.ok(overflow <= 0, `horizontal overflow ${overflow}px`);
-    assert.ok(await page.evaluate(() => window.__posted.some(message => message.type === 'ready')), 'ready handshake');
-    assert.deepEqual(failures, [], `page errors: ${failures.join('; ')}`);
+test('Flash opens on the project ELF and programs without a detector result', async t => {
+    const { page, main, tabs, action } = await openFlash(t, { ...readyView, detector });
+    assert.equal(await tabs.count(), 1, 'one top navigation bar');
+    const navBounds = await tabs.boundingBox();
+    assert.ok(navBounds.y + navBounds.height <= (await main.boundingBox()).y, 'tabs are above the content');
+    assert.equal(await main.getByRole('heading', { level: 1 }).textContent(), '烧录');
+    assert.equal(await page.locator('#ku-tab-workbench').getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
+    assert.equal(await main.locator('.page-subtitle').textContent(), 'motion / Debug');
+    assert.ok(await main.locator('.page-subtitle').isVisible());
+    assert.ok(await main.getByText(projectView.firmware.path, { exact: true }).isVisible());
+    assert.ok(await main.getByText('CMSIS-DAP (E6624A8D)', { exact: true }).isVisible());
+    assert.ok(await main.getByText('pyOCD', { exact: true }).isVisible());
+    assert.equal(await main.getByRole('combobox').count(), 0, 'programming parameters are read-only on Flash');
+    assert.equal(await action('debugQuick').count(), 0);
+    assert.equal(await action('detectAnyChip').count(), 0);
+    for (const command of ['browseFirmware', 'flash']) {
+        const box = await action(command).boundingBox();
+        assert.ok(box && box.y + box.height <= 640, `${command} is on the first screen`);
+        await action(command).click();
+        await posted(page, command, 7);
+    }
+    await page.screenshot({ path: join(shotDir, 'flash-debug-workbench-dark.png'), animations: 'disabled' });
 
-    mkdirSync(shotDir, { recursive: true });
-    await page.screenshot({ path: join(shotDir, 'flash-debug-dark.png'), fullPage: true });
-    console.log(`flash-smoke: rows=${rows}`);
-    await browser.close();
-    http.close();
-    console.log('flash-smoke OK');
-})().catch(error => {
-    console.error(error);
-    process.exit(1);
+    const custom = 'D:/work/firmware/validation/release.elf';
+    await update(page, {
+        ...readyView, revision: 8, firmwareSource: 'manual',
+        firmware: { name: 'release.elf', path: custom, provenance: 'unknown' },
+        connection: { ...readyView.connection, canBuildAndProgram: false }
+    });
+    assert.ok(await main.getByText(custom, { exact: true }).isVisible());
+    assert.equal(await main.getByText(projectView.firmware.path, { exact: true }).count(), 0);
+    await action('flash').click();
+    await posted(page, 'flash', 8);
+    await action('useTargetFirmware').click();
+    await posted(page, 'useTargetFirmware', 8);
+    await update(page, { ...readyView, revision: 9 });
+    assert.ok(await main.getByText(projectView.firmware.path, { exact: true }).isVisible());
+    assert.equal(await action('useTargetFirmware').count(), 0, 'host confirms return to the project output');
+    assert.equal(await main.locator('.ku-button-primary:not(:disabled)').count(), 1);
+});
+
+test('Flash shows previous failure detail without blocking retries', async t => {
+    const detail = 'OpenOCD 无法连接目标芯片。';
+    const failedView = {
+        ...readyView,
+        connection: { ...readyView.connection, backend: 'openocd' },
+        result: { kind: 'failed', label: '烧录失败' },
+        detail
+    };
+    const { page, main, action } = await openFlash(t, failedView);
+    const status = main.getByRole('status');
+    const failure = status.getByText(detail, { exact: true });
+    assert.equal(await failure.count(), 1, 'the failed result has one explanation in the status region');
+    assert.ok(await failure.isVisible());
+    assert.ok(await action('flash').isEnabled(), 'the previous failure does not prevent a retry');
+    await action('flash').click();
+    await posted(page, 'flash', 7);
+
+    const blocked = { ...failedView.connection, canProgram: false, canBuildAndProgram: false };
+    await update(page, {
+        ...failedView, revision: 8,
+        connection: { ...blocked, reason: projectView.connection.reason }
+    });
+    assert.ok(await status.getByText(projectView.connection.reason, { exact: true }).isVisible());
+    assert.ok(await failure.isVisible(), 'a current readiness blocker does not hide a distinct failure');
+    assert.ok(await action('flash').isDisabled());
+
+    await update(page, { ...failedView, revision: 9, connection: { ...blocked, reason: detail } });
+    assert.equal(await failure.count(), 1, 'identical readiness and failure text is not duplicated');
+
+    await update(page, {
+        ...failedView, revision: 10, idle: false,
+        operation: { label: '正在烧录…', cancelling: false }
+    });
+    assert.equal(await failure.count(), 0, 'a running retry hides the previous failure');
+});
+
+test('Flash shows the host reason and the applicable connection recovery', async t => {
+    const { page, main, action, tab, switchTo } = await openFlash(t, projectView);
+    assert.ok(await action('flash').isDisabled());
+    assert.equal(await action('flash').getAttribute('title'), projectView.connection.reason);
+    assert.ok(await main.getByRole('status').filter({ hasText: projectView.connection.reason }).isVisible());
+    assert.equal(await action('configureFlash').count(), 0, 'an occupied probe is not a missing target configuration');
+
+    const missingConfig = '请选择与芯片匹配的 OpenOCD 目标配置。';
+    const suggested = 'stm32f4x.cfg';
+    const configBlocked = {
+        ...projectView, revision: 10,
+        connection: {
+            ...projectView.connection, backend: 'openocd', chip: suggested, targetConfigSuggested: true,
+            reason: missingConfig, recovery: 'configuration'
+        }
+    };
+    await update(page, configBlocked);
+    assert.ok(await main.getByText('建议目标配置', { exact: true }).isVisible());
+    assert.ok(await main.getByText(suggested, { exact: true }).isVisible());
+    assert.ok(await main.getByRole('status').filter({ hasText: missingConfig }).isVisible());
+    assert.equal(await main.locator('[role="status"] button').count(), 0);
+    assert.ok(await action('configureFlash').isVisible(), 'missing configuration has a direct recovery');
+    await action('configureFlash').click();
+    await posted(page, 'configureFlash', 10);
+    await update(page, { ...configBlocked, revision: 11, connection: { ...configBlocked.connection, canConfigure: false } });
+    assert.equal(await action('configureFlash').count(), 0, 'does not offer an unavailable configuration action');
+
+    await update(page, {
+        ...projectView, revision: 12,
+        connection: { ...projectView.connection, reason: '没有找到烧录工具。', recovery: 'tool' }
+    });
+    await action('flashToolSettings').click();
+    await posted(page, 'flashToolSettings', 12);
+    await update(page, {
+        ...projectView, revision: 13,
+        connection: { ...projectView.connection, reason: '请选择用于烧录的探针。', recovery: 'probe' }
+    });
+    await main.getByRole('button', { name: '选择探针' }).click();
+    assert.ok(await main.getByRole('heading', { level: 1, name: '高级连接' }).isVisible());
+    assert.ok(await tab('高级连接').evaluate(node => node === document.activeElement), 'navigation leaves keyboard focus on the new tab');
+    assert.ok(await main.getByText('4000 kHz', { exact: true }).isVisible());
+    const probe = main.locator('#ku-probe-select');
+    assert.equal(await probe.inputValue(), 'E6624A8D');
+    assert.ok(await probe.locator('option[value="DUPLICATE"]').isDisabled());
+    await probe.selectOption('B5224103');
+    await posted(page, 'setFlashProbe', 13, 'B5224103');
+    assert.equal(await probe.inputValue(), 'E6624A8D', 'host confirmation precedes changing the programming probe');
+    await action('scanProbes').click();
+    await posted(page, 'scanProbes', 13);
+    const backend = main.locator('#ku-backend-select');
+    assert.equal(await backend.inputValue(), 'pyocd');
+    assert.equal(await backend.locator('option[value="uv4"]').count(), 0);
+    await backend.selectOption('openocd');
+    await posted(page, 'setFlashBackend', 13, 'openocd');
+    await switchTo('烧录');
+    await main.getByRole('button', { name: '高级连接', exact: true }).click();
+    assert.equal(await tab('高级连接').getAttribute('aria-selected'), 'true');
+});
+
+test('missing ELF stays blocked without switching to another artifact or recovery', async t => {
+    const noElf = '请先编译活动目标，生成 ELF 固件。';
+    const { page, main, action, switchTo } = await openFlash(t, {
+        ...readyView, firmware: undefined, firmwareIssue: noElf,
+        connection: { ...readyView.connection, canProgram: false }
+    });
+    assert.ok(await action('flash').isDisabled());
+    assert.ok(await main.getByRole('status').filter({ hasText: noElf }).isVisible());
+    assert.equal(await action('configureFlash').count(), 0);
+    const manualPath = 'D:/work/firmware/validation/release.elf';
+    await update(page, {
+        ...readyView, revision: 8, firmwareSource: 'manual',
+        firmware: { name: 'release.elf', path: manualPath, provenance: 'unknown' },
+        firmwareIssue: '所选固件文件不存在或为空。',
+        connection: { ...readyView.connection, canProgram: false, canBuildAndProgram: false }
+    });
+    assert.ok(await main.getByText(manualPath, { exact: true }).isVisible());
+    assert.ok(await main.getByText('不可用', { exact: true }).isVisible());
+    assert.ok(await action('flash').isDisabled());
+    await switchTo('编译');
+    assert.ok(await action('buildAndProgram').isDisabled());
+});
+
+test('Advanced connection shows each OpenOCD config file once and in order', async t => {
+    const { page, main, switchTo } = await openFlash(t, {
+        ...readyView, language: 'en',
+        connection: {
+            ...readyView.connection, backend: 'openocd',
+            rows: [{ label: 'Transport', value: 'SWD' }],
+            profileRows: [
+                { label: 'Transport', value: 'SWD' },
+                { label: 'Config file', value: 'board/setup.cfg' },
+                { label: 'Config file', value: 'board/setup.cfg' },
+                { label: 'Config file', value: 'target/extra.cfg' }
+            ]
+        }
+    }, 'en');
+    await switchTo('Advanced connection');
+    const configRows = main.locator('.ku-kv').filter({ has: page.getByText('Config file', { exact: true }) });
+    assert.deepEqual(await configRows.locator('.ku-kv-value').allTextContents(), ['board/setup.cfg', 'target/extra.cfg']);
+    assert.equal(await main.getByText('SWD', { exact: true }).count(), 1, 'shared details are not duplicated');
+});
+
+test('chip identification can scan, select, and read SWD without a project or ELF', async t => {
+    const { page, main, tab, action } = await openFlash(t, standaloneView);
+    assert.ok(await tab('芯片识别').isVisible(), 'chip identification is reachable without a project');
+    await tab('烧录').press('ArrowRight');
+    await page.getByRole('tabpanel', { name: '芯片识别' }).waitFor();
+    assert.ok(await tab('芯片识别').evaluate(node => node === document.activeElement));
+    assert.equal(await action('flash').count(), 0);
+    assert.equal(await action('browseFirmware').count(), 0);
+    assert.ok(await action('detectAnyChip').isDisabled(), 'enumeration is not a chip read');
+    await action('scanDetectionProbes').click();
+    await posted(page, 'scanDetectionProbes', 21);
+    await update(page, { ...standaloneView, revision: 22, idle: false, detector: { ...detector, scanning: true } });
+    assert.ok(await action('scanDetectionProbes').isDisabled());
+    assert.ok(await main.getByRole('status').filter({ hasText: '正在扫描探针' }).isVisible());
+    await update(page, { ...standaloneView, revision: 23, detector });
+    const probe = main.locator('#ku-detection-probe-select');
+    assert.ok(await probe.locator('option[value="DUPLICATE"]').isDisabled());
+    await probe.selectOption('USB-101');
+    await posted(page, 'setDetectionProbe', 23, 'USB-101');
+    assert.equal(await probe.inputValue(), '', 'host must confirm the physical probe');
+    const selected = { ...detector, selected: 'USB-101', canDetect: true };
+    await update(page, { ...standaloneView, revision: 24, detector: selected });
+    assert.equal(await probe.inputValue(), 'USB-101');
+    await action('detectAnyChip').click();
+    await posted(page, 'detectAnyChip', 24);
+
+    await update(page, { ...standaloneView, revision: 25, idle: false, detector: { ...selected, detecting: true, canDetect: false } });
+    assert.ok(await action('detectAnyChip').isDisabled());
+    assert.ok(await action('scanDetectionProbes').isDisabled());
+    assert.ok(await probe.isDisabled());
+    assert.equal(await action('stop').count(), 0, 'the read is not a programming operation');
+    const result = main.getByRole('region', { name: 'SWD 识别结果' });
+    const project = { ...projectView.project, device: 'STM32F103C8' };
+    const model = result.locator('.ku-kv').filter({ has: page.getByText('芯片型号', { exact: true }) });
+    const projectDevice = result.locator('.ku-kv').filter({ has: page.getByText('工程目标', { exact: true }) });
+    await update(page, { ...standaloneView, project, revision: 26, detector: {
+        ...selected, detection: { core: 'Cortex-M4', cpuid: '0x410fc241', dpId: '0x2ba01477' }
+    } });
+    assert.ok(await result.getByText('部分识别', { exact: true }).isVisible());
+    assert.ok(await model.getByText('未识别', { exact: true }).isVisible(), 'ARM identifiers do not identify the chip model');
+    assert.ok(await projectDevice.getByText('STM32F103C8', { exact: true }).isVisible(), 'the project device is shown separately');
+    for (const value of ['Cortex-M4', '0x410fc241', '0x2ba01477']) {
+        assert.ok(await result.getByText(value, { exact: true }).isVisible());
+    }
+    await update(page, { ...standaloneView, project, revision: 27, detector: {
+        ...selected, detection: {
+            family: 'STM32F4', core: 'Cortex-M4', deviceId: '0x413',
+            models: ['STM32F405', 'STM32F407', 'STM32F415', 'STM32F417']
+        }
+    } });
+    assert.ok(await model.getByText(/候选.*STM32F405.*STM32F407/).isVisible(), 'shared hardware IDs are displayed as candidates');
+    assert.ok(await projectDevice.getByText('STM32F103C8', { exact: true }).isVisible());
+    assert.ok(await result.getByText('STM32F4', { exact: true }).isVisible());
+    assert.ok(await result.getByText('0x413', { exact: true }).isVisible());
+    assert.equal(await result.getByText('部分识别', { exact: true }).count(), 0, 'a known family is not shown as unknown');
+    const actions = await page.evaluate(() => window.__posted.filter(message => message.type === 'action').map(message => message.action));
+    assert.deepEqual(actions, ['scanDetectionProbes', 'setDetectionProbe', 'detectAnyChip']);
+    await page.screenshot({ path: join(shotDir, 'flash-chip-identification-dark.png'), animations: 'disabled' });
+});
+
+test('detector reports discovery and read failures separately and offers tool settings/manual selection', async t => {
+    const scanError = '没有可用的 USB 探针枚举工具。';
+    const { page, main, action, switchTo } = await openFlash(t, {
+        ...standaloneView, detector: { ...standaloneView.detector, error: scanError }
+    });
+    await switchTo('芯片识别');
+    const inventory = main.getByRole('region', { name: '物理探针' });
+    const result = main.getByRole('region', { name: 'SWD 识别结果' });
+    assert.ok(await inventory.getByText(scanError, { exact: true }).isVisible());
+    assert.equal(await result.getByText(scanError, { exact: true }).count(), 0);
+    await action('configureDetectionProbe').click();
+    await posted(page, 'configureDetectionProbe', 21);
+    const missingTool = '未找到 OpenOCD。';
+    const selected = { ...detector, selected: 'DAP-208' };
+    await update(page, { ...standaloneView, revision: 22, detector: { ...selected, reason: missingTool } });
+    assert.ok(await result.getByText(missingTool, { exact: true }).isVisible());
+    assert.ok(await action('detectAnyChip').isDisabled());
+    await action('probeToolSettings').click();
+    await posted(page, 'probeToolSettings', 22);
+    const probeError = 'SWD 无响应';
+    await update(page, { ...standaloneView, revision: 23, detector: { ...selected, canDetect: true, detectionError: probeError } });
+    assert.ok(await result.getByText(probeError, { exact: true }).isVisible());
+    assert.equal(await inventory.getByText(probeError, { exact: true }).count(), 0);
+    assert.ok(await action('detectAnyChip').isEnabled(), 'a failed read allows a retry');
+});
+
+test('detector selection stays separate from the programming connection', async t => {
+    const { page, main, action, switchTo } = await openFlash(t, { ...readyView, idle: false, detector });
+    await switchTo('芯片识别');
+    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
+    assert.equal(await main.locator('.page-subtitle').count(), 0);
+    assert.ok(await action('scanDetectionProbes').isEnabled(), 'a broken project does not prevent standalone detection');
+    await main.locator('#ku-detection-probe-select').selectOption('USB-101');
+    await posted(page, 'setDetectionProbe', 7, 'USB-101');
+    await update(page, { ...readyView, revision: 8, detector: { ...detector, selected: 'USB-101', canDetect: true } });
+    await switchTo('高级连接');
+    assert.equal(await main.locator('#ku-probe-select').inputValue(), 'E6624A8D');
+    assert.equal(await main.locator('#ku-backend-select').inputValue(), 'pyocd');
+    await switchTo('烧录');
+    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
+    assert.ok(await main.getByText('CMSIS-DAP (E6624A8D)', { exact: true }).isVisible());
+});
+
+test('Debug generates Cortex-Debug configuration without a probe or a built image', async t => {
+    const offlineView = {
+        ...projectView, firmware: undefined,
+        connection: {
+            ...projectView.connection, backend: 'jlink', probe: undefined, reason: '没有连接探针。',
+            canConfigure: false, canProgram: false, canBuildAndProgram: false
+        },
+        probe: { scanning: false, canScan: false, probes: [] }
+    };
+    const { page, main, action, switchTo } = await openFlash(t, offlineView);
+    await switchTo('调试');
+    const backend = main.getByRole('combobox', { name: '调试后端' });
+    const configure = action('configureEditorDebug');
+    assert.ok(await main.getByText('D:/work/motion/Objects/motion.axf', { exact: true }).isVisible(), 'shows the planned symbol path before build');
+    assert.ok(await main.getByText('D:/work/motion/.vscode/launch.json', { exact: true }).isVisible());
+    assert.equal(await main.getByRole('combobox').count(), 1, 'no physical-probe controls on Debug');
+    assert.equal(await main.getByRole('button').count(), 1, 'the tab never offers Start or Attach');
+    assert.equal(await main.locator('.ku-button-primary:not(:disabled)').count(), 1);
+    assert.match(await configure.textContent(), /一键配置 Cortex-Debug/);
+    assert.equal(await backend.inputValue(), 'pyocd', 'the debug server has an independent default');
+    await configure.click();
+    await posted(page, 'configureEditorDebug', 7, 'pyocd');
+    await backend.selectOption('openocd');
+    await switchTo('烧录');
+    const manual = 'D:/work/firmware/unrelated.elf';
+    await update(page, {
+        ...offlineView, revision: 8, firmwareSource: 'manual',
+        firmware: { name: 'unrelated.elf', path: manual, provenance: 'unknown' },
+        connection: { ...offlineView.connection, backend: 'pyocd' }
+    });
+    await switchTo('调试');
+    assert.equal(await backend.inputValue(), 'openocd', 'changing the programming backend does not reset the debug choice');
+    assert.equal(await main.getByText(manual, { exact: true }).count(), 0, 'programming firmware does not replace target symbols');
+    await configure.click();
+    await posted(page, 'configureEditorDebug', 8, 'openocd');
+    const actions = await page.evaluate(() => window.__posted.filter(message => message.type === 'action').map(message => message.action));
+    assert.deepEqual(actions, ['configureEditorDebug', 'configureEditorDebug'], 'generation never asks the host to scan or start a session');
+    await page.screenshot({ path: join(shotDir, 'flash-cortex-debug-dark.png'), animations: 'disabled' });
+
+    const blockedReason = '请在本地工作区打开 Keil 工程。';
+    await update(page, { ...offlineView, revision: 9, debug: { canConfigure: false, reason: blockedReason } });
+    assert.ok(await main.getByRole('status').filter({ hasText: blockedReason }).isVisible());
+    assert.ok(await configure.isDisabled());
+});
+
+test('Programming progress remains visible in Flash and the log', async t => {
+    const { page, main, action, switchTo, tab } = await openFlash(t, readyView);
+    await switchTo('烧录');
+    const operation = { label: '正在烧录…', cancelling: false };
+    const log = 'Erasing…\nWriting 0x08000000';
+    await update(page, { ...readyView, revision: 9, idle: false, operation, log });
+    assert.ok(await action('flash').isDisabled());
+    assert.ok(await action('browseFirmware').isDisabled());
+    assert.ok(await main.getByRole('progressbar').isVisible());
+    await switchTo('烧录日志');
+    assert.equal(await action('flash').count(), 0);
+    assert.ok(await main.getByText(log, { exact: true }).isVisible());
+    assert.ok(await main.getByRole('progressbar').isVisible());
+    await action('stop').click();
+    await posted(page, 'stop', 9);
+    await update(page, { ...readyView, revision: 10, idle: false, operation: { label: '正在停止…', cancelling: true }, log });
+    assert.ok(await main.getByRole('status').filter({ hasText: '正在停止…' }).isVisible());
+    assert.ok(await action('stop').isDisabled());
+    assert.equal(await tab('烧录日志').getAttribute('aria-selected'), 'true');
+    await update(page, { ...readyView, revision: 11 });
+    await switchTo('编译');
+    for (const command of ['build', 'rebuild', 'clean', 'openReport', 'buildAndProgram', 'problems', 'refreshArtifacts', 'openOutputFolder']) {
+        assert.ok(await action(command).isVisible(), `${command} is reachable from Build`);
+    }
+    await action('buildAndProgram').click();
+    await posted(page, 'buildAndProgram', 11);
+});
+
+test('compact tabs stay readable and panes scroll without horizontal overflow', async t => {
+    const manualPath = 'D:/work/firmware/validation/' + 'very-long-firmware-release-name-'.repeat(4) + 'signed.elf';
+    const { page, main, tabs, tab, action, switchTo } = await openFlash(t, {
+        ...readyView, language: 'en', firmwareSource: 'manual',
+        firmware: { name: 'release.elf', path: manualPath, provenance: 'unknown' },
+        log: Array.from({ length: 72 }, (_, i) => `Writing block ${i + 1}`).join('\n'),
+        detector: { ...detector, selected: 'USB-101', canDetect: true, detection: { family: 'STM32F4', cpuid: '0x410fc241' } },
+        connection: { ...readyView.connection, canBuildAndProgram: false },
+        debug: { ...readyView.debug, executable: `${manualPath}.axf`, launchFile: `${manualPath}/.vscode/launch.json` }
+    }, 'en', 360);
+    const names = ['Flash', 'Chip identification', 'Debug', 'Flash log', 'Build', 'Advanced connection'];
+    assert.deepEqual((await tabs.getByRole('tab').allTextContents()).map(text => text.trim()), names);
+    for (const width of [280, 360, 561, 721, 900]) {
+        await page.setViewportSize({ width, height: 640 });
+        for (const name of names) {
+            const labelFits = await tab(name).evaluate(node => {
+                const label = node.querySelector('.ku-nav-label');
+                const range = document.createRange();
+                range.selectNodeContents(label);
+                const text = range.getBoundingClientRect();
+                const available = label.getBoundingClientRect();
+                const tabBounds = node.getBoundingClientRect();
+                return text.left >= Math.max(0, available.left - 1) && text.right <= Math.min(innerWidth, available.right + 1) &&
+                    text.top >= tabBounds.top && text.bottom <= tabBounds.bottom;
+            });
+            assert.ok(labelFits, `${name} is not clipped at ${width}px`);
+        }
+    }
+    await page.setViewportSize({ width: 360, height: 640 });
+    for (const name of names) {
+        await switchTo(name);
+        const overflow = await main.evaluate(node =>
+            Math.max(document.documentElement.scrollWidth - innerWidth, node.scrollWidth - node.clientWidth));
+        assert.ok(overflow <= 1, `${name} has no horizontal overflow (${overflow}px)`);
+    }
+    await switchTo('Flash');
+    for (const command of ['browseFirmware', 'useTargetFirmware', 'flash']) {
+        const box = await action(command).boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= 360 && box.y + box.height <= 640,
+            `${command} fits on the first narrow screen`);
+    }
+    await page.screenshot({ path: join(shotDir, 'flash-debug-workbench-narrow.png'), animations: 'disabled' });
+    await switchTo('Chip identification');
+    await page.screenshot({ path: join(shotDir, 'flash-chip-identification-narrow.png'), animations: 'disabled' });
+    await switchTo('Debug');
+    const configureBox = await action('configureEditorDebug').boundingBox();
+    assert.ok(configureBox && configureBox.x >= 0 && configureBox.x + configureBox.width <= 360 &&
+        configureBox.y + configureBox.height <= 640, 'the Cortex-Debug action fits on the first narrow screen');
+    await page.screenshot({ path: join(shotDir, 'flash-cortex-debug-narrow.png'), animations: 'disabled' });
+    await switchTo('Flash log');
+    const topBeforeScroll = (await tabs.boundingBox()).y;
+    assert.ok(await main.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop > 0; }));
+    assert.equal((await tabs.boundingBox()).y, topBeforeScroll, 'top navigation stays in view while the log scrolls');
 });

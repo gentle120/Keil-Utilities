@@ -15,7 +15,7 @@ export class TargetSettingsConflict extends Error {}
 interface SettingsSource {
     loaded(): { snapshot: ProjectSnapshot; target: KeilTarget };
     advanceSnapshot(snapshot: ProjectSnapshot): void;
-    reload(): Promise<boolean>;
+    reload(): Promise<'loaded' | 'unavailable' | 'busy'>;
     save(edit: Settings): Promise<void>;
 }
 const panels = new Map<string, {
@@ -183,7 +183,15 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             await previewPaths(message);
             return;
         }
-        if (busy) return;
+        if (busy) {
+            // Never leave a webview pending forever when a save/reload is
+            // rejected because another Keil operation owns the host.  The
+            // webview clears its pending state when it receives this result.
+            if (message?.action === 'save' || message?.action === 'reload') {
+                post({ type: 'result', label: t('settingsBusy') });
+            }
+            return;
+        }
         if (message?.action === 'browse') {
             await browse(message);
         } else if (message?.action === 'reload') {
@@ -198,7 +206,9 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
                     }
                 }
                 if (disposed) return;
-                if (await source.reload()) {
+                const result = await source.reload();
+                if (result === 'busy') post({ type: 'result', label: t('settingsBusy') });
+                else if (result === 'loaded') {
                     if (source.loaded().snapshot === latest) needsSync = false;
                     sendSettings();
                 } else post({ type: 'result', label: t('settingsChanged'), unavailable: true });
@@ -289,6 +299,7 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
                 : 'Panel initialization timed out waiting for extension data. Close and reopen the panel.'
         },
         title: `${t('targetSettings')} · ${initialTarget.name}`,
+        language,
         bodyClass: 'ku-settings'
     });
 }

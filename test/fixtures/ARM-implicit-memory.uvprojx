@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project>
+  <Targets>
+    <Target>
+      <TargetName>stm32l496</TargetName>
+      <TargetOption>
+        <TargetCommonOption>
+          <Device>STM32L496VETx</Device>
+          <Cpu>IRAM(0x20000000-0x2003FFFF) IRAM2(0x10000000-0x1000FFFF) IROM(0x8000000-0x807FFFF) CLOCK(8000000) FPU2 CPUTYPE("Cortex-M4") TZ</Cpu>
+          <ListingPath />
+        </TargetCommonOption>
+        <TargetArmAds>
+          <ArmAdsMisc>
+            <Ro1Chk>0</Ro1Chk>
+            <Ir1Chk>1</Ir1Chk>
+            <Ir2Chk>1</Ir2Chk>
+            <Im1Chk>1</Im1Chk>
+            <Im2Chk>1</Im2Chk>
+            <OnChipMemories>
+              <IRAM><Type>0</Type><StartAddress>0x0</StartAddress><Size>0x0</Size></IRAM>
+              <IROM><Type>1</Type><StartAddress>0x0</StartAddress><Size>0x0</Size></IROM>
+              <OCR_RVCT1><Type>1</Type><StartAddress>0x0</StartAddress><Size>0x0</Size></OCR_RVCT1>
+              <OCR_RVCT4><Type>1</Type><StartAddress /><Size /></OCR_RVCT4>
+              <OCR_RVCT5><Type>1</Type><StartAddress>0x0</StartAddress><Size>0x0</Size></OCR_RVCT5>
+              <OCR_RVCT9><Type>0</Type><StartAddress /><Size /></OCR_RVCT9>
+              <OCR_RVCT10><Type>0</Type><StartAddress>0x0</StartAddress><Size>0x0</Size></OCR_RVCT10>
+            </OnChipMemories>
+          </ArmAdsMisc>
+          <LDads><umfTarg>1</umfTarg></LDads>
+        </TargetArmAds>
+      </TargetOption>
+    </Target>
+  </Targets>
+</Project>

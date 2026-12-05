@@ -76,7 +76,7 @@ async function main() {
     await checkPathPreviews();
     const browser = await chromium.launch({ channel: 'msedge' });
     try {
-        const page = await browser.newPage({ viewport: { width: 278, height: 810 } });
+        const page = await browser.newPage({ viewport: { width: 1030, height: 810 } });
         const failures = [];
         page.on('pageerror', error => failures.push(error.message));
         page.on('response', response => { if (!response.ok()) failures.push(response.url()); });
@@ -128,6 +128,12 @@ async function main() {
             const content = document.querySelector('.settings-scroll');
             return document.documentElement.scrollWidth <= innerWidth && content.scrollWidth <= content.clientWidth;
         }));
+        const checkTopNavigation = async () => {
+            const nav = page.getByRole('tablist');
+            const [bar, panel] = await Promise.all([nav.boundingBox(), page.getByRole('tabpanel').boundingBox()]);
+            assert.ok(bar && panel && bar.y + bar.height <= panel.y + 1, 'target options tabs stay above the content');
+            assert.equal(await nav.getAttribute('aria-orientation'), 'horizontal');
+        };
         const checkControls = async panel => {
             const issues = await panel.evaluate(section => {
                 const result = [];
@@ -138,6 +144,9 @@ async function main() {
                         .filter(control => control.getClientRects().length);
                     const boxes = controls.map(control => control.getBoundingClientRect());
                     const name = field.dataset.field;
+                    if (controls.filter(control => control.id === name).length > 1) {
+                        result.push(`${name}: duplicate field control`);
+                    }
                     for (let index = 0; index < boxes.length; index++) {
                         const box = boxes[index];
                         if (box.left < bounds.left - 1 || box.right > bounds.right + 1 || box.width < 12) {
@@ -178,6 +187,7 @@ async function main() {
             const style = document.createElement('style');
             style.textContent = `:root {
                 --vscode-editor-background: ${light ? '#ffffff' : '#1e1e1e'};
+                --vscode-foreground: ${light ? '#333333' : '#cccccc'};
                 --vscode-editor-foreground: ${light ? '#333333' : '#cccccc'};
                 --vscode-descriptionForeground: ${light ? '#616161' : '#a0a0a0'};
                 --vscode-settings-headerForeground: ${light ? '#444444' : '#e7e7e7'};
@@ -208,18 +218,66 @@ async function main() {
         await theme(false);
         await page.waitForFunction(() => window.messages.length > 0);
         assert.deepEqual(await messages(), [{ action: 'ready' }]);
+        const topHeading = page.locator('.ku-topbar-heading');
+        const loadingTitle = await topHeading.textContent();
+        assert.ok(await topHeading.isVisible(), 'target options shows its title while loading on a wide editor');
+        await page.setViewportSize({ width: 278, height: 810 });
         await publishSettings(settings);
         const save = page.locator('#save');
         await page.getByRole('heading', { name: settings.text.targetSettings }).waitFor();
-        assert.ok((await page.locator('#metadata').textContent()).includes(settings.name), 'target name sits in the subtitle');
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
+        assert.equal(await page.locator('#save').isDisabled(), true);
         assert.equal(await page.locator('#debug-tab').count(), 0, 'debug settings live in the simulation panel');
-        await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
+        assert.equal(await page.locator('.ku-nav-item').count(), 4, 'the overview tab is present');
+        assert.equal(await page.locator('.ku-nav-item[aria-selected="true"]').getAttribute('data-page-id'), 'overview', 'target settings opens on the overview');
+        await checkTopNavigation();
+        await page.setViewportSize({ width: 1030, height: 810 });
+        await checkTopNavigation();
+        assert.deepEqual([loadingTitle, await topHeading.textContent()], ['目标选项', '目标选项'],
+            'the localized target options navigation title remains fixed when a project loads');
+        const context = page.getByRole('tabpanel').locator('.page-subtitle');
+        const identityLabel = `${settings.project} / ${settings.name}`;
+        assert.ok(await context.isVisible(), 'target options overview shows project context in the content');
+        assert.equal(await context.textContent(), identityLabel);
+        const overview = page.getByRole('region', { name: settings.text.overview, exact: true });
+        const identity = overview.getByRole('region', { name: settings.text.targetIdentity, exact: true });
+        for (const value of [settings.project, settings.name, settings.path, settings.device, settings.toolchain]) {
+            assert.equal(await identity.getByText(value, { exact: true }).isVisible(), true, `overview shows ${value}`);
+        }
+        const summaryValue = (group, label) => group.getByText(label, { exact: true })
+            .evaluate(term => term.nextElementSibling?.textContent.trim());
+        const compilerSummary = overview.getByRole('region', { name: settings.text.compilerOptions, exact: true });
+        const pathsSummary = overview.getByRole('region', { name: settings.text.pathSettings, exact: true });
+        const outputSummary = overview.getByRole('region', { name: settings.text.outputOptions, exact: true });
+        assert.equal(await summaryValue(compilerSummary, settings.text.defines), '2', 'a function macro with a comma counts once');
+        assert.equal(await summaryValue(pathsSummary, settings.text.includePath), '2');
+        assert.equal(await summaryValue(outputSummary, settings.text.outputName), 'firmware');
+        const groups = await Promise.all([identity, compilerSummary, pathsSummary, outputSummary].map(group => group.boundingBox()));
+        assert.ok(groups.every((group, index) => group && (!index ||
+            Math.abs(group.x - groups[0].x) <= 1 && group.y >= groups[index - 1].y + groups[index - 1].height - 1)),
+        'overview sections stack in one readable column even at the wide editor size');
+        await page.setViewportSize({ width: 1030, height: 720 });
+        const [overviewBounds, saveBarBounds] = await Promise.all([
+            overview.boundingBox(), page.locator('footer').boundingBox()
+        ]);
+        assert.ok(overviewBounds && saveBarBounds && overviewBounds.y + overviewBounds.height <= saveBarBounds.y,
+            'the full overview fits above the save bar in a shorter wide editor');
+        await page.setViewportSize({ width: 1030, height: 810 });
+        await fs.mkdir(output, { recursive: true });
+        await page.screenshot({ path: path.join(output, 'target-overview-wide-dark.png') });
+        await page.setViewportSize({ width: 278, height: 810 });
+        await noOverflow();
+        await page.screenshot({ path: path.join(output, 'target-overview-dark.png') });
+        await compilerSummary.getByRole('button', { name: settings.text.compilerOptions, exact: true }).press('Enter');
+        await page.waitForFunction(() => document.activeElement?.id === 'define');
         const definitions = page.getByLabel('预处理宏定义', { exact: true });
         await definitions.fill('PRIMARY_DRAFT');
+        await page.getByRole('tab', { name: settings.text.overview, exact: true }).click();
+        assert.equal(await summaryValue(compilerSummary, settings.text.defines), '1', 'the overview reflects the draft without saving');
         await page.reload();
         await page.waitForFunction(() => window.messages?.some(message => message.action === 'ready'));
         await publish(settings);
+        await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
         assert.equal(await definitions.inputValue(), 'PRIMARY_DRAFT', 'a closed settings panel restores its target draft');
         await publishSettings({ ...settings, name: 'Secondary' });
         assert.equal(await definitions.inputValue(), 'STM32F429xx\nPAIR(1,2)', 'another target starts from its own baseline');
@@ -238,6 +296,7 @@ async function main() {
         await page.reload();
         await page.waitForFunction(() => window.messages?.some(message => message.action === 'ready'));
         await publish(settings);
+        await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
         assert.equal(await definitions.inputValue(), 'STM32F429xx\nPAIR(1,2)', 'discarded drafts do not return after reopening');
         const tab = name => page.getByRole('tab', { name, exact: true });
         await tab(settings.text.outputOptions).click();
@@ -247,7 +306,6 @@ async function main() {
         await noOverflow();
         await page.setViewportSize({ width: 278, height: 480 });
         assert(await checkSaveBar(), 'form fields scroll above the visible save bar');
-        await fs.mkdir(output, { recursive: true });
         await page.getByLabel('预处理宏定义', { exact: true }).fill('STM32F429xx\nPAIR(1,2)\nDEBUG=1');
         await page.getByText('1 项未保存', { exact: true }).waitFor();
         await noOverflow();
@@ -259,6 +317,9 @@ async function main() {
         const publishSaved = settings => publish({ type: 'result', success: true, label: text.settingsSaved, settings });
         await publishSettings({ ...settings, text, language: 'en' });
         await page.getByRole('tab', { name: 'Compiler options', selected: true }).waitFor();
+        assert.equal(await topHeading.textContent(), 'Target options');
+        assert.equal(await context.textContent(), `${identityLabel} · ${settings.device} · ${settings.toolchain}`,
+            'configuration tabs show the project, target, device and toolchain');
         await tab(text.outputOptions).click();
         const sideBySide = await page.locator('#output .field').first().evaluate(field => {
             const heading = field.querySelector('.field-heading').getBoundingClientRect();
@@ -284,7 +345,7 @@ async function main() {
         await page.getByText('1 unsaved', { exact: true }).waitFor();
         await page.getByRole('button', { name: 'Revert all', exact: true }).click();
         assert.equal(await name.inputValue(), settings.output.name);
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
 
         await defines.fill('');
         await defines.evaluate(field => {
@@ -336,12 +397,15 @@ async function main() {
         await page.getByText(text.settingsSaved).waitFor();
         assert.equal(await tab(text.outputOptions).getAttribute('aria-selected'), 'true');
         assert.equal(await directory.inputValue(), '.\\Build Results\\');
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await noOverflow();
         await page.setViewportSize({ width: 1030, height: 810 });
         await page.screenshot({ path: path.join(output, 'target-options-en-light.png') });
         await publish({ type: 'projectState', state: 'changed' });
-        await page.waitForFunction(() => window.messages.at(-1)?.action === 'reload');
+        await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
+        assert.equal(await save.isEnabled(), false, 'a clean form waits for an explicit reload');
+        assert.equal((await messages()).filter(message => message.action === 'reload').length, 0,
+            'a disk notification no longer starts a reload automatically');
         await publishSettings({ ...settings, text, language: 'en' });
         await name.fill('edited while Keil was open');
         const beforeDiskChange = (await messages()).length;
@@ -352,13 +416,17 @@ async function main() {
         assert.equal(await name.inputValue(), 'edited while Keil was open');
         await page.getByRole('button', { name: 'Reload', exact: true }).click();
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
+        await publish({ type: 'result', label: text.settingsBusy });
+        assert.equal(await name.inputValue(), 'edited while Keil was open');
+        assert.equal(await page.locator('#disk-change-message').textContent(), text.settingsDiskChanged);
+        await page.getByRole('button', { name: 'Reload', exact: true }).click();
         await publishSettings({ ...settings, text, language: 'en' });
         await name.fill('unrelated edit');
         const preserved = (await messages()).length;
         await page.keyboard.press('Control+s');
         assert.equal((await messages())[preserved].compiler.define, settings.compiler.define);
         await publish({ type: 'result', label: text.settingsChanged, conflict: true });
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'changed' });
         await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
         assert.equal(await name.inputValue(), 'unrelated edit');
@@ -369,26 +437,29 @@ async function main() {
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
         await publish({ type: 'reloadCancelled' });
         assert.equal(await name.inputValue(), 'unrelated edit');
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await page.getByRole('button', { name: 'Reload', exact: true }).click();
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
         await publishSettings({ ...settings, output: { ...settings.output, name: 'saved-in-keil' }, text, language: 'en' });
         await page.waitForFunction(() => document.getElementsByName('name')[0].value === 'saved-in-keil');
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'changed' });
-        await page.waitForFunction(() => document.querySelector('form').inert);
+        assert.equal(await page.locator('form').evaluate(form => form.inert), false,
+            'a changed project must not lock the form before the user confirms a reload');
+        assert.equal(await save.isEnabled(), false);
+        await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
         await publish({ type: 'result', label: text.settingsChanged, unavailable: true });
         await page.getByRole('status').getByText(text.settingsChanged).waitFor();
         const reload = page.getByRole('button', { name: 'Reload', exact: true });
         assert.equal(await reload.isVisible(), true, 'an unavailable target keeps the recovery action visible');
         await name.fill('make this change when the target returns');
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'current' });
         assert.equal(await name.inputValue(), 'make this change when the target returns');
         assert.equal(await save.isEnabled(), true, 'the restored baseline accepts the existing draft');
         assert.equal(await reload.isVisible(), false);
         await publish({ type: 'projectState', state: 'unavailable' });
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'changed' });
         assert.equal(await name.inputValue(), 'make this change when the target returns');
         assert.equal(await save.isEnabled(), false, 'a different replacement baseline still needs confirmation');
@@ -403,15 +474,18 @@ async function main() {
             armXml.replace('<ScatterFile></ScatterFile>', '<ScatterFile>.\\dormant.sct</ScatterFile>'))).targets[0];
         const armSettings = { ...settings, text, language: 'en', native };
         await publishSettings(armSettings);
-        assert.equal(await page.getByRole('tab').count(), 4);
+        assert.equal(await page.getByRole('tab').count(), 5);
+        await tab(text.overview).click();
+        const memorySummary = page.getByRole('region', { name: text.memorySettings, exact: true });
+        assert.equal(await summaryValue(memorySummary, 'IROM1'), '0x10000', 'the overview shows the native region size');
         await publish({ type: 'focusSettings', section: 'paths' });
         assert.equal(await tab(text.pathSettings).getAttribute('aria-selected'), 'true');
         assert.equal(await tab(text.pathSettings).evaluate(button => button === document.activeElement), true);
         const libraries = page.getByLabel('Library search paths', { exact: true });
         const linker = page.getByLabel('Scatter file', { exact: true });
-        const paths = page.getByRole('tabpanel', { name: text.pathSettings });
-        const memory = page.getByRole('tabpanel', { name: text.memorySettings });
-        const outputPanel = page.getByRole('tabpanel', { name: text.outputOptions });
+        const paths = page.locator('#paths');
+        const memory = page.locator('#memory');
+        const outputPanel = page.locator('#output');
         const listing = page.getByLabel('Listing directory', { exact: true });
         assert.equal(await paths.getByText(text.pathGeneratedGroup, { exact: true }).count(), 0);
         assert.equal(await listing.isVisible(), false);
@@ -530,7 +604,7 @@ async function main() {
         assert.equal(await listing.inputValue(), '.\\Build Reports\\', 'tab changes retain the native output draft');
         await checkControls(outputPanel);
         await page.screenshot({ path: path.join(output, 'target-output-narrow.png') });
-        for (const [width, light] of [[278, true], [1030, false]]) {
+        for (const [width, light] of [[278, true], [721, false], [1030, false]]) {
             await page.setViewportSize({ width, height: 810 });
             await theme(light);
             await tab(text.memorySettings).click();
@@ -560,7 +634,7 @@ async function main() {
         assert.equal(await tab(text.memorySettings).getAttribute('aria-selected'), 'true');
         assert.equal(await flash.evaluate(field => field === document.activeElement), true);
         assert.equal(await flash.inputValue(), persisted['IROM1-size']);
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
         assert.equal(await page.locator('#dirty').isVisible(), false);
         await flash.fill('0x14000');
         await memory.locator('[data-field="IROM1-size"]').getByRole('button', { name: 'Revert', exact: true }).click();
@@ -582,7 +656,7 @@ async function main() {
         await listing.fill('.\\Temporary Reports');
         await page.getByRole('button', { name: 'Revert all', exact: true }).click();
         assert.equal(await listing.inputValue(), persisted.listingDirectory);
-        assert.equal(await page.locator('#save').isVisible(), false);
+        assert.equal(await page.locator('#save').isVisible(), true);
 
         await tab(text.memorySettings).click();
         await targetLayout.uncheck();
@@ -590,6 +664,20 @@ async function main() {
         await page.keyboard.press('Control+s');
         assert.deepEqual((await messages()).at(-1).native, { useTargetMemory: false });
         await publishSaved({ ...savedArmSettings, native: nativeWithValues(savedArmSettings.native, { useTargetMemory: false }) });
+
+        const implicitXml = await fs.readFile(path.join(__dirname, 'fixtures', 'ARM-implicit-memory.uvprojx'), 'utf8');
+        const implicitTarget = (await parseKeilProject('stm32l496.uvprojx', implicitXml)).targets[0];
+        await publishSettings({ ...armSettings, name: implicitTarget.name, device: implicitTarget.device, native: implicitTarget.native });
+        for (const [bank, startAddress, bankSize] of [
+            ['IROM1', '0x8000000', '0x80000'],
+            ['IRAM1', '0x20000000', '0x40000'],
+            ['IRAM2', '0x10000000', '0x10000']
+        ]) {
+            assert.equal(await memory.getByLabel(`${bank} Start address`, { exact: true }).inputValue(), startAddress);
+            assert.equal(await memory.getByLabel(`${bank} Size (bytes)`, { exact: true }).inputValue(), bankSize);
+        }
+        await checkControls(memory);
+
         const c251Xml = `<Project><Targets><Target><TargetName>C251</TargetName><TargetOption><Target251>
             <Target251Misc><OnChipMemories>
                 <IRO><StartAddress>0x0</StartAddress><Size>0x800</Size></IRO>

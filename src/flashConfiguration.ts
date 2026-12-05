@@ -2,10 +2,25 @@ import { basename } from 'path';
 import * as vscode from 'vscode';
 import type { FlashProbe, FlashProfile } from './flashProbes';
 import type { KeilTarget } from './KeilProjectDocument';
-import { NativeFlashError, nativeFlashConfigurationIssue, openOcdConfigFiles, resolveNativeFlashExecutable } from './nativeFlash';
+import {
+    NativeFlashError, isNativeProbeSerial, isOpenOcdBuiltinConfigFile, isOpenOcdConfigFile, nativeFlashConfigurationIssue, openOcdConfigFiles, openOcdTargetCompatible,
+    resolveNativeFlashExecutable, suggestOpenOcdTargetConfig
+} from './nativeFlash';
 import type { TextKey } from './strings';
 
 type Text = (key: TextKey, value?: string) => string;
+
+const openOcdAdapters = [
+    { label: 'CMSIS-DAP', adapter: 'cmsis-dap' },
+    { label: 'ST-Link', adapter: 'stlink' },
+    { label: 'J-Link', adapter: 'jlink' }
+] as const;
+
+function adapterLabel(profile: FlashProfile): string {
+    if (profile.backend === 'jlink') return 'J-Link';
+    if (profile.interfaceConfig) return basename(profile.interfaceConfig);
+    return openOcdAdapters.find(item => item.adapter === profile.adapter)?.label ?? 'CMSIS-DAP';
+}
 
 export function nativeFlashReason(profile: FlashProfile, t: Text): string | undefined {
     const issue = nativeFlashConfigurationIssue(profile);
@@ -35,8 +50,7 @@ export async function nativeFlashToolReason(profile: FlashProfile, t: Text, conf
 export function flashConnectionDetails(profile: FlashProfile, t: Text): { label: string; value: string }[] {
     if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return [];
     return [
-        { label: t('flashAdapter'), value: profile.backend === 'jlink' ? 'J-Link' : profile.interfaceConfig
-            ? basename(profile.interfaceConfig) : ({ 'cmsis-dap': 'CMSIS-DAP', stlink: 'ST-Link', jlink: 'J-Link' }[profile.adapter ?? 'cmsis-dap']) },
+        { label: t('flashAdapter'), value: adapterLabel(profile) },
         { label: t('flashSerial'), value: profile.probe ?? '' },
         { label: t('flashTransport'), value: (profile.transport ?? 'swd').toUpperCase() },
         { label: t('flashSpeed'), value: String(profile.speed ?? 4000) },
@@ -53,79 +67,121 @@ async function browseConfiguration(directory: string, title: string, t: Text) {
     return file?.scheme === 'file' ? file.fsPath : undefined;
 }
 
+const openOcdTargetPresets = ['stm32f1x', 'stm32f4x', 'stm32f7x', 'stm32h7x', 'stm32g0x', 'stm32g4x',
+    'stm32l0', 'stm32l1', 'stm32l4x', 'stm32u5x', 'nrf52', 'rp2040', 'at91samdXX'].map(name => `target/${name}.cfg`);
+
+async function selectOpenOcdTarget(profile: FlashProfile, target: KeilTarget, directory: string, t: Text) {
+    const suggestion = suggestOpenOcdTargetConfig(target.device, profile);
+    const installed = (path: string) => ({
+        label: path, description: t('flashInstalledConfig'), path, mode: 'select', source: 'installation' as const
+    });
+    const saved = isOpenOcdConfigFile(profile.targetConfig)
+        ? { ...installed(profile.targetConfig), source: profile.targetConfigSource,
+            description: t(profile.targetConfigSource === 'installation' ? 'flashInstalledConfig' : 'flashSavedConfig') }
+        : undefined;
+    const installedPath = saved?.source === 'installation' ? saved.path : undefined;
+    const suggested = suggestion && suggestion !== installedPath ? installed(suggestion) : undefined;
+    const config = await vscode.window.showQuickPick([
+        ...(!profile.targetConfig && profile.configFiles?.length
+            ? [{ label: profile.configFiles.join(', '), path: '', mode: 'keep', source: undefined }] : []),
+        ...(saved ? [saved] : []),
+        ...(suggested ? [suggested] : []),
+        { label: t('flashCustomConfig'), path: '', mode: 'browse', source: undefined },
+        { label: t('flashBuiltinConfig'), path: '', mode: 'input', source: 'installation' as const },
+        ...openOcdTargetPresets.filter(path => path !== installedPath && path !== suggestion).map(installed)
+    ], { title: t('flashTargetConfig'), placeHolder: target.device, ignoreFocusOut: true });
+    if (!config) return;
+    if (config.mode === 'keep') return profile;
+    const path = config.mode === 'browse' ? await browseConfiguration(directory, t('flashTargetConfig'), t)
+        : config.mode === 'input' ? await vscode.window.showInputBox({
+            title: t('flashTargetConfig'),
+            value: isOpenOcdBuiltinConfigFile(profile.targetConfig) ? profile.targetConfig : suggestion ?? '',
+            ignoreFocusOut: true,
+            validateInput: value => isOpenOcdBuiltinConfigFile(value.trim()) ? undefined : t('flashInvalidConfig')
+        }) : config.path;
+    if (path?.trim()) {
+        const next = { ...profile, targetConfig: path.trim() };
+        if (config.source) next.targetConfigSource = config.source;
+        else delete next.targetConfigSource;
+        return next;
+    }
+}
+
+async function selectOpenOcdAdapter(profile: FlashProfile, directory: string, t: Text) {
+    const current = profile.adapter ?? 'cmsis-dap';
+    const adapters = [...openOcdAdapters].sort((a, b) => Number(b.adapter === current) - Number(a.adapter === current));
+    const compatible = (options: Pick<FlashProfile, 'adapter' | 'interfaceConfig'>) =>
+        [profile.targetConfig, ...profile.configFiles ?? []].every(file => !file || openOcdTargetCompatible(file, options));
+    const adapter = await vscode.window.showQuickPick([
+        ...(isOpenOcdConfigFile(profile.interfaceConfig) && adapters[0].adapter === current
+            && compatible({ adapter: current, interfaceConfig: profile.interfaceConfig })
+            ? [{ label: basename(profile.interfaceConfig), description: profile.interfaceConfig, adapter: current,
+                interfaceConfig: profile.interfaceConfig }] : []),
+        ...adapters.filter(compatible).map(item => ({ ...item, interfaceConfig: undefined })),
+        { label: t('flashCustomConfig'), adapter: undefined, interfaceConfig: undefined }
+    ], { title: t('flashAdapter'), ignoreFocusOut: true });
+    if (!adapter) return;
+    if (adapter.adapter) return { adapter: adapter.adapter, interfaceConfig: adapter.interfaceConfig };
+    const family = await vscode.window.showQuickPick(adapters, { title: t('flashAdapter'), ignoreFocusOut: true });
+    if (!family) return;
+    const path = await browseConfiguration(directory, t('flashInterfaceConfig'), t);
+    if (path) return { adapter: family.adapter, interfaceConfig: path };
+}
+
 export async function selectNativeFlashProfile(profile: FlashProfile, target: KeilTarget, directory: string,
     t: Text, probes: readonly FlashProbe[] = []): Promise<FlashProfile | undefined> {
     if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return;
-    const next: FlashProfile = { ...profile };
-    if (next.backend === 'openocd') {
-        const adapter = await vscode.window.showQuickPick([
-            { label: 'CMSIS-DAP', adapter: 'cmsis-dap' as const },
-            { label: 'ST-Link', adapter: 'stlink' as const },
-            { label: 'J-Link', adapter: 'jlink' as const },
-            { label: t('flashCustomConfig'), adapter: undefined }
-        ], { title: t('flashAdapter'), ignoreFocusOut: true });
-        if (!adapter) return;
-        if (adapter.adapter) {
-            next.adapter = adapter.adapter;
-            delete next.interfaceConfig;
-        } else {
-            const family = await vscode.window.showQuickPick([
-                { label: 'CMSIS-DAP', adapter: 'cmsis-dap' as const },
-                { label: 'ST-Link', adapter: 'stlink' as const },
-                { label: 'J-Link', adapter: 'jlink' as const }
-            ], { title: t('flashAdapter'), ignoreFocusOut: true });
-            if (!family) return;
-            const path = await browseConfiguration(directory, t('flashInterfaceConfig'), t);
-            if (!path) return;
-            next.adapter = family.adapter;
-            next.interfaceConfig = path;
-        }
-        const candidates = [
-            ...(profile.targetConfig ? [{ label: profile.targetConfig, path: profile.targetConfig, action: '' }] : []),
-            { label: t('flashCustomConfig'), path: '', action: 'browse' },
-            { label: t('flashBuiltinConfig'), path: '', action: 'input' },
-            ...['stm32f1x', 'stm32f4x', 'stm32f7x', 'stm32h7x', 'stm32g0x', 'stm32g4x',
-                'stm32l0', 'stm32l1', 'stm32l4x', 'stm32u5x', 'nrf52', 'rp2040', 'at91samd']
-                .map(name => ({ label: `target/${name}.cfg`, path: `target/${name}.cfg`, action: '' }))
-        ];
-        const config = await vscode.window.showQuickPick(candidates, {
-            title: t('flashTargetConfig'), placeHolder: target.device, ignoreFocusOut: true
-        });
-        if (!config) return;
-        const path = config.action === 'browse' ? await browseConfiguration(directory, t('flashTargetConfig'), t)
-            : config.action === 'input' ? await vscode.window.showInputBox({
-                title: t('flashTargetConfig'), value: next.targetConfig ?? '', ignoreFocusOut: true,
-                validateInput: value => nativeFlashConfigurationIssue({ ...next, probe: '123', targetConfig: value.trim() }) === 'targetConfig'
-                    ? t('flashInvalidConfig') : undefined
-            }) : config.path;
-        if (!path) return;
-        next.targetConfig = path.trim();
+    let next: FlashProfile;
+    if (profile.backend === 'openocd') {
+        const configured = await selectOpenOcdTarget(profile, target, directory, t);
+        if (!configured) return;
+        next = { ...configured };
     } else {
         const device = await vscode.window.showInputBox({
-            title: t('probeDevice'), value: next.target ?? target.device ?? '', ignoreFocusOut: true,
-            validateInput: value => nativeFlashConfigurationIssue({ ...next, probe: '123', target: value.trim() }) === 'target'
+            title: t('probeDevice'), value: profile.target ?? target.device ?? '', ignoreFocusOut: true,
+            validateInput: value => nativeFlashConfigurationIssue({ ...profile, probe: '123', target: value.trim() }) === 'target'
                 ? t('flashInvalidDevice') : undefined
         });
         if (!device) return;
-        next.target = device.trim();
+        next = { ...profile, target: device.trim() };
     }
-    const serials = [...new Map(probes.filter(probe => next.backend !== 'jlink' || /^\d+$/.test(probe.id))
-        .map(probe => [probe.id, { label: probe.name, description: probe.id, serial: probe.id }])).values()];
+    if (!nativeFlashConfigurationIssue(next)) {
+        const connection = await vscode.window.showQuickPick([
+            { label: t('flashKeepConnection'), edit: false, detail: `${adapterLabel(next)}, ${next.probe}, `
+                + `${(next.transport ?? 'swd').toUpperCase()}, ${next.speed ?? 4000} kHz` },
+            { label: t('flashEditConnection'), edit: true }
+        ], { title: t('flashProbeTitle'), ignoreFocusOut: true });
+        if (!connection) return;
+        if (!connection.edit) return next;
+    }
+    if (next.backend === 'openocd') {
+        const adapter = await selectOpenOcdAdapter(next, directory, t);
+        if (!adapter) return;
+        next.adapter = adapter.adapter;
+        if (adapter.interfaceConfig) next.interfaceConfig = adapter.interfaceConfig;
+        else delete next.interfaceConfig;
+    }
+    const adapter = next.backend === 'jlink' ? 'jlink' : next.adapter;
+    const serials = new Map(probes.filter(probe => isNativeProbeSerial(probe.id, adapter))
+        .map(probe => [probe.id, { label: probe.name, description: probe.id, serial: probe.id }]));
+    const saved = isNativeProbeSerial(next.probe, adapter) ? next.probe : undefined;
     const choice = await vscode.window.showQuickPick([
+        ...(saved ? [serials.get(saved) ?? { label: saved, serial: saved }] : []),
         { label: t('flashEnterSerial'), description: next.probe, serial: undefined },
-        ...serials
+        ...[...serials.values()].filter(probe => probe.serial !== saved)
     ], { title: t('flashSerial'), ignoreFocusOut: true });
     if (!choice) return;
     const serial = choice.serial ?? await vscode.window.showInputBox({
         title: t('flashSerial'), value: next.probe ?? '', ignoreFocusOut: true,
-        validateInput: value => nativeFlashConfigurationIssue({ ...next, probe: value.trim() }) === 'probe'
-            ? t('flashInvalidSerial') : undefined
+        validateInput: value => isNativeProbeSerial(value.trim(), adapter) ? undefined : t('flashInvalidSerial')
     });
     if (!serial) return;
     next.probe = serial.trim();
-    const transport = await vscode.window.showQuickPick([
+    const transports = [
         { label: 'SWD', value: 'swd' as const }, { label: 'JTAG', value: 'jtag' as const }
-    ], { title: t('flashTransport'), placeHolder: (next.transport ?? 'swd').toUpperCase(), ignoreFocusOut: true });
+    ];
+    if (next.transport === 'jtag') transports.reverse();
+    const transport = await vscode.window.showQuickPick(transports, { title: t('flashTransport'), ignoreFocusOut: true });
     if (!transport) return;
     next.transport = transport.value;
     const speed = await vscode.window.showInputBox({

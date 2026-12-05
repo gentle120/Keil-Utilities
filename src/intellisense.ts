@@ -6,6 +6,7 @@ export interface EditorEnvironment {
     toolchainInclude?: string;
     vendorInclude?: string;
     compilerExecutable?: string;
+    compilerDefines?: string[];
     armclang?: string;
     legacyHeader?: string;
     armccHeader?: string;
@@ -29,6 +30,10 @@ export interface SourceFileConfiguration {
 export interface SourceConfigurationProjection {
     configuration: SourceFileConfiguration;
     group?: { index: number; name: string; fileIndex: number };
+}
+
+interface NativeSourceProjection extends SourceConfigurationProjection {
+    undefinedNames: ReadonlySet<string>;
 }
 
 const macroName = /^[A-Za-z_]\w*/;
@@ -259,15 +264,28 @@ function armCompilerArguments(target: KeilTarget, options: ReadonlyMap<ArmOption
     ];
 }
 
-function configuration(root: string, target: KeilTarget, env: EditorEnvironment, overrides: (KeilControls | undefined)[]): SourceFileConfiguration {
+function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
+    overrides: (KeilControls | undefined)[]): NativeSourceProjection {
     const definitions = new Map<string, string>();
     const undefinedNames = new Set<string>();
     const armOptions = new Map<ArmOption, string>();
     if (target.product !== 'ARM') {
         definitions.set(`__${target.product}__`, `__${target.product}__`);
+        // Keil Assistant compatibility: sources often guard interrupt keywords with these names.
+        definitions.set(`__VSCODE_${target.product}__`, `__VSCODE_${target.product}__`);
     }
     if (target.rte?.length) {
         definitions.set('_RTE_', '_RTE_');
+    }
+    if (target.product === 'ARM' && target.toolchain === 'AC5') {
+        definitions.set('__CC_ARM', '__CC_ARM=1');
+        if (/^\d{7}$/.test(target.compilerVersionCode ?? '')) {
+            definitions.set('__ARMCC_VERSION', `__ARMCC_VERSION=${target.compilerVersionCode}`);
+        }
+        for (const value of env.compilerDefines ?? []) {
+            const name = macroName.exec(value)?.[0];
+            if (name) definitions.set(name, value);
+        }
     }
     const [base, ...additional] = [target.controls, ...overrides].map(controls => projectedControls(root, controls, target.product === 'ARM'));
     for (const config of [base, ...additional]) {
@@ -292,6 +310,14 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
         const name = macroName.exec(value)?.[0];
         return !name || (!definitions.has(name) && !undefinedNames.has(name));
     });
+    const clangArmTarget = target.product === 'ARM' &&
+        (target.toolchain === 'AC5' || target.toolchain === 'AC6');
+    const ac5Clang = target.product === 'ARM' && target.toolchain === 'AC5';
+    // __CC_ARM selects ARMCC5 code under Clang; AC6 still needs __ARMCC_VERSION for ArmClang branches.
+    const defines = [...definitions.values(), ...cmsisDefines].filter(value => {
+        const name = macroName.exec(value)?.[0];
+        return !clangArmTarget || (name !== '__CC_ARM' && (!ac5Clang || name !== '__ARMCC_VERSION'));
+    });
     const cmsisForced = env.cmsis?.forcedInclude ?? [];
     const lastSourceScope = overrides.reduce((last, controls, index) => controls ? index : last, -1);
     // C251 replaces group include paths at file scope but still appends target paths and inherited INCDIR arguments.
@@ -300,27 +326,30 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
         ...base.declaredPaths, ...[base, ...additional].flatMap(config => config.argumentPaths)
     ]) : [...targetIncludes(root, target, base.paths), ...additional.flatMap(config => config.paths)];
     return {
-        includePath: uniquePaths([
-            ...nativeIncludes, ...cmsisIncludes,
-            ...systemIncludes(root, target, env)
-        ]),
-        defines: [...definitions.values(), ...cmsisDefines],
-        compilerPath: compilerArgs ? env.armclang : '',
-        ...(compilerArgs && { compilerArgs }),
-        intelliSenseMode: target.product !== 'ARM' ? 'gcc-x86'
-            : armOptions.get('target')?.startsWith('aarch64') ? 'clang-arm64' : 'clang-arm',
-        ...((forcedInclude || cmsisForced.length) && {
-            forcedInclude: uniquePaths([...(forcedInclude ? [forcedInclude] : []), ...cmsisForced])
-        })
+        undefinedNames,
+        configuration: {
+            includePath: uniquePaths([
+                ...nativeIncludes, ...cmsisIncludes,
+                ...systemIncludes(root, target, env)
+            ]),
+            defines,
+            compilerPath: compilerArgs ? env.armclang : '',
+            ...(compilerArgs && { compilerArgs }),
+            intelliSenseMode: target.product !== 'ARM' ? 'gcc-x86'
+                : armOptions.get('target')?.startsWith('aarch64') ? 'clang-arm64' : 'clang-arm',
+            ...((forcedInclude || cmsisForced.length) && {
+                forcedInclude: uniquePaths([...(forcedInclude ? [forcedInclude] : []), ...cmsisForced])
+            })
+        }
     };
 }
 
 export function targetConfiguration(root: string, target: KeilTarget, env: EditorEnvironment): SourceFileConfiguration {
-    return configuration(root, target, env, []);
+    return configuration(root, target, env, []).configuration;
 }
 
-export function sourceProjection(root: string, target: KeilTarget, uri: string, env: EditorEnvironment = {},
-    explicitOnly = false, fallbackRoot?: string): SourceConfigurationProjection | undefined {
+function projectSource(root: string, target: KeilTarget, uri: string, env: EditorEnvironment,
+    explicitOnly: boolean, fallbackRoot?: string): NativeSourceProjection | undefined {
     const key = keilPathKey(uri);
     const groupIndex = target.groups.findIndex(group => group.files.some(file => keilPathKey(file.path) === key));
     const group = target.groups[groupIndex];
@@ -334,11 +363,25 @@ export function sourceProjection(root: string, target: KeilTarget, uri: string, 
         const child = relative(folder, resolve(uri));
         return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
     }))) return;
-    const config = configuration(root, target, env, [group?.controls, source?.controls]);
+    const { configuration: config, undefinedNames } = configuration(root, target, env, [group?.controls, source?.controls]);
     return {
+        undefinedNames,
         configuration: target.product === 'ARM' ? config : { ...config, standard: 'c89' },
         ...(group && { group: { index: groupIndex, name: group.name, fileIndex } })
     };
+}
+
+export function nativeSourceProjection(root: string, target: KeilTarget, uri: string,
+    env: EditorEnvironment): NativeSourceProjection | undefined {
+    return projectSource(root, target, uri, env, true);
+}
+
+export function sourceProjection(root: string, target: KeilTarget, uri: string, env: EditorEnvironment = {},
+    explicitOnly = false, fallbackRoot?: string): SourceConfigurationProjection | undefined {
+    const projected = projectSource(root, target, uri, env, explicitOnly, fallbackRoot);
+    if (!projected) return;
+    const { configuration, group } = projected;
+    return { configuration, ...(group && { group }) };
 }
 
 export function sourceConfiguration(root: string, target: KeilTarget, uri: string, env: EditorEnvironment = {},

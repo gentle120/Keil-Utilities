@@ -1,70 +1,103 @@
-# Keil Utility
+<p align="center">
+  <img src="image/icon.png" alt="Keil Utility" width="128">
+</p>
 
-在 VS Code 中打开、构建、烧录和调试原生 Keil µVision 工程，支持 ARM 与 8051。
+<h1 align="center">Keil Utility</h1>
 
-扩展直接读取并同步 `.uvprojx` / `.uvproj` / `.uvmpw`，不要求把工程迁移到其他构建系统。Keil 工程仍是源码分组、target 和 RTE 配置的唯一来源。
+<p align="center">
+  <strong>在 VS Code 中编译、烧录和调试现有 Keil 工程。</strong>
+</p>
 
-## 功能
+<p align="center">
+  <sub>C51 · C251 · ARM ｜ Windows ｜ VS Code 1.89+ ｜ 0.1.0</sub>
+</p>
 
-- **工程**：自动发现并导入工程，切换 target，管理源码分组与文件；解析 RTE 与 CMSIS 组件并投影到 IntelliSense。
-- **构建**：调用 µVision 构建，输出实时日志；构建报告包含诊断、内存、`.map` / `.m51` 与产物列表。
-- **烧录**：支持 UV4、pyOCD、OpenOCD、J-Link；烧录芯片固定为当前工程 target 的芯片。
-- **探针**：探针检测与烧录分离，可独立扫描探针并识别芯片，不修改工程 target。
-- **调试**：一键根据当前烧录连接生成 cortex-debug 配置并启动，同时保留手动 launch / attach。
-- **工具链**：自动识别 Keil、OpenOCD、J-Link 路径；工具缺失时提供下载与手动选择入口。
-- **IntelliSense**：按当前 target 生成 C/C++ 配置，包含 Keil 头文件、宏和编译器设置。
-- **产物镜像**：可选将构建产物复制到 `out/<target>`，便于版本管理或外部工具使用。
+<p align="center">
+  <img src="https://img.shields.io/badge/VS%20Code-1.89%2B-4D6BFE?style=flat-square" alt="VS Code 1.89+">
+  <img src="https://img.shields.io/badge/platform-Windows-4493F8?style=flat-square" alt="Windows">
+  <img src="https://img.shields.io/badge/Keil-C51%20%7C%20C251%20%7C%20ARM-2EA44F?style=flat-square" alt="C51, C251, ARM">
+  <img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square" alt="MIT License">
+  <img src="https://img.shields.io/badge/version-0.1.0-8957E5?style=flat-square" alt="0.1.0">
+</p>
+
+## 简介
+
+Keil Utility 是面向 Windows 的 VS Code 扩展，支持 C51、C251 与 ARM。它直接读写现有 Keil µVision 工程（`.uvproj`、`.uvprojx`、`.uvmpw`），调用本机工具链编译，通过 UV4、pyOCD、OpenOCD 或 J-Link 烧录，并使用 Cortex-Debug 调试 Cortex-M 目标。
+
+工程不迁移，也不生成平行构建描述；µVision 仍是工程文件的唯一事实来源。
+
+## 主要功能
+
+| 模块 | 能力 |
+| --- | --- |
+| 工程与目标 | 导入 `.uvproj` / `.uvprojx` / `.uvmpw`；多工程工作区；目标复制、选择、删除 |
+| 编译与报告 | UV4 增量编译、重编译、清理；1–4 工程并行；构建报告、历史与内存环比 |
+| 烧录与识别 | UV4、pyOCD、OpenOCD、J-Link；SWD 只读识别芯片系列与候选型号 |
+| 调试与源码 | Cortex-Debug launch / attach；SWO；源码树；`compile_commands.json` |
+| 环境与工具 | 环境检查、IntelliSense 医生、Cppcheck、RTE、Map 符号、串口监视器 |
 
 ## 环境要求
 
-- Windows
-- Keil µVision 5（ARMCC、ARMCLANG 或 C51）
-- VS Code 1.89 或更高版本
-- 调试需安装 [Cortex-Debug](https://marketplace.visualstudio.com/items?itemName=marus25.cortex-debug)
-- 使用 pyOCD、OpenOCD 或 J-Link 时，需安装对应工具和探针驱动
+| 项目 | 要求 |
+| --- | --- |
+| 操作系统 | Windows |
+| Keil µVision | 5.x，含 ARMCC、ARMCLANG、C51 或 C251 |
+| VS Code | 1.89+；调试 Cortex-M 需安装 Cortex-Debug |
+| 烧录 / 识别 | 按后端安装 pyOCD、OpenOCD 或 J-Link；识别需 OpenOCD 0.12+ 与 CMSIS-DAP / ST-Link 探针 |
+
+## 安装
+
+当前版本 0.1.0，未上架 Marketplace。
+
+```sh
+git clone https://github.com/gentle120/Keil-Utility.git
+cd Keil-Utility
+npm install
+```
+
+- 源码运行：用 VS Code 打开仓库，按 `F5`。
+- 本地安装：`npm run package`，执行 `Extensions: Install from VSIX…`，选择 `dist/*.vsix`。
 
 ## 快速开始
 
-1. 安装 Keil µVision 和所需编译器。
-2. 在 VS Code 中打开包含 Keil 工程的文件夹，扩展会自动导入。
-3. 打开 **Keil Utility → 实用功能 → 检查开发环境**，确认编译器、烧录工具和调试器路径。
-4. 使用侧边栏或编辑器标题栏执行构建、烧录、调试。
+1. 打开 Keil 工程所在文件夹。
+2. 执行 `Keil Utility: 导入 Keil 工程或工作区`，选择工程文件。
+3. 在「活动工程」选择目标。
+4. 按 `Ctrl+Alt+B` 编译。
+5. 配置烧录后端与探针；Cortex-M 目标按 `Ctrl+Alt+D` 调试。
 
-## 烧录与调试
+## 命令与快捷键
 
-- **烧录页**：芯片只读，来自当前工程 target；选择后端、探针和连接参数后执行烧录。
-- **探针页**：独立扫描探针、识别芯片，结果不写回工程。
-- **调试页**：使用当前烧录连接一键生成 cortex-debug 配置并启动；UV4 后端需先切换到 OpenOCD、J-Link 或 pyOCD。
-- **固件**：UV4 使用 `.axf`；外部探针优先使用同名 `.elf`，不存在时回退 `.axf`。
-- **工具缺失**：缺少 OpenOCD / J-Link 时，可从提示中打开官方下载页，或选择已安装的程序；路径会写入设置。
-
-## 面板界面
-
-四个编辑器面板（构建报告、仿真配置、环境检查、Target 设置）共用同一套设计语言：
-左侧固定导航 + 右侧独立滚动的内容区，VS Code 原生控件与 codicon 图标，自动跟随明暗 / 高对比主题。
-窄窗口（< 820px）下左导航折叠为顶部横向条。
-
-- **构建报告**：概览 / 编译 / 诊断 / 内存 / 产物 / 日志六页；内存页含旭日图与可排序树表，点击联动。
-- **仿真配置**：概览 / 编译 / 烧录 / 探针 / 调试 / 输出六页；烧录后端用原生下拉切换。
-- **环境检查**：概览 + 按工具类别（Keil / 编译器 / Python / 调试器 / 烧录工具）分组，每组显示就绪计数。
-- **Target 设置**：编译 / 路径 / 内存 / 输出四页；草稿自动保存、字段级撤销、路径存在性预览、磁盘变更保护。
-
-前端基于 Lit 3 + @vscode-elements + codicon，esbuild 打包。详见 [`docs/frontend-architecture.md`](docs/frontend-architecture.md)。
-
-## 常用设置
-
-| 设置 | 说明 |
+| 操作 | 快捷键 |
 | --- | --- |
-| `keilUtility.installDirectory` | Keil 安装目录；留空时自动识别 |
-| `keilUtility.openocdPath` / `keilUtility.jlinkPath` | 烧录工具路径；留空时从 PATH 和常见安装目录识别 |
-| `keilUtility.pyocdPython` | pyOCD 使用的 Python 路径 |
-| `keilUtility.outputMirror` / `outputMirrorDirectory` | 是否镜像产物及镜像目录名，默认开启、目录为 `out` |
-| `keilUtility.openReportAfterBuild` | 构建成功后是否自动打开构建报告 |
+| 编译 | `Ctrl+Alt+B` |
+| 重新编译 | `Ctrl+Alt+R` |
+| 烧录 | `Ctrl+Alt+F` |
+| 编译后烧录 | — |
+| 启动调试 | `Ctrl+Alt+D` |
+| 构建报告 | `Ctrl+Alt+M` |
 
-## 工程文件保护
+## 配置
 
-构建、烧录和编辑前会校验 Keil 工程文件是否被外部修改。UV4 在构建期间更新 `.uvprojx` / `.uvoptx` 时，扩展会自动重新读取并继续；检测到真正的外部并发编辑时则阻止操作，避免覆盖未保存的修改。
+常用设置：`keilUtility.installDirectory`、`pyocdPython`、`openocdPath`、`jlinkPath`、`serial.*`、`workspaceBuild.maxParallel`、`compilationDatabase.mode`、`debug.*`、`outputMirror`。完整列表见 [`package.json`](package.json)。
 
-## 许可证与致谢
+## 设计边界
 
-许可证见 [`LICENSE`](LICENSE) 与 [`LICENSES/`](LICENSES/)。感谢 [EIDE](https://github.com/github0null/eide) 与 [Zephyr IDE](https://github.com/mylonics/zephyr-ide) 提供的参考。
+- 原始工程是唯一事实来源；不生成平行工程，改动写回 `.uvproj*`。
+- 工程文件受保护：构建、烧录和编辑前检查外部修改。
+- 编译交给 Keil：调用 UV4.exe 与 Keil 编译器，不替换工具链。
+- 烧录与调试连接不写回 µVision，按工程目标保存在 VS Code 会话。
+- 芯片识别只读，不保证唯一型号。
+- 调试仅覆盖 Cortex-M；ARM7/9/11 与 Cortex-A/R 使用 µVision。
+
+## 开发
+
+`npm install` → `npm run compile`；测试 `npm test`；打包 `npm run package`。架构与优化记录见 [`docs/`](docs/)。
+
+## 关系与许可证
+
+Keil Utility 是独立开源项目，与 Arm、Keil 无隶属、合作或背书关系；Keil、µVision 等商标归其权利人所有。
+
+前端架构参考 [Zephyr IDE](https://github.com/mylonics/zephyr-ide)（Apache-2.0），工程模型参考 [EIDE](https://github.com/github0null/eide)（MIT），调试基于 [Cortex-Debug](https://github.com/Marus25/cortex-debug)。
+
+MIT License，版权归 gentle120；第三方许可证见 [`LICENSES/`](LICENSES/)。问题与建议请提交 [GitHub Issues](https://github.com/gentle120/Keil-Utility/issues)。

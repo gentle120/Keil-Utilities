@@ -1,16 +1,193 @@
-/* Flash & debug panel specifics on top of the shared layout/components. */
+/* Flash & debug specifics on top of the shared editor workbench. */
+@import '../shared/styles/workbench.css';
 
-body.ku-flash { background: var(--vscode-editor-background); }
+.ku-flash .ku-workbench .ku-content { padding: 12px 20px 18px; }
 
-.ku-detect-value vscode-single-select {
-    display: block;
+.ku-flash .ku-workbench .ku-content > * {
+    align-self: center;
     width: 100%;
-    max-width: 280px;
+    max-width: 960px;
 }
 
-.ku-debug-title .codicon {
-    font-size: 14px;
-    margin-right: 4px;
-    vertical-align: text-bottom;
+.ku-flash .ku-workbench .ku-panel-header {
+    margin-bottom: 4px;
+    padding-bottom: 8px;
+}
+
+.ku-flash .ku-workbench .ku-workbench-section {
+    padding-block: 6px;
+}
+
+.ku-flash .ku-workbench .ku-flash-band {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--ku-workbench-line);
+}
+
+.ku-flash .ku-flash-band + .ku-workbench-section { margin-top: 4px; }
+
+.ku-flash .ku-workbench .ku-workbench-section-title { margin-bottom: 6px; }
+
+.ku-flash .ku-workbench .ku-actions { margin-top: 6px; gap: 6px; }
+.ku-flash .ku-workbench .ku-actions:first-child { margin-top: 0; }
+
+.ku-flash .ku-workbench .ku-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    max-width: 100%;
+    height: auto;
+    padding-block: 3px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.ku-flash .ku-muted { font-size: 12px; overflow-wrap: anywhere; }
+.ku-flash .ku-button .codicon { flex: none; }
+.ku-flash .ku-badge { height: auto; min-height: 18px; max-width: 100%; overflow-wrap: anywhere; }
+
+.ku-flash-facts {
+    padding: 6px 10px;
+    border: 1px solid var(--ku-workbench-line);
+    border-radius: 6px;
+    background: var(--ku-workbench-field-surface);
+}
+
+.ku-flash .ku-flash-control-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(210px, 32%);
+    gap: 0 20px;
+}
+
+.ku-flash .ku-flash-control-grid .ku-kv {
+    grid-template-columns: minmax(60px, 22%) minmax(0, 1fr);
+    align-items: center;
+}
+
+.ku-flash .ku-flash-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.65fr) minmax(0, 1fr);
+    flex: 1 1 360px;
+    min-width: 0;
+    gap: 0 12px;
+}
+
+.ku-flash .ku-flash-summary .ku-kv { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 2px; }
+.ku-flash .ku-flash-summary .ku-kv-label { font-size: 12px; }
+
+.ku-flash .ku-flash-inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ku-flash .ku-flash-icon-button { flex: 0 0 28px; padding-inline: 0; }
+
+.ku-flash .ku-select {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding-inline: 6px;
+    background: var(--vscode-dropdown-background, var(--vscode-input-background));
+    color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+    text-overflow: ellipsis;
+}
+
+.ku-flash .ku-select:disabled { color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); }
+.ku-flash .ku-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.ku-flash .ku-flash-scan-state { padding: 4px 0 2px; }
+
+.ku-flash .ku-flash-firmware-line,
+.ku-flash .ku-flash-operation {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+}
+
+.ku-flash .ku-flash-firmware-line { padding-block: 4px 6px; }
+.ku-flash .ku-flash-firmware-line .ku-actions,
+.ku-flash .ku-flash-operation .ku-actions { margin: 0; }
+
+.ku-flash .ku-flash-file { flex: 1 1 210px; min-width: 0; }
+.ku-flash .ku-firmware-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 7px;
+}
+
+.ku-flash .ku-firmware-row > .codicon { color: var(--vscode-descriptionForeground); }
+.ku-flash .ku-firmware-name { font-weight: 600; overflow-wrap: anywhere; }
+.ku-flash .ku-flash-path {
+    display: block;
+    margin: 3px 0 0;
+    padding: 0;
+    background: none;
     color: var(--vscode-descriptionForeground);
+    font: 11.5px/1.45 var(--vscode-editor-font-family, monospace);
+    overflow-wrap: anywhere;
+}
+
+.ku-flash .ku-flash-status { flex: 1 1 175px; min-width: 0; }
+.ku-flash .ku-flash-status .ku-muted { margin-top: 4px; }
+.ku-flash .ku-flash-detector-controls { justify-content: flex-start; }
+.ku-flash .ku-flash-detector-picker { flex: 1 1 200px; min-width: 0; max-width: 420px; }
+.ku-flash .ku-flash-identifiers { max-width: 460px; margin-top: 4px; }
+.ku-flash .ku-flash-debug-options .ku-kv { align-items: center; }
+.ku-flash .ku-flash-debug-options .ku-select { max-width: 200px; }
+.ku-flash .ku-flash-debug-options .ku-flash-path { margin-top: 0; }
+.ku-flash .ku-progress { margin-top: 6px; }
+.ku-flash .ku-progress-fill { display: block; }
+
+.ku-flash .ku-flash-tab-operation {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--vscode-editor-background);
+}
+
+.ku-flash .ku-actions + .ku-flash-command-group {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--vscode-panel-border);
+}
+
+.ku-flash .ku-flash-detail-title { margin: 0 0 4px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+
+.ku-flash .ku-flash-log {
+    margin: 6px 0 0;
+    padding: 8px;
+    border-radius: 4px;
+    background: var(--vscode-textCodeBlock-background, var(--ku-workbench-field-surface));
+    font: 11.5px/1.5 var(--vscode-editor-font-family, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (min-width: 721px) {
+    .ku-flash .ku-topnav { flex: 1 0 auto; }
+    .ku-flash .ku-nav-item { flex: none; }
+}
+
+@media (max-width: 720px) {
+    .ku-flash .ku-workbench .ku-content { padding-inline: 12px; }
+    .ku-flash .ku-nav-item .codicon { display: none; }
+    .ku-flash .ku-nav-label { white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
+}
+
+@media (max-width: 580px) {
+    .ku-flash .ku-flash-control-grid { grid-template-columns: minmax(0, 1fr); }
+    .ku-flash .ku-flash-firmware-line { align-items: flex-start; }
+}
+
+@media (max-width: 320px) {
+    .ku-flash .ku-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ku-flash .ku-flash-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ku-flash .ku-progress-fill { animation: none; width: 100%; }
 }

@@ -10,18 +10,27 @@ const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const {
     NativeFlashError, NativeFlashExecutionError, nativeFlashConfigurationIssue,
+    classifyOpenOcdFlashFailure, isNativeProbeSerial, openOcdFlashCompleted, suggestOpenOcdTargetConfig,
     openOcdAdapterCommands, openOcdConfigFiles, openOcdTransport, quoteOpenOcdWord,
     prepareNativeFlash, resolveNativeFlashExecutable, runNativeFlashTool
 } = require('../out/src/nativeFlash');
 
+const vscode = {
+    workspace: { getConfiguration: () => ({ get: () => '' }) },
+    window: {
+        showQuickPick: async () => assert.fail('Unexpected wizard pick'),
+        showInputBox: async () => assert.fail('Unexpected wizard input'),
+        showOpenDialog: async () => assert.fail('Unexpected file picker')
+    },
+    Uri: { file: fsPath => ({ scheme: 'file', fsPath }) }
+};
 const originalLoad = Module._load;
-let nativeFlashToolReason;
+let nativeFlashToolReason, selectNativeFlashProfile;
 try {
     Module._load = function (request, parent, isMain) {
-        return request === 'vscode' ? { workspace: { getConfiguration: () => ({ get: () => '' }) } }
-            : originalLoad.call(this, request, parent, isMain);
+        return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain);
     };
-    ({ nativeFlashToolReason } = require('../out/src/flashConfiguration'));
+    ({ nativeFlashToolReason, selectNativeFlashProfile } = require('../out/src/flashConfiguration'));
 } finally {
     Module._load = originalLoad;
 }
@@ -59,6 +68,15 @@ async function fixture(t) {
     return { directory, tool, config, bytes, image: {
         path: imagePath, digest: createHash('sha256').update(bytes).digest('hex')
     } };
+}
+
+function setOpenOcdScripts(t, directory) {
+    const original = process.env.OPENOCD_SCRIPTS;
+    process.env.OPENOCD_SCRIPTS = directory;
+    t.after(() => {
+        if (original === undefined) delete process.env.OPENOCD_SCRIPTS;
+        else process.env.OPENOCD_SCRIPTS = original;
+    });
 }
 
 function processDouble(t) {
@@ -104,6 +122,176 @@ const openOcd = { backend: 'openocd', probe: 'ABC01234', adapter: 'cmsis-dap',
     targetConfig: 'target/stm32f4x.cfg', transport: 'swd', speed: 4000 };
 const jlink = { backend: 'jlink', probe: '123456789', target: 'STM32F407VG',
     transport: 'swd', speed: 4000 };
+
+test('OpenOCD suggests the family script only for recognizable, unambiguous devices', () => {
+    for (const [device, expected] of [
+        ['STM32F103C8', 'target/stm32f1x.cfg'],
+        ['  stm32f407vgTx  ', 'target/stm32f4x.cfg'],
+        ['STM32G431KBTx', 'target/stm32g4x.cfg'],
+        ['nRF52840_xxAA', 'target/nrf52.cfg'],
+        ['RP2040', 'target/rp2040.cfg'],
+        ['STM32F103ZG', undefined], // XL-density F1 needs a different flash bank layout.
+        ['STM32H745ZITx', undefined], // H7 needs explicit bank and core setup.
+        ['GD32F103C8', undefined],
+        ['APM32F103C8', undefined],
+        ['Board using STM32F103C8', undefined],
+        ['unknown', undefined],
+        [undefined, undefined]
+    ]) {
+        assert.equal(suggestOpenOcdTargetConfig?.(device), expected, device);
+    }
+});
+
+test('the RP2040 preset is not suggested or accepted for the ST-Link HLA interface', () => {
+    const hla = { ...openOcd, adapter: 'stlink', targetConfig: 'target/rp2040.cfg' };
+    assert.equal(suggestOpenOcdTargetConfig('RP2040', hla), undefined);
+    assert.equal(nativeFlashConfigurationIssue(hla), 'interfaceConfig');
+    assert.equal(nativeFlashConfigurationIssue({ ...hla, targetConfig: undefined, configFiles: ['target/rp2040.cfg'] }), 'interfaceConfig');
+    assert.equal(suggestOpenOcdTargetConfig('RP2040', openOcd), 'target/rp2040.cfg');
+    assert.equal(nativeFlashConfigurationIssue({ ...hla, adapter: 'cmsis-dap' }), undefined);
+    assert.equal(suggestOpenOcdTargetConfig('STM32F407VG', hla), 'target/stm32f4x.cfg');
+});
+
+test('native serial validation works before a target config is chosen', () => {
+    assert.equal(isNativeProbeSerial?.('ABC01234', 'stlink'), true);
+    assert.equal(isNativeProbeSerial('ABC01234', 'jlink'), false);
+    assert.equal(isNativeProbeSerial('123456789', 'jlink'), true);
+    assert.equal(isNativeProbeSerial(' ABC01234', 'cmsis-dap'), false);
+    assert.equal(isNativeProbeSerial('ABC*', 'cmsis-dap'), false);
+    assert.equal(isNativeProbeSerial(undefined), false);
+});
+
+test('OpenOCD distinguishes configuration, USB probe, target attach, verify and flash write failures', () => {
+    for (const [log, expected] of [
+        ["embedded:startup.tcl:28: Error: Can't find target/stm32f1x.cfg", 'configuration'],
+        ['Error: The selected interface does not define an ST-Link adapter.', 'configuration'],
+        ['Error: unable to find a matching CMSIS-DAP device', 'probe'],
+        ['Error: ST-LINK open failed (serial mismatch)', 'probe'],
+        ['Error: libusb_open() failed with LIBUSB_ERROR_ACCESS', 'probe'],
+        ['Error: No J-Link device found', 'probe'],
+        ['Error: init mode failed (unable to connect to the target)', 'target'],
+        ['Warn : target stm32f1x.cpu examination failed', 'target'],
+        ['** Unable to reset target **', 'target'],
+        ['** Verify Failed **', 'verify'],
+        ['Error: checksum mismatch - attempting binary compare', 'verify'],
+        ['** Programming Failed **', 'program'],
+        ['Error: error writing to flash at address 0x08000000', 'program']
+    ]) {
+        assert.equal(classifyOpenOcdFlashFailure?.('', log), expected, log);
+    }
+});
+
+test('OpenOCD reports the earliest specific failure across both streams before generic programming failure', () => {
+    assert.equal(classifyOpenOcdFlashFailure?.('** Programming Failed **',
+        'Error: init mode failed (unable to connect to the target)'), 'target');
+    assert.equal(classifyOpenOcdFlashFailure('** Verify Failed **',
+        'Error: unable to find a matching CMSIS-DAP device'), 'probe');
+});
+
+test('OpenOCD positive progress, driver messages and unrecognized errors are not classified', () => {
+    assert.equal(classifyOpenOcdFlashFailure?.(
+        '** Programming Started **\r\n** Programming Finished **\r\n** Verify Started **\r\n** Verified OK **\r\n** Resetting Target **\r\n',
+        'Info : CMSIS-DAP: Interface Initialised (SWD)\r\nInfo : [stm32f1x.cpu] Examination succeed\r\nshutdown command invoked\r\n'
+    ), undefined);
+    assert.equal(classifyOpenOcdFlashFailure?.('', 'Error: unrecognized driver message'), undefined);
+});
+
+test('OpenOCD configuration offers the known chip script first and reuses the saved exact connection', async t => {
+    const existing = { ...openOcd, adapter: 'stlink', interfaceConfig: 'interface/stlink-dap.cfg',
+        transport: 'jtag', speed: 1200, targetConfig: undefined };
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        if (options.title === 'flashTargetConfig') return items[0];
+        assert.equal(options.title, 'flashProbeTitle');
+        return items[0];
+    });
+    const selected = await selectNativeFlashProfile(existing, { device: 'STM32F103C8' }, '.', key => key);
+    assert.deepEqual(selected, { ...existing, targetConfig: 'target/stm32f1x.cfg', targetConfigSource: 'installation' });
+    assert.equal(existing.targetConfig, undefined);
+});
+
+test('OpenOCD configuration retains a saved board script list without adding a default target cfg', async t => {
+    const existing = { backend: 'openocd', probe: 'BP100100', configFiles: ['board/my-board.cfg', 'board/reset.cfg'] };
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        assert(['flashTargetConfig', 'flashProbeTitle'].includes(options.title));
+        return items[0];
+    });
+    const selected = await selectNativeFlashProfile(existing, { device: 'STM32F103C8' }, '.', key => key);
+    assert.deepEqual(selected, existing);
+    assert.deepEqual(openOcdConfigFiles(selected), [
+        'interface/cmsis-dap.cfg', 'board/my-board.cfg', 'board/reset.cfg'
+    ]);
+});
+
+test('OpenOCD configuration keeps a custom interface and timing when editing an explicit target and serial', async t => {
+    const existing = { ...openOcd, adapter: 'stlink', interfaceConfig: 'interface/stlink-dap.cfg',
+        transport: 'jtag', speed: 1000, targetConfigSource: 'installation', configFiles: ['board/reset.cfg'] };
+    const replacement = path.resolve('my board.cfg');
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        switch (options.title) {
+            case 'flashTargetConfig': return items.find(item => item.label === 'flashCustomConfig');
+            case 'flashProbeTitle': return items.find(item => item.label === 'flashEditConnection');
+            case 'flashAdapter':
+            case 'flashTransport': return items[0];
+            case 'flashSerial': return items.find(item => item.label === 'flashEnterSerial');
+            default: assert.fail(`Unexpected pick: ${options.title}`);
+        }
+    });
+    t.mock.method(vscode.window, 'showInputBox', async options => {
+        if (options.title === 'flashSerial') {
+            assert.equal(options.validateInput('BAD*'), 'flashInvalidSerial');
+            assert.equal(options.validateInput('ST100ABC'), undefined);
+            return 'ST100ABC';
+        }
+        assert.equal(options.title, 'flashSpeed');
+        return options.value;
+    });
+    t.mock.method(vscode.window, 'showOpenDialog', async options => {
+        assert.equal(options.title, 'flashTargetConfig');
+        return [vscode.Uri.file(replacement)];
+    });
+    const selected = await selectNativeFlashProfile(existing, { device: 'STM32F103C8' }, '.', key => key);
+    const { targetConfigSource: _source, ...custom } = existing;
+    assert.deepEqual(selected, { ...custom, targetConfig: replacement, probe: 'ST100ABC' });
+});
+
+test('OpenOCD configuration prefers an explicit target cfg to the chip-family suggestion', async t => {
+    const existing = { ...openOcd, targetConfig: 'board/custom-stm32.cfg' };
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        assert(['flashTargetConfig', 'flashProbeTitle'].includes(options.title));
+        return items[0];
+    });
+    const selected = await selectNativeFlashProfile(existing, { device: 'STM32F103C8' }, '.', key => key);
+    assert.deepEqual(selected, existing);
+});
+
+test('OpenOCD configuration can switch a saved relative cfg to the installation preset of the same name', async t => {
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        if (options.title === 'flashProbeTitle') return items[0];
+        assert.equal(options.title, 'flashTargetConfig');
+        const matching = items.filter(item => item.label === 'target/stm32f4x.cfg');
+        assert.equal(matching.length, 2, 'the saved cfg and installation preset must both be selectable');
+        const installed = matching.find(item => item.description === 'flashInstalledConfig');
+        assert(installed, 'the picker should identify the installation copy');
+        return installed;
+    });
+    const selected = await selectNativeFlashProfile(openOcd, { device: 'STM32F407VG' }, '.', key => key);
+    assert.deepEqual(selected, { ...openOcd, targetConfigSource: 'installation' });
+});
+
+test('OpenOCD validates a manually entered cfg independently of the probe settings', async t => {
+    const existing = { backend: 'openocd', transport: 'invalid' };
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        assert.equal(options.title, 'flashTargetConfig');
+        return items.find(item => item.label === 'flashBuiltinConfig');
+    });
+    t.mock.method(vscode.window, 'showInputBox', async options => {
+        assert.equal(options.validateInput('target/a.cfg; init'), 'flashInvalidConfig');
+        assert.equal(options.validateInput('board/custom.cfg'), undefined);
+        return undefined;
+    });
+    assert.equal(await selectNativeFlashProfile(existing, { device: 'GD32F103C8' }, '.', key => key), undefined);
+    assert.equal(existing.targetConfig, undefined);
+});
 
 test('native profiles require an exact usable serial, target configuration and bounded transport speed', () => {
     assert.equal(nativeFlashConfigurationIssue(openOcd), undefined);
@@ -185,9 +373,11 @@ test('OpenOCD configuration preserves order and distinguishes native ST-Link DAP
 test('ST-Link transport follows the loaded driver while CMSIS-DAP and J-Link keep direct transport commands', () => {
     const commands = openOcdAdapterCommands({ ...openOcd, adapter: 'stlink', transport: 'jtag' });
     assert(commands.includes('adapter serial "ABC01234"'));
-    assert(commands.includes('if {[adapter name] eq "st-link"} {transport select dapdirect_jtag}'
-        + ' elseif {[adapter name] eq "hla"} {transport select hla_jtag}'
-        + ' else {error {The selected interface does not define an ST-Link adapter.}}'));
+    const selection = commands.find(command => command.includes('[adapter name]'));
+    assert.match(selection, /\[adapter name\] eq "st-link".*dapdirect_jtag/);
+    assert.match(selection, /\[adapter name\] eq "hla".*hla_jtag/);
+    assert.match(selection, /\[capture \{transport list\}\]/, 'the running OpenOCD determines the transport spelling');
+    assert.match(selection, /transport select jtag/, 'newer OpenOCD uses the unprefixed spelling');
     assert(openOcdAdapterCommands(openOcd).includes('transport select swd'));
     assert(openOcdAdapterCommands({ ...openOcd, adapter: 'jlink', probe: '123456789' })
         .includes('transport select swd'));
@@ -207,6 +397,8 @@ test('OpenOCD preparation never connects and freezes the exact profile used by t
     profile.configFiles.push('board/other.cfg');
     const pending = prepared.run(() => {});
     const invocation = await fake.started;
+    fake.child.finish();
+    assert.equal((await pending).code, 0);
     assert.equal(invocation.executable, f.tool);
     assert.equal(invocation.options.shell, false);
     assert.equal(invocation.options.windowsHide, true);
@@ -219,16 +411,128 @@ test('OpenOCD preparation never connects and freezes the exact profile used by t
     assert(!invocation.args.join('\n').includes('DIFFERENT'));
     assert(!invocation.args.join('\n').includes('board/other.cfg'));
     const program = commands.find(command => command.startsWith('program '));
-    assert.match(program, /^program ".+firmware\.elf" verify reset exit$/);
+    assert.match(program, /^program ".+firmware\.elf" verify reset; puts stdout "\\nKEIL_UTILITY_FLASH_COMPLETE"; shutdown$/);
     assert(commands.some(command => /gdb_port disabled/.test(command)));
     assert(commands.some(command => /tcl_port disabled/.test(command)));
     assert(commands.some(command => /telnet_port disabled/.test(command)));
     assert(!commands.some(command => /^\s*init\s*$/.test(command)));
-    fake.child.finish();
-    assert.equal((await pending).code, 0);
     assert.equal(fake.count, 1);
     await assert.rejects(prepared.run(() => {}), /only run once/);
     assert.equal(fake.count, 1);
+});
+
+test('OpenOCD auto-selected target and its helper scripts cannot be shadowed by the project', async t => {
+    const f = await fixture(t);
+    const project = path.join(f.directory, 'workspace');
+    const executable = path.join(f.directory, 'tool', 'bin', path.basename(f.tool));
+    const scripts = path.join(f.directory, 'tool', 'openocd', 'scripts');
+    const localTarget = path.join(project, 'target', 'stm32f4x.cfg');
+    const stockTarget = path.join(scripts, 'target', 'stm32f4x.cfg');
+    const stockInterface = path.join(scripts, 'interface', 'cmsis-dap.cfg');
+    for (const [file, contents] of [[executable, ''], [localTarget, 'shutdown'],
+        [stockTarget, 'source [find target/swj-dp.tcl]'], [stockInterface, 'adapter driver cmsis-dap']]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, contents, { mode: 0o700 });
+    }
+    setOpenOcdScripts(t, project);
+    const fake = processDouble(t);
+    const prepared = await prepareNativeFlash({ ...openOcd, targetConfigSource: 'installation' },
+        f.image, project, { openocdPath: executable });
+    const run = prepared.run(() => {});
+    const { args, options } = await fake.started;
+    fake.child.finish();
+    await run;
+    assert(args.includes(stockTarget));
+    assert(args.includes(stockInterface));
+    assert(args.includes(scripts));
+    assert(!args.includes(project));
+    assert(!args.includes(localTarget));
+    assert.notEqual(options.cwd, project);
+    assert(options.env, 'inheriting the environment would restore the project script search path');
+    assert.equal(options.env.OPENOCD_SCRIPTS, undefined);
+    const pathKey = Object.keys(process.env).find(name => name.toUpperCase() === 'PATH');
+    assert.equal(options.env[pathKey], process.env[pathKey]);
+});
+
+test('OpenOCD searches installation helpers before project helpers for an explicit mixed configuration', async t => {
+    const f = await fixture(t);
+    const project = path.join(f.directory, 'workspace');
+    const scripts = path.join(f.directory, 'scripts');
+    const stockTarget = path.join(scripts, 'target', 'stm32f4x.cfg');
+    const customInterface = path.join(project, 'probe.cfg');
+    const extra = path.join(project, 'post-target.cfg');
+    const localHelper = path.join(project, 'local-helper.cfg');
+    for (const [file, contents] of [[stockTarget, 'source [find target/swj-dp.tcl]'],
+        [customInterface, 'source [find local-helper.cfg]'], [extra, 'source [find local-helper.cfg]'],
+        [localHelper, 'set custom_helper_loaded 1']]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, contents);
+    }
+    const fake = processDouble(t);
+    const prepared = await prepareNativeFlash({ ...openOcd, targetConfigSource: 'installation',
+        interfaceConfig: 'probe.cfg', configFiles: ['post-target.cfg'] }, f.image, project, { openocdPath: f.tool });
+    const run = prepared.run(() => {});
+    const { args, options } = await fake.started;
+    fake.child.finish();
+    await run;
+    const inputValues = flag => args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : []);
+    assert.deepEqual(inputValues('-f'), [customInterface, stockTarget, extra]);
+    assert.deepEqual(inputValues('-s'), [scripts, project]);
+    assert.notEqual(options.cwd, project, 'the working directory must not take precedence over installed helpers');
+});
+
+test('an installed target preset does not silently fall back to a workspace script when the installation is incomplete', async t => {
+    const f = await fixture(t);
+    const localTarget = path.join(f.directory, openOcd.targetConfig);
+    await fs.mkdir(path.dirname(localTarget), { recursive: true });
+    await fs.writeFile(localTarget, 'shutdown');
+    const fake = processDouble(t);
+    void fake.started.then(() => fake.child.finish());
+    await assert.rejects(async () => {
+        const prepared = await prepareNativeFlash({ ...openOcd, targetConfigSource: 'installation' },
+            f.image, f.directory, { openocdPath: f.tool });
+        await prepared.run(() => {});
+    }, error => error instanceof NativeFlashError && error.issue === 'installationScripts');
+    assert.equal(fake.count, 0);
+});
+
+test('OPENOCD_SCRIPTS cannot supply a missing installation preset but is usable for an explicit profile', async t => {
+    const f = await fixture(t);
+    const project = path.join(f.directory, 'workspace');
+    const otherInstallation = path.join(f.directory, 'another-tool', 'scripts');
+    const target = path.join(otherInstallation, 'target', 'stm32f4x.cfg');
+    const adapter = path.join(otherInstallation, 'interface', 'cmsis-dap.cfg');
+    await fs.mkdir(project);
+    for (const file of [target, adapter]) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, 'set configured 1');
+    }
+    setOpenOcdScripts(t, otherInstallation);
+    await assert.rejects(prepareNativeFlash({ ...openOcd, targetConfigSource: 'installation' },
+        f.image, project, { openocdPath: f.tool }), error =>
+        error instanceof NativeFlashError && error.issue === 'installationScripts');
+    const fake = processDouble(t);
+    const prepared = await prepareNativeFlash(openOcd, f.image, project, { openocdPath: f.tool });
+    const run = prepared.run(() => {});
+    const { args, options } = await fake.started;
+    fake.child.finish();
+    await run;
+    assert(args.includes(target));
+    assert(args.includes(adapter));
+    assert.equal(options.cwd, project);
+});
+
+test('OpenOCD requires a standalone stdout marker, not progress or log messages', () => {
+    assert.equal(openOcdFlashCompleted('** Verified OK **\nshutdown command invoked'), false);
+    assert.equal(openOcdFlashCompleted('\r\nKEIL_UTILITY_FLASH_COMPLETE\r\n'), true);
+    assert.equal(openOcdFlashCompleted('Info : KEIL_UTILITY_FLASH_COMPLETE\r\n'), false);
+    assert.equal(openOcdFlashCompleted('', 'KEIL_UTILITY_FLASH_COMPLETE\n'), false);
+});
+
+test('OpenOCD reports serial mismatch, USB command errors and target script syntax separately', () => {
+    assert.equal(classifyOpenOcdFlashFailure('', 'Info : No device matches the serial string\nError: open failed'), 'probe');
+    assert.equal(classifyOpenOcdFlashFailure('', 'Error: CMSIS-DAP transfer count mismatch\nError: init mode failed'), 'probe');
+    assert.equal(classifyOpenOcdFlashFailure('', 'board.cfg:12: Error: invalid command name "wrong_chip"\n** Programming Failed **'), 'configuration');
 });
 
 test('OpenOCD chooses the matching adapter script and applies selection before the target script', async t => {

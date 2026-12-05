@@ -57,12 +57,14 @@ test('build provenance is scoped to file identity, target and project settings',
     assert.equal(history.provenance('A', residual), 'unknown', 'an unchanged early artifact is not verified by an up-to-date build');
 
     await fs.writeFile(image, 'built by A');
+    await fs.utimes(image, 1_700_000_000, 1_700_000_000);
     const first = await readFirmware(image);
     history.recordBuild('A', residual, first, true);
     assert.equal(history.provenance('A', first), 'recent');
     assert.equal(history.provenance('B', first), 'old');
 
     await fs.writeFile(image, 'built by B');
+    await fs.utimes(image, 1_700_000_005, 1_700_000_005);
     const second = await readFirmware(image);
     history.recordBuild('B', first, second, true);
     assert.equal(history.provenance('A', second), 'old');

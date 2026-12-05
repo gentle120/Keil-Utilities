@@ -1,5 +1,5 @@
+import { createHash } from 'crypto';
 import { readFile, stat } from 'fs/promises';
-import { basename } from 'path';
 import type { MapModule, MapReport, MapSection, MemoryNode, MemoryRegion } from './report/protocol';
 
 /** Upper bound for a linker listing we are willing to read; Keil listings are
@@ -19,6 +19,7 @@ export interface MapSnapshot {
     modules: Record<string, number>;
     ram?: number;
     rom?: number;
+    nodeSizes?: { ram: Record<string, number>; rom: Record<string, number> };
 }
 
 export async function readMapReport(path: string): Promise<MapReport | undefined> {
@@ -31,15 +32,20 @@ export async function readMapReport(path: string): Promise<MapReport | undefined
         };
     }
     const text = await readFile(path, 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : parseMapText(path, text);
+    if (text === undefined) return;
+    return { ...parseMapText(path, text), sourceDigest: mapTextDigest(text) };
+}
+
+export function mapTextDigest(text: string): string {
+    return createHash('sha256').update(text).digest('hex');
 }
 
 export function parseMapText(path: string, text: string): MapReport {
     const lines = text.split(/\r\n|\r|\n/);
-    const isArm = /Image component sizes|Grand Totals|Image Symbol Table/i.test(text);
-    const isM51 = /LINK MAP OF MODULE|SEGMENT\s+NAME|OVERLAY MAP/i.test(text);
+    const isArm = /Image component sizes|Grand Totals|Image Symbol Table|^\s*(?:Execution|Load) Region\s+\S+\s*\(/im.test(text);
+    const isM51 = /(?:LINK|MEMORY) MAP OF MODULE|SEGMENT\s+NAME|OVERLAY MAP/i.test(text);
     if (isArm) return parseArm(path, lines);
-    if (isM51) return parseM51(path, lines);
+    if (isM51) return parseM51(path, lines, /\.m251$/i.test(path) || /\bL251\s+LINKER/i.test(text));
     return {
         format: 'unknown', source: path, regions: [], nodes: { ram: [], rom: [] }, modules: [], sections: [],
         warnings: ['unrecognized map format: no ARM component table and no 8051 segment table found']
@@ -56,50 +62,59 @@ function parseArm(path: string, lines: string[]): MapReport {
     const sections: MapSection[] = [];
     let totals: MapTotals | undefined;
     let inComponents = false;
-    for (let index = 0; index < lines.length; index++) {
-        const line = lines[index];
+    let librarySummary = false;
+    let executing: MapSection | undefined;
+    for (const line of lines) {
         if (/Image component sizes/i.test(line)) {
             inComponents = true;
+            executing = undefined;
             continue;
         }
-        const exec = /^(?:Execution Region|Load Region)\s+(\S+)\s*\(([^)]*)\)\s*$/.exec(line.trim());
+        const exec = /^(Execution|Load) Region\s+(\S+)\s*\(([^)]*)\)\s*$/i.exec(line.trim());
         if (exec) {
-            const size = /Size:\s*0x([0-9A-Fa-f]+)/.exec(exec[2]);
-            const max = /Max:\s*0x([0-9A-Fa-f]+)/.exec(exec[2]);
-            const base = /base:\s*0x([0-9A-Fa-f]+)/.exec(exec[2]);
-            sections.push({
-                name: exec[1], address: base?.[1], size: size ? parseInt(size[1], 16) : 0,
+            const size = /\bSize:\s*0x([0-9A-Fa-f]+)/i.exec(exec[3]);
+            const max = /\bMax:\s*0x([0-9A-Fa-f]+)/i.exec(exec[3]);
+            const base = /\b(?:Exec\s+)?base:\s*0x([0-9A-Fa-f]+)/i.exec(exec[3]);
+            const section: MapSection = {
+                name: exec[2], kind: /^load/i.test(exec[1]) ? 'load' : 'execution',
+                address: base?.[1], size: size ? parseInt(size[1], 16) : 0,
                 ...(max ? { max: parseInt(max[1], 16) } : {})
-            });
+            };
+            sections.push(section);
+            executing = section.kind === 'execution' ? section : undefined;
             continue;
         }
-        if (!inComponents) continue;
-        if (/Code\s+\(inc\.\s*data\)\s+RO\s+Data\s+RW\s+Data\s+ZI\s+Data\s+Debug/i.test(line)) continue;
-        if (/^\s*-{4,}/.test(line)) continue;
-        const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
-        if (!row) {
-            if (modules.length && /^\s*$/.test(line)) {
-                // A blank line closes the component table; later tables are unrelated.
-                if (!/Image component sizes/i.test(lines[index + 1] ?? '')) inComponents = false;
-            }
+        if (executing && /^\s*0x[0-9a-f]+\s+(?:0x[0-9a-f]+|-)\s+0x[0-9a-f]+\s+\w+\s+RW\b/i.test(line)) {
+            executing.writable = true;
+        }
+        if (!inComponents && !/Grand Totals\s*$/i.test(line)) continue;
+        const header = /^\s*Code\s+\(inc\.\s*data\)\s+RO\s+Data\s+RW\s+Data\s+ZI\s+Data\s+Debug\b(.*)$/i.exec(line);
+        if (header) {
+            librarySummary = /^\s*Library Name\s*$/i.test(header[1]);
             continue;
         }
-        const [, code, ro, rw, zi, , name] = row;
+        const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
+        if (!row) continue;
+        const [, code, , ro, rw, zi, , name] = row;
         const numbers = { code: Number(code), ro: Number(ro), rw: Number(rw), zi: Number(zi) };
-        if (/^Grand Totals$/i.test(name.trim())) {
+        if (/^Grand Totals$/i.test(name)) {
             totals = numbers;
+            inComponents = false;
             continue;
         }
-        if (!/\.(o|obj|lib|a)$/i.test(name.trim())) continue;
+        // Library aggregate rows repeat their member bytes.
+        if (librarySummary || !/\.(o|obj|lib|a)(?:\([^)]*\))?$/i.test(name)) continue;
         modules.push({
-            name: name.trim().replace(/\\/g, '/'),
+            name: name.replace(/\\/g, '/'),
             ...numbers,
             total: numbers.code + numbers.ro + numbers.rw + numbers.zi
         });
     }
-    if (!totals) totals = sumModules(modules);
+    report.sections = sections;
+    report.linkerLimits = armLinkerLimits(sections);
     if (!modules.length) report.warnings.push('no object rows found in the component table');
-    return completeArm(report, modules, totals, sections);
+    if (!totals && !modules.length) return report;
+    return completeArm(report, modules, totals ?? sumModules(modules));
 }
 
 function sumModules(modules: MapModule[]): MapTotals {
@@ -108,7 +123,7 @@ function sumModules(modules: MapModule[]): MapTotals {
     }), { code: 0, ro: 0, rw: 0, zi: 0 });
 }
 
-function completeArm(report: MapReport, modules: MapModule[], totals: MapTotals, sections: MapSection[]): MapReport {
+function completeArm(report: MapReport, modules: MapModule[], totals: MapTotals): MapReport {
     const romSegments = [
         { label: 'Code', size: totals.code },
         { label: 'RO data', size: totals.ro },
@@ -118,14 +133,12 @@ function completeArm(report: MapReport, modules: MapModule[], totals: MapTotals,
         { label: 'RW data', size: totals.rw },
         { label: 'ZI data', size: totals.zi }
     ].filter(segment => segment.size > 0);
-    const flashTotal = sectionCapacity(sections, /IROM|ROM/i);
-    const ramTotal = sectionCapacity(sections, /IRAM|RAM/i);
+    const { flash: flashTotal, ram: ramTotal } = report.linkerLimits ?? {};
     const regions: MemoryRegion[] = [
         { id: 'rom', label: 'Flash', used: totals.code + totals.ro + totals.rw, segments: romSegments, ...(flashTotal ? { total: flashTotal } : {}) },
         { id: 'ram', label: 'RAM', used: totals.rw + totals.zi, segments: ramSegments, ...(ramTotal ? { total: ramTotal } : {}) }
     ];
     report.modules = modules;
-    report.sections = sections;
     report.regions = regions;
     report.nodes = {
         rom: buildTree(modules, module => module.code + module.ro + module.rw),
@@ -134,38 +147,58 @@ function completeArm(report: MapReport, modules: MapModule[], totals: MapTotals,
     return report;
 }
 
-function sectionCapacity(sections: MapSection[], pattern: RegExp): number | undefined {
-    // armlink lists a Load Region and its Execution Regions separately; counting both
-    // doubles the chip capacity. Prefer Execution Regions when they exist, but keep
-    // non-ER regions such as RW_IRAM1, which have no execution-region twin.
-    const execution = sections.filter(section => /^ER_/i.test(section.name));
-    const pool = execution.length ? sections.filter(section => !/^LR_/i.test(section.name)) : sections;
-    const total = pool.filter(section => pattern.test(section.name) && section.max)
-        .reduce((sum, section) => sum + (section.max ?? 0), 0);
-    return total > 0 ? total : undefined;
+function armLinkerLimits(sections: MapSection[]): MapReport['linkerLimits'] {
+    const flashName = /(?:^|[_.-])(?:I?ROM|FLASH)\d*(?:[_.-]|$)/i;
+    const ramName = /^(?:RW|ZI)(?:[_.-]|$)|(?:^|[_.-])(?:I?RAM|S(?:D)?RAM|[DI]TCM)\d*(?:[_.-]|$)/i;
+    const address = (section: MapSection) => parseInt(section.address ?? '', 16);
+    const isRam = (section: MapSection) => !flashName.test(section.name) &&
+        (ramName.test(section.name) || section.writable || (address(section) >= 0x20000000 && address(section) < 0x40000000));
+    const sum = (items: MapSection[]) => items.reduce((total, section) =>
+        total + (section.max === 0xffffffff ? 0 : section.max ?? 0), 0);
+    const execution = sections.filter(section => section.kind === 'execution');
+    const ram = execution.filter(isRam);
+    const ramBases = new Set(ram.filter(section => section.address).map(address));
+    const flashLoads = sections.filter(section => section.kind === 'load' && !isRam(section) && !ramBases.has(address(section)));
+    // Use load regions for flash (including initialized RAM bytes), not their duplicate execution regions.
+    const flash = sum(flashLoads) || sum(execution.filter(section =>
+        !isRam(section) && (flashName.test(section.name) || address(section) < 0x20000000)));
+    const ramTotal = sum(ram);
+    return flash || ramTotal ? { ...(flash ? { flash } : {}), ...(ramTotal ? { ram: ramTotal } : {}) } : undefined;
 }
 
-function parseM51(path: string, lines: string[]): MapReport {
-    const report = emptyReport(path, 'm51');
-    const segments: { label: string; size: number; rom: boolean }[] = [];
+function parseM51(path: string, lines: string[], c251: boolean): MapReport {
+    const report = emptyReport(path, c251 ? 'm251' : 'm51');
+    const segments: { label: string; size: number; rom: boolean; type: string }[] = [];
     const sections: MapSection[] = [];
+    const nativeRow = /^\s*(CODE|REG|DATA|IDATA|XDATA|PDATA|BIT|CONST|EDATA|HDATA)\s+([0-9A-Fa-f]{4,8})H(?:\.[0-7])?\s+([0-9A-Fa-f]{4,8})H(?:\.([0-7]))?\s+\S+\s*(.*)$/i;
+    const addressRow = /^\s*([0-9A-Fa-f]{4,8})H(?:\.[0-7])?\s+[0-9A-Fa-f]{4,8}H(?:\.[0-7])?\s+([0-9A-Fa-f]{4,8})H(?:\.([0-7]))?\s+\S+\s+\S+\s+(CODE|DATA|IDATA|XDATA|PDATA|BIT|EBIT|CONST|NCONST|HCONST|ECODE|EDATA|HDATA)\b\s*(.*)$/i;
     for (const line of lines) {
-        const row = /^\s*(CODE|DATA|IDATA|XDATA|BIT|CONST|EDATA|HDATA)\s+([0-9A-Fa-f]{4,8})H\s+([0-9A-Fa-f]{4,8})H\s+\S*\s*(.*)$/.exec(line);
+        if (/^\s*OVERLAY MAP OF MODULE/i.test(line)) break;
+        const legacy = nativeRow.exec(line);
+        const address = c251 ? addressRow.exec(line) : undefined;
+        const row = legacy ?? (address && [address[0], address[4], address[1], address[2], address[3], address[5]]);
         if (!row) continue;
-        const [, type, base, length, name] = row;
-        const size = parseInt(length, 16);
+        const [, memoryClass, base, length, bits, name] = row;
+        const size = parseInt(length, 16) + Number(bits ?? 0) / 8;
         if (!Number.isFinite(size) || size <= 0) continue;
+        const type = memoryClass.toUpperCase();
         const label = name.trim() || type;
-        segments.push({ label, size, rom: type === 'CODE' || type === 'CONST' });
+        segments.push({ label, size, rom: /CODE|CONST/.test(type), type });
         sections.push({ name: label, address: base, size });
     }
     if (!segments.length) report.warnings.push('no segment rows found in the 8051 map');
-    const code = segments.filter(segment => segment.rom).reduce((sum, segment) => sum + segment.size, 0);
-    const ram = segments.filter(segment => !segment.rom).reduce((sum, segment) => sum + segment.size, 0);
-    report.regions = [
-        { id: 'rom', label: 'CODE', used: code, segments: [{ label: 'CODE', size: code }] },
-        { id: 'ram', label: 'DATA', used: ram, segments: [{ label: 'DATA / XDATA', size: ram }] }
-    ];
+    const grouped = (rom: boolean): MemoryRegion => {
+        const classes = new Map<string, number>();
+        for (const segment of segments.filter(item => item.rom === rom)) {
+            classes.set(segment.type, (classes.get(segment.type) ?? 0) + segment.size);
+        }
+        return {
+            id: rom ? 'rom' : 'ram', label: rom ? 'CODE' : 'DATA',
+            used: [...classes.values()].reduce((sum, size) => sum + size, 0),
+            segments: Array.from(classes, ([label, size]) => ({ label, size }))
+        };
+    };
+    if (segments.length) report.regions = [grouped(true), grouped(false)];
     report.sections = sections;
     report.nodes = { rom: segmentsToTree(segments.filter(s => s.rom)), ram: segmentsToTree(segments.filter(s => !s.rom)) };
     return report;
@@ -221,12 +254,26 @@ export function mapTotals(report: MapReport): MapTotals & { flash: number; ram: 
 }
 
 export function snapshotOf(report: MapReport): MapSnapshot {
-    const modules: Record<string, number> = {};
-    for (const module of report.modules) modules[module.name] = module.total;
+    const modules = Object.fromEntries(report.modules.map(module => [module.name, module.total]));
     return { modules, ...(report.regions.length ? {
         rom: report.regions.find(region => region.id === 'rom')?.used,
-        ram: report.regions.find(region => region.id === 'ram')?.used
+        ram: report.regions.find(region => region.id === 'ram')?.used,
+        nodeSizes: { rom: treeSizes(report.nodes.rom), ram: treeSizes(report.nodes.ram) }
     } : {}) };
+}
+
+function treeSizes(nodes: MemoryNode[]): Record<string, number> {
+    const sizes: Record<string, number> = Object.create(null);
+    visitNodes(nodes, '', (node, key) => { sizes[key] = node.size; });
+    return sizes;
+}
+
+function visitNodes(nodes: MemoryNode[], prefix: string, visit: (node: MemoryNode, key: string) => void): void {
+    for (const node of nodes) {
+        const key = `${prefix}/${node.name}`;
+        visit(node, key);
+        if (node.children) visitNodes(node.children, key, visit);
+    }
 }
 
 /** Attach per-module and per-region deltas relative to a previous build. */
@@ -234,25 +281,16 @@ export function applySnapshot(report: MapReport, previous: MapSnapshot | undefin
     if (!previous) return;
     for (const module of report.modules) {
         const before = previous.modules[module.name];
-        if (before !== undefined) module.delta = module.total - before;
+        if (typeof before === 'number' && Number.isFinite(before)) module.delta = module.total - before;
     }
     for (const region of report.regions) {
         const before = region.id === 'rom' ? previous.rom : previous.ram;
-        if (before !== undefined) region.delta = region.used - before;
+        if (typeof before === 'number' && Number.isFinite(before)) region.delta = region.used - before;
     }
-    const walk = (nodes: MemoryNode[]): void => {
-        for (const node of nodes) {
-            const key = keyOf(node, report.modules);
-            if (key !== undefined && previous.modules[key] !== undefined) node.delta = node.size - previous.modules[key];
-            if (node.children) walk(node.children);
-        }
-    };
-    walk(report.nodes.rom);
-    walk(report.nodes.ram);
-}
-
-/** Memory nodes only carry a basename; match them back to module paths. */
-function keyOf(node: MemoryNode, modules: MapModule[]): string | undefined {
-    const direct = modules.find(module => module.name === node.name || basename(module.name) === node.name);
-    return direct?.name;
+    for (const id of ['rom', 'ram'] as const) {
+        visitNodes(report.nodes[id], '', (node, key) => {
+            const before = previous.nodeSizes?.[id]?.[key];
+            if (typeof before === 'number' && Number.isFinite(before)) node.delta = node.size - before;
+        });
+    }
 }

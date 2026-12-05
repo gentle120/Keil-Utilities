@@ -28,11 +28,3 @@ export function panelText(key: string, ...values: unknown[]): string {
             Number(index) < values.length ? String(values[Number(index)]) : token)
         : template;
 }
-
-/** Interleave localized text with Lit values, preserving translator word order. */
-export function panelParts(template: string, ...values: unknown[]): unknown[] {
-    return template.split(/(\{\d+\})/g).map(part => {
-        const index = /^\{(\d+)\}$/.exec(part);
-        return index ? values[Number(index[1])] : part;
-    });
-}

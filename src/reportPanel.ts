@@ -1,10 +1,17 @@
 import * as vscode from 'vscode';
 import { openMapDocument } from './mapProvider';
-import type { HostToWebview, ReportData, ReportTab, WebviewToHost } from './report/protocol';
+import { reportBuildResult, reportTabs, type HostToWebview, type MemoryRegion, type ReportData, type ReportTab, type WebviewToHost } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
-export type ReportProvider = () => Promise<ReportData | undefined>;
+export interface ReportBinding {
+    data: ReportData;
+    rebuild: () => Promise<void>;
+}
+
+export type ReportProvider = () => Promise<ReportBinding | undefined>;
+
+interface Delivery { id: number; binding?: ReportBinding }
 
 /** Editor-area host for the build report webview. One panel per window; the
  *  provider is called on show and on every refresh request. */
@@ -12,10 +19,10 @@ export class BuildReportPanel {
     static readonly viewType = 'keilUtility.buildReport';
     private panel?: vscode.WebviewPanel;
     private ready = false;
-    private pending?: ReportData;
+    private delivery?: Delivery;
     private pendingTab?: ReportTab;
     private generation = 0;
-    private last?: ReportData;
+    private rebuilding?: vscode.WebviewPanel;
 
     constructor(private readonly extensionUri: vscode.Uri, private readonly provider: ReportProvider,
         private readonly onDispose: () => void = () => undefined) { }
@@ -24,104 +31,159 @@ export class BuildReportPanel {
         return !!this.panel?.visible;
     }
 
+    private get defaultTitle(): string {
+        return vscode.env.language.toLowerCase().startsWith('zh') ? 'Keil 构建报告' : 'Keil Build Report';
+    }
+
     async show(tab?: ReportTab): Promise<void> {
         if (!this.panel) {
-            this.panel = vscode.window.createWebviewPanel(BuildReportPanel.viewType, 'Keil Build Report',
+            const panel = vscode.window.createWebviewPanel(BuildReportPanel.viewType, this.defaultTitle,
                 vscode.ViewColumn.Active, {
                     enableScripts: true,
                     retainContextWhenHidden: true,
                     localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'out', 'webview')]
                 });
-            this.panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
-            this.panel.webview.html = this.html(this.panel.webview);
-            this.panel.webview.onDidReceiveMessage((message: WebviewToHost | undefined) => this.receive(message));
-            this.panel.onDidDispose(() => {
+            this.panel = panel;
+            panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
+            panel.webview.onDidReceiveMessage(message => {
+                if (this.panel === panel) this.receive(panel, message);
+            });
+            panel.onDidDispose(() => {
+                if (this.panel !== panel) return;
+                this.generation++;
                 this.panel = undefined;
                 this.ready = false;
+                this.delivery = undefined;
+                this.pendingTab = undefined;
+                if (this.rebuilding === panel) this.rebuilding = undefined;
                 this.onDispose();
             });
+            panel.onDidChangeViewState(({ webviewPanel }) => {
+                if (this.panel !== panel || !webviewPanel.visible || !this.ready) return;
+                if (this.delivery) this.deliver(panel);
+                else this.send(panel, { type: 'updating' });
+            });
+            panel.webview.html = this.html(panel.webview);
         } else {
             this.panel.reveal(undefined, false);
         }
-        if (tab) this.pendingTab = tab;
+        if (tab && reportTabs.includes(tab)) this.pendingTab = tab;
         await this.refresh();
-        await this.flushTab();
     }
 
     async refresh(): Promise<void> {
-        if (!this.panel) return;
-        const generation = ++this.generation;
-        const data = await this.provider().catch(() => undefined);
-        if (!this.panel) return;
-        if (!data) {
+        const panel = this.panel;
+        if (!panel) return;
+        const id = ++this.generation;
+        const hadDelivery = !!this.delivery?.binding;
+        this.delivery = undefined;
+        if (hadDelivery && this.ready) this.send(panel, { type: 'updating' });
+        const binding = await this.provider().catch(() => undefined);
+        if (this.panel !== panel || id !== this.generation) return;
+        this.delivery = { id, binding };
+        this.deliver(panel);
+    }
+
+    private deliver(panel: vscode.WebviewPanel): void {
+        if (!this.ready || !panel.visible || !this.delivery) return;
+        const { binding, id } = this.delivery;
+        if (binding) {
+            panel.title = `Build Report — ${binding.data.project.name}`;
+            this.send(panel, { type: 'data', data: binding.data, reportId: id });
+            this.send(panel, { type: 'rebuild-state', rebuilding: this.rebuilding === panel });
+        } else {
+            panel.title = this.defaultTitle;
             const message = vscode.env.language.toLowerCase().startsWith('zh')
                 ? '没有活动的 Keil 目标，先打开一个工程并选择目标。'
                 : 'No active Keil target. Open a Keil project and pick a target first.';
-            void this.panel.webview.postMessage({ type: 'notice', message } as HostToWebview);
-            return;
+            this.send(panel, { type: 'notice', message });
         }
-        this.panel.title = `Build Report — ${data.project.name}`;
-        if (!this.ready) {
-            this.pending = data;
-            return;
+        if (this.pendingTab) {
+            this.send(panel, { type: 'tab', tab: this.pendingTab });
+            this.pendingTab = undefined;
         }
-        this.pending = undefined;
-        this.last = data;
-        if (generation !== this.generation) return;
-        void this.panel.webview.postMessage({ type: 'data', data } as HostToWebview);
     }
 
-    private async flushTab(): Promise<void> {
-        const tab = this.pendingTab;
-        if (!tab || !this.panel || !this.ready) return;
-        this.pendingTab = undefined;
-        await this.panel.webview.postMessage({ type: 'tab', tab } as unknown as HostToWebview);
+    private send(panel: vscode.WebviewPanel, message: HostToWebview): void {
+        void panel.webview.postMessage(message);
     }
 
-    private receive(message: WebviewToHost | undefined): void {
+    private receive(panel: vscode.WebviewPanel, message: WebviewToHost | undefined): void {
         if (!message || typeof message !== 'object' || typeof message.type !== 'string') return;
+        const delivery = this.delivery;
+        const binding = this.ready && delivery && 'reportId' in message && message.reportId === delivery.id
+            ? delivery.binding : undefined;
         switch (message.type) {
             case 'ready':
                 this.ready = true;
-                if (this.pending) {
-                    void this.panel?.webview.postMessage({ type: 'data', data: this.pending } as HostToWebview);
-                    this.pending = undefined;
-                    void this.flushTab();
-                } else {
-                    void this.refresh().then(() => this.flushTab());
-                }
+                this.deliver(panel);
                 return;
             case 'refresh':
                 void this.refresh();
                 return;
-            case 'open':
-                void openLocation(message.path, message.line, message.column);
+            case 'rebuild':
+                if (binding && binding.data.build.result !== 'running' && !this.rebuilding) void this.rebuild(panel, binding);
                 return;
+            case 'open': {
+                if (!binding || typeof message.path !== 'string' || !message.path) return;
+                const diagnostic = binding.data.diagnostics.find(entry =>
+                    entry.file === message.path && entry.line === message.line && entry.column === message.column);
+                if (diagnostic) void openLocation(diagnostic.file, diagnostic.line, diagnostic.column);
+                else if (binding.data.units.some(unit => unit.file === message.path) ||
+                    binding.data.artifacts.some(artifact => artifact.path === message.path)) void openLocation(message.path);
+                return;
+            }
             case 'reveal':
-                void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(message.path));
+                if (binding?.data.artifacts.some(artifact => artifact.path === message.path)) {
+                    void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(message.path));
+                }
                 return;
-            case 'openMap':
-                if (this.last?.memory?.source) void openMapDocument(this.last.memory.source);
+            case 'openMap': {
+                if (!binding) return;
+                const source = binding.data.memory?.source;
+                const path = message.path ?? source;
+                if (path && (source === path || binding.data.artifacts.some(artifact =>
+                    artifact.path === path && (artifact.kind === 'map' || artifact.kind === 'listing')))) {
+                    void openMapDocument(path, source === path ? binding.data.memory?.sourceDigest : undefined);
+                }
                 return;
+            }
             case 'export':
-                void this.export(message.tab);
+                if (binding && reportTabs.includes(message.tab)) void this.export(panel, binding.data, message.tab);
                 return;
             default:
                 return;
         }
     }
 
-    private async export(tab: ReportTab): Promise<void> {
-        if (!this.panel) return;
-        const data = await this.provider().catch(() => undefined);
-        if (!data) return;
-        const target = await vscode.window.showSaveDialog({
-            saveLabel: 'Export report', filters: { Markdown: ['md'] }, defaultUri: vscode.Uri.file(`${data.project.name}-${tab}.md`)
-        });
-        if (!target || !this.panel) return;
-        const running = data.build.result === 'running';
-        await vscode.workspace.fs.writeFile(target, Buffer.from(renderMarkdown(data, tab, running), 'utf8'));
-        void this.panel?.webview.postMessage({ type: 'exported', path: target.fsPath } as HostToWebview);
+    private async rebuild(panel: vscode.WebviewPanel, binding: ReportBinding): Promise<void> {
+        this.rebuilding = panel;
+        this.send(panel, { type: 'rebuild-state', rebuilding: true });
+        try {
+            await binding.rebuild();
+        } catch {
+            // The build command reports failures; release the guard either way.
+        } finally {
+            if (this.panel === panel) {
+                this.rebuilding = undefined;
+                this.send(panel, { type: 'rebuild-state', rebuilding: false });
+                await this.refresh();
+            }
+        }
+    }
+
+    private async export(panel: vscode.WebviewPanel, data: ReportData, tab: ReportTab): Promise<void> {
+        const contents = Buffer.from(renderMarkdown(data, tab), 'utf8');
+        try {
+            const target = await vscode.window.showSaveDialog({
+                saveLabel: 'Export report', filters: { Markdown: ['md'] }, defaultUri: vscode.Uri.file(`${data.project.name}-${tab}.md`)
+            });
+            if (!target || this.panel !== panel) return;
+            await vscode.workspace.fs.writeFile(target, contents);
+            if (this.panel === panel) this.send(panel, { type: 'exported', path: target.fsPath });
+        } catch (error) {
+            void vscode.window.showErrorMessage(`Could not export the build report: ${String(error)}`);
+        }
     }
 
     private html(webview: vscode.Webview): string {
@@ -133,7 +195,8 @@ export class BuildReportPanel {
             styles: [uri('report/index.css')],
             codicon: uri('assets/codicon.css'),
             messages: webviewMessages('report', vscode.env.language),
-            title: 'Keil Build Report',
+            language: vscode.env.language,
+            title: this.defaultTitle,
             bodyClass: 'ku-report'
         });
     }
@@ -152,8 +215,23 @@ async function openLocation(path: string, line?: number, column?: number): Promi
 }
 
 /** Markdown export: the same numbers the panel shows, without the chart. */
-function renderMarkdown(data: ReportData, tab: ReportTab, busy: boolean): string {
+function renderMarkdown(data: ReportData, tab: ReportTab): string {
     const bytes = (value: number) => `${value.toLocaleString('en-US')} B`;
+    const memoryUsage = (region: Omit<MemoryRegion, 'id'>, chip?: number) => {
+        const limit = region.total ?? chip;
+        const capacity = limit ? ` / ${bytes(limit)}` : '';
+        const chipTotal = region.total && chip && region.total !== chip ? ` (linker limit; chip capacity ${bytes(chip)})` : '';
+        const change = region.delta === undefined ? '' : `, delta ${region.delta > 0 ? '+' : ''}${bytes(region.delta)}`;
+        return `- ${region.label}: ${bytes(region.used)}${capacity}${chipTotal}${change}`;
+    };
+    const memoryRows = data.memory?.regions.length ? data.memory.regions.map(region =>
+        memoryUsage(region, region.id === 'rom' ? data.capacity?.flash : data.capacity?.ram))
+        : data.size?.kind === 'arm' ? [
+            memoryUsage({ label: 'Flash', used: data.size.flash, total: data.memory?.linkerLimits?.flash, segments: [] }, data.capacity?.flash),
+            memoryUsage({ label: 'RAM', used: data.size.ram, total: data.memory?.linkerLimits?.ram, segments: [] }, data.capacity?.ram)
+        ] : data.size?.kind === '8051' ? [
+            `- CODE: ${bytes(data.size.code)}`, `- DATA: ${bytes(data.size.data)}`, `- XDATA: ${bytes(data.size.xdata)}`
+        ] : [];
     const lines: string[] = [`# Build report — ${data.project.name} / ${data.project.target}`, ''];
     if (tab === 'compile') {
         lines.push('## Compile units', '', '| status | file | errors | warnings |', '| --- | --- | --- | --- |');
@@ -163,12 +241,13 @@ function renderMarkdown(data: ReportData, tab: ReportTab, busy: boolean): string
         for (const diagnostic of data.diagnostics) {
             lines.push(`| ${diagnostic.severity} | ${diagnostic.displayFile}:${diagnostic.line}:${diagnostic.column} | ${diagnostic.message.replace(/\|/g, '\\|')} |`);
         }
-    } else if (tab === 'memory' && data.memory) {
-        lines.push('## Memory', '');
-        for (const region of data.memory.regions) lines.push(`- ${region.label}: ${bytes(region.used)}${region.total ? ` / ${bytes(region.total)}` : ''}`);
-        lines.push('', '| module | code | ro | rw | zi | total |', '| --- | --- | --- | --- | --- | --- |');
-        for (const module of data.memory.modules) {
-            lines.push(`| ${module.name} | ${module.code} | ${module.ro} | ${module.rw} | ${module.zi} | ${module.total} |`);
+    } else if (tab === 'memory') {
+        lines.push('## Memory', '', ...memoryRows);
+        if (data.memory?.modules.length) {
+            lines.push('', '| module | code | ro | rw | zi | total | delta |', '| --- | --- | --- | --- | --- | --- | --- |');
+            for (const module of data.memory.modules) {
+                lines.push(`| ${module.name} | ${module.code} | ${module.ro} | ${module.rw} | ${module.zi} | ${module.total} | ${module.delta ?? ''} |`);
+            }
         }
     } else if (tab === 'artifacts') {
         lines.push('## Artifacts', '', '| file | size | modified |', '| --- | --- | --- |');
@@ -178,8 +257,7 @@ function renderMarkdown(data: ReportData, tab: ReportTab, busy: boolean): string
     } else if (tab === 'log') {
         lines.push('## Log', '', '```', data.log?.text ?? '', '```');
     } else {
-        lines.push(`- result: ${data.build.result}${busy ? ' (running)' : ''}`, `- errors: ${data.build.errors}`, `- warnings: ${data.build.warnings}`);
-        for (const region of data.memory?.regions ?? []) lines.push(`- ${region.label}: ${bytes(region.used)}`);
+        lines.push(`- result: ${reportBuildResult(data.build)}`, `- errors: ${data.build.errors}`, `- warnings: ${data.build.warnings}`, ...memoryRows);
     }
     return `${lines.join('\n')}\n`;
 }

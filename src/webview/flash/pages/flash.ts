@@ -1,89 +1,119 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement } from 'lit/decorators.js';
-import '@vscode-elements/elements/dist/vscode-single-select/index.js';
-import '@vscode-elements/elements/dist/vscode-option/index.js';
+import type { FlashView } from '../../../report/protocol.js';
 import { panelText } from '../../shared/panel-text.js';
-import { card, kv } from '../../shared/widgets.js';
-import { probeMismatch } from '../diagnose.js';
-import { FlashPage } from '../flash-page.js';
+import { badge, kv } from '../../shared/widgets.js';
+import { backendLabel, FlashPage, probeLabel } from '../flash-page.js';
 
 @customElement('ku-flash-flash')
 export class FlashFlashPage extends FlashPage {
-    private onBackendChange(event: Event): void {
-        const select = event.currentTarget as { value?: string } | null;
-        if (typeof select?.value === 'string') this.act('setFlashBackend', select.value);
+    private connectionLink(label: string, primary = false): TemplateResult {
+        return html`
+            <button type="button" class="ku-button${primary ? ' ku-button-primary' : ''}"
+                @click=${() => this.dispatchEvent(new Event('flash-open-connection'))}>
+                <span class="codicon ${primary ? 'codicon-arrow-right' : 'codicon-settings-gear'}" aria-hidden="true"></span>
+                ${label}
+            </button>
+        `;
+    }
+
+    private renderConnection(view: FlashView): TemplateResult {
+        const { probe, connection } = view;
+        const selected = probe.probes.find(item => item.id === probe.selected);
+        const fallback = panelText('unavailableValue');
+        const targetLabel = connection.backend === 'openocd'
+            ? connection.targetConfigSuggested ? 'targetConfigSuggested' : 'targetConfig'
+            : 'chip';
+        return html`
+            <section class="ku-workbench-section ku-flash-band" aria-labelledby="ku-connection-heading">
+                <h2 class="ku-workbench-section-title" id="ku-connection-heading">${panelText('connection')}</h2>
+                <div class="ku-flash-operation">
+                    <div class="ku-flash-summary">
+                        ${kv(panelText('probeLabel'), selected ? probeLabel(selected) : connection.probe || probe.selected || fallback)}
+                        ${kv(panelText('backend'), connection.backend ? backendLabel(connection.backend) : fallback)}
+                        ${kv(panelText(targetLabel), connection.chip || fallback)}
+                    </div>
+                    <div class="ku-actions">${this.connectionLink(panelText('advancedConnection'))}</div>
+                </div>
+            </section>
+        `;
+    }
+
+    private renderFirmware(view: FlashView): TemplateResult {
+        const { firmware, connection } = view;
+        const manual = view.firmwareSource === 'manual';
+        const filename = firmware?.name ?? panelText('noFirmware');
+        const path = firmware?.path ?? view.targetFirmwarePath;
+        const disabledReason = view.operation?.label ?? connection.reason ?? (view.project ? undefined : panelText('empty'));
+        return html`
+            <section class="ku-workbench-section ku-flash-band" aria-labelledby="ku-firmware-heading">
+                <h2 class="ku-workbench-section-title" id="ku-firmware-heading">${panelText('firmwareAndTarget')}</h2>
+                <div class="ku-flash-firmware-line">
+                    <div class="ku-flash-file">
+                        <div class="ku-firmware-row">
+                            <span class="codicon codicon-file-binary" aria-hidden="true"></span>
+                            <span class="ku-firmware-name">${filename}</span>
+                            ${badge(panelText(manual ? 'manualElf' : 'targetElf'), 'muted')}
+                            ${firmware ? view.firmwareIssue ? badge(panelText('unavailableFirmware'), 'warn')
+                                : manual ? nothing : badge(panelText(firmware.provenance),
+                                    firmware.provenance === 'recent' ? 'ok' : firmware.provenance === 'old' ? 'warn' : 'muted') : nothing}
+                        </div>
+                        ${path ? html`<code class="ku-flash-path" dir="ltr" title=${path}>${path}</code>` : nothing}
+                    </div>
+                    <div class="ku-actions">
+                        ${manual ? this.button(panelText('useTargetElf'), 'useTargetFirmware', false, !this.canEdit, disabledReason) : nothing}
+                        ${this.button(panelText('browseElf'), 'browseFirmware', false, !this.canEdit, disabledReason)}
+                    </div>
+                </div>
+            </section>
+        `;
+    }
+
+    private renderRecovery(view: FlashView): TemplateResult | typeof nothing {
+        const { connection } = view;
+        if (connection.canProgram || !view.idle || view.operation || !connection.reason) return nothing;
+        if (connection.recovery === 'tool') return this.button(panelText('toolSettings'), 'flashToolSettings', true);
+        if (!connection.canConfigure) return nothing;
+        if (connection.recovery === 'configuration') return this.button(panelText('flashSettings'), 'configureFlash', true);
+        if (connection.recovery === 'probe') return this.connectionLink(panelText('chooseProbe'), true);
+        return nothing;
+    }
+
+    private renderOperations(view: FlashView): TemplateResult {
+        const { operation, connection, result } = view;
+        const ready = view.idle && connection.canProgram;
+        const reason = connection.reason ?? view.firmwareIssue ?? panelText(view.project ? 'blockedHint' : 'empty');
+        const blockedReason = !ready && !operation ? reason : undefined;
+        const failureDetail = !operation && result?.kind === 'failed' && view.detail !== blockedReason ? view.detail : undefined;
+        const status = operation?.label ?? panelText(ready ? 'ready' : 'blocked');
+        return html`
+            <section class="ku-workbench-section" aria-labelledby="ku-operation-heading">
+                <h2 id="ku-operation-heading" class="ku-workbench-section-title">${panelText('actions')}</h2>
+                <div class="ku-flash-facts">
+                    <div class="ku-flash-operation">
+                        <div class="ku-flash-status" role="status" aria-live="polite">
+                            <div class="ku-firmware-row">
+                                ${badge(status, operation ? 'busy' : ready ? 'ok' : 'warn')}
+                                ${!operation && result ? badge(result.label,
+                                    result.kind === 'success' ? 'ok' : result.kind === 'failed' ? 'err' : 'muted') : nothing}
+                            </div>
+                            ${blockedReason ? html`<p class="ku-muted">${blockedReason}</p>` : nothing}
+                            ${failureDetail ? html`<p class="ku-muted">${failureDetail}</p>` : nothing}
+                        </div>
+                        <div class="ku-actions">
+                            ${this.renderRecovery(view)}
+                            ${this.button(panelText('flash'), 'flash', true, !ready || !!operation, operation?.label ?? reason)}
+                            ${operation ? this.button(panelText('stop'), 'stop', false, operation.cancelling, operation.label) : nothing}
+                        </div>
+                    </div>
+                    ${operation ? this.progress(operation.label) : nothing}
+                </div>
+            </section>
+        `;
     }
 
     override render(): TemplateResult {
         const view = this.view;
-        const connection = view?.connection;
-        const backends = connection?.backends ?? [];
-        const profileRows = connection?.profileRows ?? [];
-        return html`
-            <div class="ku-page ku-flash-flash-page">
-                ${card(panelText('connection'), html`
-                    ${backends.length ? html`
-                        <div class="ku-detect-row">
-                            <span class="ku-detect-key">${panelText('backend')}</span>
-                            <span class="ku-detect-value">
-                                <vscode-single-select id="ku-backend-select" @change=${(event: Event) => this.onBackendChange(event)}>
-                                    ${backends.map(backend => html`
-                                        <vscode-option value=${backend} ?selected=${backend === connection?.backend}>${backend.toUpperCase()}</vscode-option>
-                                    `)}
-                                </vscode-single-select>
-                            </span>
-                            <span class="ku-detect-action"></span>
-                        </div>
-                    ` : html`
-                        <div class="ku-detect-row">
-                            <span class="ku-detect-key">${panelText('backend')}</span>
-                            <span class="ku-detect-value">${connection?.backend?.toUpperCase() ?? '—'}</span>
-                            <span class="ku-detect-action"></span>
-                        </div>
-                    `}
-                    <div class="ku-detect-row">
-                        <span class="ku-detect-key">${panelText('probeLabel')}</span>
-                        <span class="ku-detect-value">${connection?.probe ?? '—'}</span>
-                        <span class="ku-detect-action">
-                            <button type="button" class="ku-link" @click=${() => this.act('setFlashProbe')}>${panelText('choose')}</button>
-                        </span>
-                    </div>
-                    <div class="ku-detect-row">
-                        <span class="ku-detect-key">${panelText('chip')}</span>
-                        <span class="ku-detect-value">${connection?.chip ?? '—'}</span>
-                        <span class="ku-detect-action"></span>
-                    </div>
-                    ${(connection?.rows ?? []).map(detail => html`
-                        <div class="ku-detect-row">
-                            <span class="ku-detect-key">${detail.label}</span>
-                            <span class="ku-detect-value">${detail.value}</span>
-                            <span class="ku-detect-action"></span>
-                        </div>
-                    `)}
-                    ${!connection?.canProgram && connection?.reason ? html`
-                        <div class="warning-box"><p>${panelText('blocked')}：${connection.reason}</p></div>
-                    ` : nothing}
-                    ${probeMismatch(connection?.backend, connection?.probe) ? html`
-                        <div class="warning-box"><p>${panelText('probeMismatch')}：${panelText('probeMismatchHint')}</p></div>
-                    ` : nothing}
-                    <div class="ku-actions">
-                        ${this.button(panelText('scan'), 'scanProbes')}
-                        ${this.button(panelText('flashSettings'), 'configureFlash')}
-                        ${this.button(panelText('toolSettings'), 'flashToolSettings')}
-                    </div>
-                `)}
-                ${profileRows.length ? card(panelText('profile'), html`
-                    ${profileRows.map(detail => kv(detail.label, detail.value))}
-                `) : nothing}
-                ${view?.operation ? card(panelText('actions'), html`
-                    <div class="ku-running">
-                        <span class="ku-dot"></span>
-                        <span class="ku-running-label">${view.operation.label}</span>
-                        ${this.button(panelText('stop'), 'stop')}
-                    </div>
-                    <div class="ku-progress"><span class="ku-progress-fill"></span></div>
-                `) : nothing}
-            </div>
-        `;
+        return view ? html`${this.renderFirmware(view)}${this.renderConnection(view)}${this.renderOperations(view)}` : html``;
     }
 }

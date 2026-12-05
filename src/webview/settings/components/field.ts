@@ -120,7 +120,7 @@ export function renderField(c: SettingsController, field: SettingsField, opts: F
     const label = c.text[field.label] ?? field.label;
     const modified = c.isModified(id);
     const issue = c.issueFor(id);
-    const boolean = field.kind === 'boolean';
+    const inlineCheckbox = field.kind === 'boolean' && !opts.region;
     const isPath = ['paths', 'directory', 'file'].includes(field.kind);
     const revert = html`
         <button type="button" class="icon-button field-revert" data-tip="revert"
@@ -129,11 +129,11 @@ export function renderField(c: SettingsController, field: SettingsField, opts: F
             <span class="codicon codicon-discard" aria-hidden="true"></span>
         </button>
     `;
-    const heading = boolean && !opts.region
-        ? html`<div class="field-heading"><div class="check">${control(c, field, opts)}<label for=${id}>${label}</label></div>${revert}</div>`
-        : html`<div class="field-heading"><label for=${id}>${label}</label>${revert}</div>`;
     const inner = control(c, field, opts);
-    const body = isPath ? html`
+    const heading = inlineCheckbox
+        ? html`<div class="field-heading"><div class="check">${inner}<label for=${id}>${label}</label></div>${revert}</div>`
+        : html`<div class="field-heading"><label for=${id}>${label}</label>${revert}</div>`;
+    const body = inlineCheckbox ? nothing : isPath ? html`
         <div class="path-control${field.kind === 'paths' ? ' path-list' : ''}">
             ${inner}
             <button type="button" class="icon-button path-browse" data-browse=${id}

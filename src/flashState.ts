@@ -4,15 +4,17 @@
  * share one set of shapes without pulling in a webview implementation.
  */
 import type { FlashProbe, FlashProfile } from './flashProbes';
+import type { FlashConnectionView, FlashDebugConfigurationView, FlashDetectorView } from './report/protocol';
 import type { Language } from './strings';
 
 export type PanelAction =
     | 'project' | 'target' | 'build' | 'rebuild' | 'clean'
-    | 'flash' | 'buildAndProgram' | 'stop'
+    | 'flash' | 'buildAndProgram' | 'stop' | 'browseFirmware' | 'useTargetFirmware'
     | 'openArtifact' | 'openOutputFolder' | 'refreshArtifacts' | 'output' | 'problems'
     | 'setFlashBackend' | 'setFlashProbe' | 'setFlashChip' | 'scanProbes' | 'detectChip' | 'detectAnyChip'
+    | 'scanDetectionProbes' | 'setDetectionProbe' | 'configureDetectionProbe' | 'probeToolSettings'
     | 'installFlashTool' | 'openKeil' | 'pythonSettings' | 'debug' | 'debugQuick' | 'attach'
-    | 'configureInstallation' | 'configureLaunch' | 'configureAttach' | 'debuggerDetails'
+    | 'configureInstallation' | 'configureLaunch' | 'configureAttach' | 'configureEditorDebug' | 'debuggerDetails'
     | 'configureFlash' | 'flashToolSettings' | 'selectCompiler' | 'recoverLaunch' | 'recoverAttach';
 export interface BuildFlashMessage { action: PanelAction; revision: number; value?: unknown; requestId?: number; viewEpoch?: number; }
 
@@ -28,6 +30,8 @@ export interface BuildFlashState {
     project?: { name: string; path: string; target: string; device?: string; toolchain: string; multipleTargets: boolean };
     idle: boolean;
     canSelectCompiler: boolean;
+    detector?: FlashDetectorView;
+    editorDebug?: FlashDebugConfigurationView;
     operation?: { label: string; cancelling: boolean };
     build: OperationResult & {
         enabled: boolean;
@@ -49,16 +53,23 @@ export interface BuildFlashState {
     };
     flash: OperationResult & {
         detail?: string;
+        log?: string;
         profile: FlashProfile;
         backends: FlashProfile['backend'][];
         probeSummary?: string;
+        selectedProbe?: string;
         connectionDetails?: BuildDetailRow[];
+        connectionRecovery?: FlashConnectionView['recovery'];
+        targetConfigSuggested?: boolean;
         firmware?: Artifact & { provenance: 'recent' | 'old' | 'unknown' };
+        firmwareSource?: 'target' | 'manual';
+        targetFirmwarePath?: string;
         firmwareReason?: string;
         probeReason?: string;
         canProgram: boolean;
         canBuildAndProgram: boolean;
         canConfigure: boolean;
+        canScanProbes?: boolean;
         probes?: (FlashProbe & { ambiguous: boolean })[];
         probeNote?: string;
         probeScanning: boolean;

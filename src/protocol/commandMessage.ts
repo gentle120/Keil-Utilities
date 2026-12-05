@@ -40,14 +40,6 @@ export interface CommandMessage {
 const isRecord = (message: unknown): message is Record<string, unknown> =>
     typeof message === 'object' && message !== null && !Array.isArray(message);
 
-// Guards unknown webview input; command palette and task paths supply literal
-// actions and are covered by the inventory test instead.
-export function isCommandMessage(message: unknown): message is CommandMessage {
-    if (!isRecord(message)) return false;
-    const kind = message.action;
-    return typeof kind === 'string' && commandActionSet.has(kind);
-}
-
 // Normalises any inbound envelope into CommandMessage or rejects it before
 // dispatch. Non-command action strings (panel-internal protocols) never
 // reach receive(), so returning undefined matches the old silent guard.

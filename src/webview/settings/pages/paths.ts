@@ -18,16 +18,16 @@ export class SettingsPathsPage extends KuLitElement {
         const linkerVisible = linkerFields.length > 0;
         const includePath = { id: 'includePath', label: 'includePath', kind: 'paths' as const, value: c.values.includePath };
         return html`
-            <section id="paths" role="tabpanel" class="ku-card" aria-label=${c.text.pathSettings}>
+            <section id="paths" class="ku-workbench-section" aria-label=${c.text.pathSettings}>
                 <div class="settings-group" role="group" aria-labelledby="search-paths-heading" ?hidden=${!searchVisible}>
-                    <h2 id="search-paths-heading">${c.text.pathSearchGroup}</h2>
+                    <h2 id="search-paths-heading" class="ku-workbench-section-title">${c.text.pathSearchGroup}</h2>
                     ${c.settings?.compiler ? renderField(c, includePath, { hint: 'includePathHint', rows: 3 }) : nothing}
                     <div id="search-paths">
                         ${searchFields.map(native => renderField(c, native))}
                     </div>
                 </div>
                 <div class="settings-group" role="group" aria-labelledby="linker-paths-heading" ?hidden=${!linkerVisible}>
-                    <h2 id="linker-paths-heading" tabindex="-1">${c.text.pathLinkerGroup}</h2>
+                    <h2 id="linker-paths-heading" class="ku-workbench-section-title" tabindex="-1">${c.text.pathLinkerGroup}</h2>
                     ${linkerSummary(c, 'paths')}
                     <div id="linker-paths">
                         ${linkerFields.map(native => renderField(c, native, {

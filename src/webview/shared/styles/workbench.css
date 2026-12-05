@@ -1,0 +1,88 @@
+/* Opt-in editor workbench styles. Environment checks keep the default shell. */
+.ku-workbench {
+    --ku-workbench-line: var(--vscode-contrastBorder, var(--vscode-panel-border, var(--ku-border)));
+    --ku-workbench-field-surface: color-mix(in srgb, var(--vscode-foreground) 4%, var(--vscode-editor-background));
+}
+
+.ku-workbench .ku-content:not(.ku-content-flush) {
+    padding: 20px 28px 28px;
+}
+
+.ku-workbench .ku-content-flush {
+    padding: 0;
+}
+
+.ku-workbench .page-header {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding-bottom: 10px;
+    border-color: var(--ku-workbench-line);
+}
+
+.ku-workbench .page-title {
+    font-size: 18px;
+    letter-spacing: 0;
+    overflow-wrap: anywhere;
+}
+
+.ku-workbench .page-subtitle {
+    overflow-wrap: anywhere;
+}
+
+.ku-workbench-section {
+    min-width: 0;
+    margin: 0;
+}
+
+.ku-workbench .ku-card-title,
+.ku-workbench .ku-workbench-section-title {
+    margin: 0 0 8px;
+    color: var(--vscode-foreground);
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+
+.ku-workbench .ku-card {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.ku-workbench .ku-kv {
+    display: grid;
+    grid-template-columns: minmax(84px, min(32%, 144px)) minmax(0, 1fr);
+    gap: 4px 12px;
+    padding: 3px 0;
+}
+
+.ku-workbench .ku-kv + .ku-kv {
+    border-top: 0;
+}
+
+.ku-workbench .ku-kv-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ku-workbench .ku-topbar-heading {
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.ku-workbench .ku-nav-item[aria-selected="true"] {
+    color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+    background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-inactiveSelectionBackground));
+}
+
+.ku-workbench .ku-nav-item:focus-visible {
+    outline-offset: -2px;
+}
+
+@media (max-width: 720px) {
+    .ku-workbench .ku-content:not(.ku-content-flush) {
+        padding: 14px 16px 24px;
+    }
+}

@@ -3,7 +3,7 @@
   <Targets>
     <Target>
       <TargetName>Debug</TargetName>
-      <TargetOption><TargetArmAds/></TargetOption>
+      <TargetOption><TargetCommonOption/><TargetArmAds/></TargetOption>
       <Groups>
         <Group>
           <GroupName>Debug Sources</GroupName>
@@ -13,7 +13,7 @@
     </Target>
     <Target>
       <TargetName>Release</TargetName>
-      <TargetOption><TargetArmAds/></TargetOption>
+      <TargetOption><TargetCommonOption/><TargetArmAds/></TargetOption>
       <Groups>
         <Group>
           <GroupName>Release Sources</GroupName>

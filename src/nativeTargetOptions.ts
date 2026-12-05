@@ -28,6 +28,23 @@ interface Binding {
     field: NativeField;
     node: XmlNode;
     tag: string;
+    inherited?: boolean;
+}
+
+interface ArmCpuBank { name: string; start: number; size: number; }
+
+export function armCpuMemory(cpu = ''): ArmCpuBank[] {
+    const banks: ArmCpuBank[] = [];
+    // Keil records on-chip banks as either (start,size) or (start-end), with an inclusive end.
+    const pattern = /\b(IROM|IRAM)(\d*)\s*\(\s*(0x[0-9a-f]+)\s*([,-])\s*(0x[0-9a-f]+)\s*\)/gi;
+    for (const [, kind, bank, first, separator, second] of cpu.matchAll(pattern)) {
+        const start = Number(first);
+        const size = separator === '-' ? Number(second) - start + 1 : Number(second);
+        if (size > 0 && start + size <= 0x100000000) {
+            banks.push({ name: `${kind.toUpperCase()}${bank || '1'}`, start, size });
+        }
+    }
+    return banks;
 }
 
 const armRom = ['ROM1', 'ROM2', 'ROM3', 'IROM1', 'IROM2'];
@@ -50,11 +67,18 @@ function bind(node: XmlNode | undefined, tag: string, id: string, label: TextKey
     return [{ node, tag, field: { id, label, kind, value: initial, ...(choices && { choices }) } }];
 }
 
-function region(node: XmlNode, id: string) {
-    return [
+function region(node: XmlNode, id: string, bank?: ArmCpuBank) {
+    const fields = [
         ...bind(node, 'StartAddress', `${id}-start`, 'memoryStart', 'address'),
         ...bind(node, 'Size', `${id}-size`, 'memorySize', 'address')
     ];
+    // A blank or zero pair can inherit the device bank. An address of zero with an explicit size is valid.
+    if (!bank || bank.size > 0xFFFFFFFF || !fields.every(({ field }) =>
+        field.value === '' || /^(?:0x)?0+$/i.test(String(field.value)))) return fields;
+    return fields.map(binding => {
+        const inherited = binding.tag === 'StartAddress' ? bank.start : bank.size;
+        return { ...binding, inherited: true, field: { ...binding.field, value: `0x${inherited.toString(16)}` } };
+    });
 }
 
 function bindings(settings: XmlNode | undefined, architecture: Architecture) {
@@ -105,14 +129,17 @@ function bindings(settings: XmlNode | undefined, architecture: Architecture) {
     }
     if (globalOptions.length) memory.push({ fields: globalOptions });
     if (arm) {
+        const banks = armCpuMemory(value(settings, 'TargetCommonOption', 'Cpu'));
         [...armRom, ...armRam].forEach((name, index) => {
             const node = element(store, `OCR_RVCT${index + 1}`);
             if (!node) return;
             const ram = index >= armRom.length;
             const internal = name.startsWith('I');
+            const bank = internal && value(misc, armEnabled[index]) === '1'
+                ? banks.find(bank => bank.name === name) : undefined;
             const section = ram ? (internal ? 'internalRam' : 'externalRam') : (internal ? 'internalRom' : 'externalRom');
             memory.push({ name, section, fields: [
-                ...region(node, name),
+                ...region(node, name, bank),
                 ...bind(misc, armEnabled[index], `${name}-enabled`, 'memoryEnabled', 'boolean'),
                 ...(ram ? bind(misc, `NoZi${index - armRom.length + 1}`, `${name}-noInit`, 'memoryNoInit', 'boolean') : [])
             ] });
@@ -165,6 +192,7 @@ export function nativeTargetChanges(settings: XmlNode, architecture: Architectur
                 if (!/^(?:0x[0-9a-f]+|\d+)$/i.test(raw) || Number(raw) > 0xFFFFFFFF) {
                     throw new InvalidNativeOption('Invalid Keil memory address or size.');
                 }
+                if (binding.inherited && Number(raw) === Number(field.value)) continue;
                 raw = /^0x/i.test(raw) ? `0x${raw.slice(2)}` : `0x${Number(raw).toString(16)}`;
             }
             if (field.choices && !field.choices.some(choice => choice.value === raw)) {
@@ -176,6 +204,12 @@ export function nativeTargetChanges(settings: XmlNode, architecture: Architectur
         const fields = result.get(node) ?? {};
         fields[tag] = raw;
         result.set(node, fields);
+    }
+    // Once a bank has an explicit geometry edit, keep its other coordinate rather than leaving half a placeholder.
+    for (const { node, tag, field, inherited } of byId.values()) {
+        if (!inherited) continue;
+        const fields = result.get(node);
+        if (fields && fields[tag] === undefined) fields[tag] = String(field.value);
     }
     return result;
 }

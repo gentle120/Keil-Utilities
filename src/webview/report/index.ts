@@ -1,6 +1,7 @@
 import '../shared/base.css';
 import '../shared/styles/layout.css';
 import '../shared/styles/components.css';
+import '../shared/styles/workbench.css';
 import './report.css';
 import './report-app.js';
 

@@ -2,8 +2,8 @@ import { dirname } from 'path';
 import { isDeepStrictEqual } from 'util';
 import * as vscode from 'vscode';
 import { KeilControls, keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
-import { CppProfile, cppPropertiesUri, hasRenamedCppProfile, writeCppProperties } from './cppProperties';
-import { browsePaths, EditorEnvironment, sourceProjection, targetConfiguration } from './intellisense';
+import { CppProfile, cppPropertiesUri, cppWorkspaceFolderVariable, hasRenamedCppProfile, writeCppProperties } from './cppProperties';
+import { browsePaths, EditorEnvironment, SourceFileConfiguration, sourceProjection, targetConfiguration } from './intellisense';
 import { projectFolderContains, projectSourceRoot } from './projectRoots';
 import type { EditorSourceProjection } from './sourceOptions';
 
@@ -14,58 +14,43 @@ export type CppTarget = {
     tools: EditorEnvironment;
     toolsForTarget?: (target: KeilTarget) => EditorEnvironment;
 };
-type Profile = { folder: vscode.Uri; name: string; data: CppProfile; known: readonly CppProfile[] };
+type Profile = {
+    folder: vscode.Uri;
+    name: string;
+    data: CppProfile;
+    known: readonly CppProfile[];
+    providerRegistered: boolean;
+};
+type CppToolsConfiguration = SourceFileConfiguration & {
+    includePath: string[];
+    defines: string[];
+    intelliSenseMode: string;
+    standard: string;
+};
+type CppToolsConfigurationItem = { uri: vscode.Uri; configuration: CppToolsConfiguration };
+type CppToolsBrowseConfiguration = { browsePath: string[] };
+type CppToolsProvider = {
+    name: string;
+    extensionId: string;
+    dispose(): void;
+    canProvideConfiguration(uri: vscode.Uri, token?: vscode.CancellationToken): boolean | Thenable<boolean>;
+    provideConfigurations(uris: vscode.Uri[], token?: vscode.CancellationToken): CppToolsConfigurationItem[] | Thenable<CppToolsConfigurationItem[]>;
+    canProvideBrowseConfiguration(token?: vscode.CancellationToken): boolean | Thenable<boolean>;
+    provideBrowseConfiguration(token?: vscode.CancellationToken): CppToolsBrowseConfiguration | Thenable<CppToolsBrowseConfiguration>;
+    canProvideBrowseConfigurationsPerFolder(token?: vscode.CancellationToken): boolean | Thenable<boolean>;
+    provideFolderBrowseConfiguration(uri: vscode.Uri, token?: vscode.CancellationToken): CppToolsBrowseConfiguration | Thenable<CppToolsBrowseConfiguration>;
+};
+type CppToolsApi = {
+    registerCustomConfigurationProvider(provider: CppToolsProvider): void;
+    notifyReady?(provider: CppToolsProvider): void;
+    didChangeCustomConfiguration?(provider: CppToolsProvider): void;
+    didChangeCustomBrowseConfiguration?(provider: CppToolsProvider): void;
+    dispose?(): void;
+};
+type CppToolsExports = { getApi(version: number): CppToolsApi | undefined };
+type PendingIntelliSenseRefresh = { signature: string; dispose(): void };
 
 const workspaceFolderForPath = (path: string) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path))?.uri;
-
-
-// Another extension (EIDE ships "cl.eide") can own the folder default provider. cpptools
-// keil-assistant's model: let cpptools read the generated c_cpp_properties.json directly.
-// Any configurationProvider (ours included) makes cpptools ignore that file, and when the
-// provider has not registered yet every header reports unknown types such as uint32_t.
-// Dropping the key and putting our configuration first is deterministic.
-// cpptools does not resolve <stdint.h> from includePath in every setup (no compilerPath =
-// no built-in system includes), which leaves uint32_t undefined while everything else parses.
-
-async function useFileConfiguration(folder: vscode.Uri) {
-    try {
-        const config = vscode.workspace.getConfiguration('C_Cpp', folder);
-        const inspect = config.inspect<string>('default.configurationProvider');
-        if (inspect?.workspaceFolderValue !== undefined) {
-            await config.update('default.configurationProvider', undefined, vscode.ConfigurationTarget.WorkspaceFolder);
-        }
-        const single = vscode.workspace.workspaceFolders?.length === 1;
-        if (single && inspect?.workspaceValue !== undefined) {
-            await config.update('default.configurationProvider', undefined, vscode.ConfigurationTarget.Workspace);
-        }
-    } catch {
-        // Settings are best effort: a read-only folder must not fail the profile sync.
-    }
-}
-
-const KEIL_CONFIG_NAME = /^Keil Utility(?: \(\d+\))?$/;
-
-async function promoteKeilConfiguration(folder: vscode.Uri) {
-    const uri = vscode.Uri.joinPath(folder, '.vscode', 'c_cpp_properties.json');
-    try {
-        const text = (await vscode.workspace.fs.readFile(uri)).toString().replace(/^\uFEFF/, '');
-        const parsed = JSON.parse(text) as { configurations?: Array<{ name?: unknown }> };
-        const list = parsed.configurations;
-        if (!Array.isArray(list)) return;
-        const index = list.findIndex(entry => typeof entry?.name === 'string' && KEIL_CONFIG_NAME.test(entry.name));
-        if (index <= 0) return;
-        const [entry] = list.splice(index, 1);
-        list.unshift(entry);
-        await vscode.workspace.fs.writeFile(uri, Buffer.from(JSON.stringify(parsed, undefined, 4) + '\n'));
-    } catch {
-        // A malformed file is reported by writeCppProperties; nothing to promote here.
-    }
-}
-
-// cpptools falls back to its "default.*" settings when a provider cannot answer for a
-// file. Mirroring the profile there keeps IntelliSense working even when the provider
-// handshake is delayed, the folder belongs to another workspace, or another extension
-// still owns C_Cpp.default.configurationProvider.
 
 function projectCppFolders(project: string, folderForPath = workspaceFolderForPath) {
     const metadata = folderForPath(project);
@@ -97,11 +82,34 @@ function oldProjection(target: KeilTarget): KeilTarget {
     };
 }
 
+function profileForFolder(folder: vscode.Uri, profile: CppProfile): CppProfile {
+    const variables = profile.customConfigurationVariables;
+    const existing = variables && typeof variables === 'object' && !Array.isArray(variables)
+        ? variables as Record<string, unknown> : {};
+    return {
+        ...profile,
+        customConfigurationVariables: {
+            ...existing,
+            [cppWorkspaceFolderVariable]: folder.toString()
+        }
+    };
+}
+
 export class KeilCppProvider {
     private disposed = false;
     private readonly configured = new Map<string, Profile>();
     private readonly renameChecks = new Map<string, ReturnType<typeof setTimeout>>();
+    private readonly pendingIntelliSenseRefreshes = new Map<string, PendingIntelliSenseRefresh>();
     private readonly watcher?: vscode.Disposable;
+    private readonly apiProvider: CppToolsProvider;
+    private propertiesSync: Promise<void> = Promise.resolve();
+    private cppToolsApi?: CppToolsApi;
+    private registration?: Promise<boolean>;
+    private selectionRequest = 0;
+    private syncRequest = 0;
+    private configurationReady = false;
+    private readonly refreshedConfigurations = new Map<string, { signature: string; attempts: number }>();
+    private readonly refreshRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
     constructor(
         readonly extensionId: string,
@@ -109,10 +117,47 @@ export class KeilCppProvider {
         private readonly targets: () => readonly CppTarget[],
         private readonly onProfileRenamed?: () => void
     ) {
+        this.apiProvider = {
+            name: 'Keil Utility',
+            extensionId,
+            dispose: () => undefined,
+            canProvideConfiguration: uri => this.canProvideConfiguration(uri),
+            provideConfigurations: uris => this.provideConfigurations(uris),
+            canProvideBrowseConfiguration: () => this.canProvideBrowseConfiguration(),
+            provideBrowseConfiguration: () => this.provideBrowseConfiguration(),
+            canProvideBrowseConfigurationsPerFolder: () => this.canProvideBrowseConfiguration(),
+            provideFolderBrowseConfiguration: folder => this.provideFolderBrowseConfiguration(folder)
+        };
         if (onProfileRenamed) {
             const watcher = vscode.workspace.createFileSystemWatcher("**/.vscode/c_cpp_properties.json", false, false, true);
             const changed = (uri: vscode.Uri) => this.checkForRename(uri);
             this.watcher = vscode.Disposable.from(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed));
+        }
+    }
+
+    async registerWithCppTools(): Promise<boolean> {
+        if (this.disposed || !vscode.workspace.isTrusted) return false;
+        this.configurationReady = false;
+        if (this.cppToolsApi) return true;
+        if (this.registration) return this.registration;
+        this.registration = (async () => {
+            const extension = vscode.extensions.getExtension<CppToolsExports>('ms-vscode.cpptools');
+            if (!extension) return false;
+            const exports = extension.isActive ? extension.exports : await extension.activate();
+            if (this.disposed || !exports?.getApi) return false;
+            const api = exports.getApi(3);
+            if (!api?.registerCustomConfigurationProvider) return false;
+            api.registerCustomConfigurationProvider(this.apiProvider);
+            this.cppToolsApi = api;
+            api.notifyReady?.(this.apiProvider);
+            return true;
+        })();
+        try {
+            return await this.registration;
+        } catch {
+            return false;
+        } finally {
+            this.registration = undefined;
         }
     }
 
@@ -137,6 +182,7 @@ export class KeilCppProvider {
     async prepareNewFolders(next: readonly vscode.Uri[], additions: readonly vscode.Uri[], targets: readonly CppTarget[],
         isCurrent: () => boolean) {
         if (this.disposed || !vscode.workspace.isTrusted) return;
+        const providerRegistered = !!this.cppToolsApi;
         const remaining = new Set(additions.map(folder => folder.toString()));
         const candidates = next.filter(folder => folder.scheme === 'file').sort((a, b) => b.fsPath.length - a.fsPath.length);
         const plannedFolder = (path: string) => candidates.find(folder => projectFolderContains(folder.fsPath, path));
@@ -146,17 +192,34 @@ export class KeilCppProvider {
             if (!folders.length) return [];
             const profile = this.profileData(current);
             return folders.map(async folder => {
-                const name = await writeCppProperties(folder, this.extensionId, profile, [], { onlyIfMissing: true, isCurrent, embedProvider: false });
-                await useFileConfiguration(folder);
-                await promoteKeilConfiguration(folder);
+                const name = await writeCppProperties(folder, this.extensionId, profileForFolder(folder, profile), [], {
+                    onlyIfMissing: true, isCurrent, embedProvider: providerRegistered,
+                    promoteManagedToFirst: providerRegistered
+                });
                 return name;
             });
         });
         checkProfileWrites(await Promise.allSettled(writes));
     }
 
-    async syncProperties() {
+    syncProperties(): Promise<void> {
+        const request = ++this.syncRequest;
+        this.configurationReady = false;
+        const sync = this.propertiesSync.then(async () => {
+            await this.synchronizeProperties();
+            if (this.disposed || request !== this.syncRequest) return;
+            this.configurationReady = true;
+            const activeEditor = vscode.window.activeTextEditor;
+            if (activeEditor) await this.selectConfigurationFor(activeEditor.document.uri);
+        });
+        this.propertiesSync = sync.catch(() => undefined);
+        return sync;
+    }
+
+    private async synchronizeProperties() {
         if (this.disposed || !vscode.workspace.isTrusted) return;
+        const providerRegistered = !!this.cppToolsApi;
+        let configurationChanged = false;
         const desired = new Map<string, { folder: vscode.Uri; targets: CppTarget[] }>();
         for (const current of this.targets()) {
             if (current.configure === false) continue;
@@ -172,44 +235,240 @@ export class KeilCppProvider {
             ...[...this.configured].filter(([key]) => !desired.has(key)).map(async ([key, profile]) => {
                 await writeCppProperties(profile.folder, this.extensionId, undefined, profile.known);
                 this.configured.delete(key);
+                configurationChanged = true;
             }),
             ...[...desired].map(async ([key, { folder, targets }]) => {
                 const [current] = targets;
-                const data = this.profileData(current);
-                const known = [data];
+                const originalData = this.profileData(current);
+                const data = profileForFolder(folder, originalData);
+                const known = [data, originalData];
                 for (const row of targets) {
-                    const rowData = row === current ? data : this.profileData(row);
-                    if (row !== current) known.push(rowData);
+                    const originalRowData = row === current ? originalData : this.profileData(row);
+                    const rowData = row === current ? data : profileForFolder(folder, originalRowData);
+                    if (row !== current) known.push(rowData, originalRowData);
                     for (const target of row.project.targets) {
-                        const projected = target === row.target ? rowData : this.profileData(row, target);
-                        if (target !== row.target) known.push(projected);
+                        const originalProjection = target === row.target ? originalRowData : this.profileData(row, target);
+                        const projected = target === row.target ? rowData : profileForFolder(folder, originalProjection);
+                        if (target !== row.target) known.push(projected, originalProjection);
                         if (target.toolchain === 'AC5' && projected.forcedInclude) {
                             const { forcedInclude, ...beforeArmccHeader } = projected;
                             known.push(beforeArmccHeader);
                         }
                         // Recognize entries renamed by C/C++ Runner before the native projection changed.
-                        known.push(this.profileData(row, target, true));
+                        const oldProjection = this.profileData(row, target, true);
+                        known.push(profileForFolder(folder, oldProjection), oldProjection);
                     }
                 }
                 const previous = this.configured.get(key);
                 if (previous && !isDeepStrictEqual(data, previous.data)) known.push(previous.data);
                 const base = data as CppProfile;
                 const effective: CppProfile = base;
-                const name = await writeCppProperties(folder, this.extensionId, effective, known, { embedProvider: false });
-                await useFileConfiguration(folder);
-                await promoteKeilConfiguration(folder);
-                if (name && previous?.name === name && isDeepStrictEqual(effective, previous.data)) previous.known = known;
-                else if (name) this.configured.set(key, { folder, name, data: effective, known });
+                const name = await writeCppProperties(folder, this.extensionId, effective, known, {
+                    embedProvider: providerRegistered, promoteManagedToFirst: providerRegistered
+                });
+                const changed = !previous || previous.name !== name ||
+                    previous.providerRegistered !== providerRegistered || !isDeepStrictEqual(effective, previous.data);
+                if (!changed && previous) previous.known = known;
+                else if (name) {
+                    configurationChanged = true;
+                    this.configured.set(key, { folder, name, data: effective, known, providerRegistered });
+                }
             })
         ]);
         checkProfileWrites(results);
+        if (providerRegistered && configurationChanged) {
+            this.cppToolsApi?.didChangeCustomConfiguration?.(this.apiProvider);
+            this.cppToolsApi?.didChangeCustomBrowseConfiguration?.(this.apiProvider);
+        }
+    }
+
+    async selectConfigurationFor(uri: vscode.Uri): Promise<boolean> {
+        const projection = this.sourceProjection(uri);
+        if (this.disposed || !this.configurationReady || !vscode.workspace.isTrusted || uri.scheme !== 'file' ||
+            vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString() || !projection) return false;
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        const profile = folder && this.configured.get(folder.uri.toString());
+        if (!profile) return false;
+        if (!vscode.extensions.getExtension('ms-vscode.cpptools')?.isActive) return false;
+        const request = ++this.selectionRequest;
+        const variables = profile.data.customConfigurationVariables;
+        const expectedFolder = variables && typeof variables === 'object' && !Array.isArray(variables)
+            ? (variables as Record<string, unknown>)[cppWorkspaceFolderVariable] : undefined;
+        if (typeof expectedFolder !== 'string') return false;
+
+        for (const wait of [0, 50, 100, 250, 500, 1000, 1500, 2000, 500]) {
+            if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+            if (this.disposed || request !== this.selectionRequest ||
+                vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString()) return false;
+            try {
+                const active = await vscode.commands.executeCommand<string>('cpptools.activeConfigName');
+                const activeFolder = await vscode.commands.executeCommand<string>(
+                    'cpptools.activeConfigCustomVariable', cppWorkspaceFolderVariable);
+                if (active === profile.name && activeFolder === expectedFolder) {
+                    const signature = JSON.stringify({ name: profile.name, configuration: projection.configuration });
+                    this.refreshAfterDiagnostics(uri, signature);
+                    return true;
+                }
+            } catch {
+                // cpptools can still be switching clients for the newly active editor.
+            }
+            try {
+                await vscode.commands.executeCommand('cpptools.setActiveConfigName', profile.name);
+            } catch {
+                // The old client may not contain the target folder's profile yet.
+            }
+        }
+        return false;
+    }
+
+    private refreshAfterDiagnostics(uri: vscode.Uri, signature: string) {
+        const key = uri.toString();
+        const refreshed = this.refreshedConfigurations.get(key);
+        if (refreshed?.signature === signature) return;
+        if (refreshed) {
+            const retry = this.refreshRetryTimers.get(key);
+            if (retry) clearTimeout(retry);
+            this.refreshRetryTimers.delete(key);
+            this.refreshedConfigurations.delete(key);
+        }
+        const existing = this.pendingIntelliSenseRefreshes.get(key);
+        if (existing?.signature === signature) return;
+        existing?.dispose();
+
+        let settling: ReturnType<typeof setTimeout> | undefined;
+        const pending: PendingIntelliSenseRefresh = {
+            signature,
+            dispose: () => {
+                subscription?.dispose();
+                if (settling) clearTimeout(settling);
+                if (deadline) clearTimeout(deadline);
+                if (this.pendingIntelliSenseRefreshes.get(key) === pending) {
+                    this.pendingIntelliSenseRefreshes.delete(key);
+                }
+            }
+        };
+        const complete = (expired: boolean) => {
+            if (this.disposed || this.pendingIntelliSenseRefreshes.get(key) !== pending) return;
+            if (vscode.window.activeTextEditor?.document.uri.toString() !== key) {
+                pending.dispose();
+                return;
+            }
+            const diagnostics = vscode.languages.getDiagnostics(uri).filter(item => item.source === 'C/C++');
+            if (!diagnostics.length && !expired) return;
+            pending.dispose();
+            if (!diagnostics.length) return;
+            if (!diagnostics.some(item => item.severity === vscode.DiagnosticSeverity.Error)) return;
+            this.restartIntelliSense(uri, signature);
+        };
+        const subscription = vscode.languages.onDidChangeDiagnostics(event => {
+            if (!event.uris.some(changed => changed.toString() === key)) return;
+            if (settling) clearTimeout(settling);
+            settling = setTimeout(() => complete(false), 2500);
+        });
+        const deadline = setTimeout(() => complete(true), 30000);
+        this.pendingIntelliSenseRefreshes.set(key, pending);
+        if (vscode.languages.getDiagnostics(uri).some(item => item.source === 'C/C++')) {
+            settling = setTimeout(() => complete(false), 2500);
+        }
+    }
+
+    private restartIntelliSense(uri: vscode.Uri, signature: string) {
+        const key = uri.toString();
+        const previous = this.refreshedConfigurations.get(key);
+        if (previous?.signature === signature && previous.attempts >= 2) return;
+        const attempts = previous?.signature === signature ? previous.attempts + 1 : 1;
+        this.refreshedConfigurations.set(key, { signature, attempts });
+        void vscode.commands.executeCommand('C_Cpp.RestartIntelliSenseForFile', uri).then(undefined, () => {
+            const current = this.refreshedConfigurations.get(key);
+            if (current?.signature === signature && current.attempts === attempts) {
+                this.refreshedConfigurations.delete(key);
+            }
+        });
+        const previousTimer = this.refreshRetryTimers.get(key);
+        if (previousTimer) clearTimeout(previousTimer);
+        if (attempts === 1) {
+            this.refreshRetryTimers.set(key, setTimeout(() => {
+                this.refreshRetryTimers.delete(key);
+                if (this.disposed || this.refreshedConfigurations.get(key)?.signature !== signature ||
+                    this.refreshedConfigurations.get(key)?.attempts !== 1 ||
+                    vscode.window.activeTextEditor?.document.uri.toString() !== key) return;
+                const folder = vscode.workspace.getWorkspaceFolder(uri);
+                const profile = folder && this.configured.get(folder.uri.toString());
+                const projection = this.sourceProjection(uri);
+                const currentSignature = profile && projection
+                    ? JSON.stringify({ name: profile.name, configuration: projection.configuration }) : undefined;
+                if (currentSignature !== signature) return;
+                const hasErrors = vscode.languages.getDiagnostics(uri)
+                    .some(item => item.source === 'C/C++' && item.severity === vscode.DiagnosticSeverity.Error);
+                if (hasErrors) this.restartIntelliSense(uri, signature);
+                else this.refreshedConfigurations.set(key, { signature, attempts: 2 });
+            }, 18000));
+        }
     }
 
     dispose() {
+        if (this.disposed) return;
         this.disposed = true;
+        this.selectionRequest++;
         this.watcher?.dispose();
         for (const timer of this.renameChecks.values()) clearTimeout(timer);
         this.renameChecks.clear();
+        for (const pending of this.pendingIntelliSenseRefreshes.values()) pending.dispose();
+        this.pendingIntelliSenseRefreshes.clear();
+        for (const timer of this.refreshRetryTimers.values()) clearTimeout(timer);
+        this.refreshRetryTimers.clear();
+        const api = this.cppToolsApi;
+        this.cppToolsApi = undefined;
+        api?.dispose?.();
+    }
+
+    canProvideConfiguration(uri: vscode.Uri) {
+        return !this.disposed && vscode.workspace.isTrusted && !!this.sourceProjection(uri);
+    }
+
+    provideConfigurations(uris: vscode.Uri[]): CppToolsConfigurationItem[] {
+        return uris.flatMap(uri => {
+            if (!this.canProvideConfiguration(uri)) return [];
+            const projection = this.sourceProjection(uri);
+            if (!projection) return [];
+            const configuration = projection.configuration;
+            const cpp = /\.(?:cc|cpp|cxx|hh|hpp|hxx|ipp|ixx)$/i.test(uri.fsPath);
+            return [{
+                uri,
+                configuration: {
+                    ...configuration,
+                    includePath: configuration.includePath ?? [],
+                    defines: configuration.defines ?? [],
+                    intelliSenseMode: configuration.intelliSenseMode ?? 'clang-arm',
+                    standard: configuration.standard ?? (cpp ? 'c++17' : 'c11')
+                }
+            }];
+        });
+    }
+
+    canProvideBrowseConfiguration() {
+        return !this.disposed && vscode.workspace.isTrusted &&
+            this.targets().some(current => current.configure !== false);
+    }
+
+    provideBrowseConfiguration(): CppToolsBrowseConfiguration {
+        return this.browseConfiguration();
+    }
+
+    provideFolderBrowseConfiguration(folder: vscode.Uri): CppToolsBrowseConfiguration {
+        return this.browseConfiguration(folder);
+    }
+
+    private browseConfiguration(folder?: vscode.Uri): CppToolsBrowseConfiguration {
+        const paths = this.targets().flatMap(current => {
+            if (current.configure === false) return [];
+            if (folder && !projectCppFolders(current.project.path)
+                .some(candidate => candidate.toString() === folder.toString())) return [];
+            const browse = this.profileData(current).browse as { path?: unknown } | undefined;
+            return Array.isArray(browse?.path) ? browse.path.filter((item): item is string => typeof item === 'string') : [];
+        });
+        const browsePath = [...new Set(paths)];
+        return { browsePath: browsePath.length ? browsePath : ['${workspaceFolder}/**'] };
     }
 
     private environment(current: CppTarget, target = current.target) {

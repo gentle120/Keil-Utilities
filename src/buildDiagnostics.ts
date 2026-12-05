@@ -13,8 +13,12 @@ function range(entry: BuildDiagnostic) {
 }
 
 export function publishBuildReport(collection: vscode.DiagnosticCollection, report: BuildReport) {
+    publishBuildDiagnostics(collection, report.diagnostics);
+}
+
+export function publishBuildDiagnostics(collection: vscode.DiagnosticCollection, entries: readonly BuildDiagnostic[]) {
     const groups = new Map<string, [vscode.Uri, vscode.Diagnostic[]]>();
-    for (const entry of report.diagnostics) {
+    for (const entry of entries) {
         const key = keilPathKey(entry.file);
         if (!groups.has(key)) {
             groups.set(key, [vscode.Uri.file(entry.file), []]);

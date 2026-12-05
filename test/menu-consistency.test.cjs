@@ -30,6 +30,20 @@ test('every keybinding points at a registered command', () => {
     assert.deepEqual(missing, []);
 });
 
+test('the editor flash button and shortcut both offer direct Flash, not a build command', () => {
+    const button = menus['editor/title'].find(entry => entry.group === 'navigation@11');
+    const shortcut = manifest.contributes.keybindings.find(entry => entry.key === 'ctrl+alt+f');
+    assert.ok(button && shortcut);
+    assert.equal(button.command, shortcut.command);
+    const flash = manifest.contributes.commands.find(entry => entry.command === button.command);
+    for (const [suffix, title] of [['', 'Flash'], ['.zh-CN', '烧录']]) {
+        const translations = JSON.parse(fs.readFileSync(path.join(__dirname, '..', `package.nls${suffix}.json`), 'utf8'));
+        assert.equal(translations[flash.title.slice(1, -1)], title);
+    }
+    // The native Flash command keeps the palette label; the toolbar command uses a different profile.
+    assert.equal(menus.commandPalette.find(entry => entry.command === button.command)?.when, 'false');
+});
+
 test('source-context menus only target the activeProject view', () => {
     const contextEntries = menus['view/item/context'] ?? [];
     const sourceEntries = contextEntries.filter(entry => /viewItem =~ \/\^source|viewItem == source/.test(entry.when ?? ''));

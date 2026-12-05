@@ -1,28 +1,6 @@
 {
     "configurations": [
         {
-            "name": "Keil Utility",
-            "includePath": [
-                "d:\\Desktop\\tools\\keil plugin\\keil utility\\test\\fixtures",
-                "D:\\Keil_v5\\ARM\\ARMCC\\include"
-            ],
-            "defines": [],
-            "compilerPath": "",
-            "intelliSenseMode": "clang-arm",
-            "forcedInclude": [
-                "c:\\Users\\18220\\.vscode\\extensions\\keil-utility-local.keil-utility-0.1.0\\res\\keil-armcc-intellisense.h"
-            ],
-            "cStandard": "c11",
-            "cppStandard": "c++17",
-            "browse": {
-                "path": [
-                    "d:\\Desktop\\tools\\keil plugin\\keil utility\\test\\fixtures",
-                    "D:\\Keil_v5\\ARM\\ARMCC\\include"
-                ],
-                "limitSymbolsToIncludedHeaders": true
-            }
-        },
-        {
             "name": "Target 1 for ARM",
             "cStandard": "c99",
             "cppStandard": "c++11",

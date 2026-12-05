@@ -39,6 +39,22 @@ type ProbeOptions = { server: 'jlink'; device: string; probe?: string; transport
         transport?: 'swd' | 'jtag'; speed?: number; serverpath?: string }
     | { server: 'pyocd'; targetId: string; probe?: string; python?: string };
 
+/** Serial Wire Output settings understood by cortex-debug. */
+export interface SwoConfiguration {
+    enabled: boolean;
+    cpuFrequency: number;
+    swoFrequency: number;
+    source: string;
+}
+
+/** Optional cortex-debug settings that are only emitted when the caller supplies them. */
+export interface DebugConfigurationExtras {
+    svdFile?: string;
+    rtos?: string;
+    swoConfig?: SwoConfiguration;
+    runToEntryPoint?: string;
+}
+
 function isDebugConfiguration(candidate: unknown, request?: DebugRequest): candidate is DebugConfiguration {
     if (!candidate || typeof candidate !== 'object') return false;
     const entry = candidate as Partial<DebugConfiguration>;
@@ -145,7 +161,7 @@ export function pyOcdExecutableForPython(python: string): string | undefined {
     return paths.join(scripts, paths === win32 ? 'pyocd.exe' : 'pyocd');
 }
 
-export function createDebugConfiguration(options: ProbeOptions & {
+export function createDebugConfiguration(options: ProbeOptions & DebugConfigurationExtras & {
     targetName: string;
     cwd: string;
     executable: string;
@@ -192,6 +208,9 @@ export function createDebugConfiguration(options: ProbeOptions & {
                 ...(boardId && { boardId }),
                 ...(serverpath && { serverpath })
             };
+    const svdFile = options.svdFile?.trim();
+    const rtos = options.rtos?.trim();
+    const runToEntryPoint = options.runToEntryPoint?.trim();
     return {
         name: `Keil Utility: ${options.targetName}`,
         type: 'cortex-debug',
@@ -200,6 +219,10 @@ export function createDebugConfiguration(options: ProbeOptions & {
         executable: options.executable,
         servertype: options.server,
         ...probe,
+        ...(svdFile && { svdFile }),
+        ...(rtos && { rtos }),
+        ...(options.swoConfig && { swoConfig: { ...options.swoConfig } }),
+        ...(runToEntryPoint && { runToEntryPoint }),
         ...(request === 'attach' ? { loadFiles: [] } : {})
     };
 }

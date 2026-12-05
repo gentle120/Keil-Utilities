@@ -1,13 +1,11 @@
 import * as vscode from 'vscode';
+import { win32 } from 'node:path';
 import type { BuildFlashMessage, BuildFlashState, PanelAction } from './flashState';
 import type { FlashToHost, FlashToWebview, FlashView } from './report/protocol';
 import type { FlashProfile } from './flashProbes';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
-/** Editor-area companion to the sidebar: firmware, connection, flashing and
- *  debug readiness on one page, with the output/details that do not fit in a
- *  220px view. The sidebar stays the place you press buttons in a hurry. */
 function profileRows(profile: FlashProfile, language: string): { label: string; value: string }[] {
     const zh = language.startsWith('zh');
     const rows: { label: string; value: string }[] = [];
@@ -38,8 +36,10 @@ export class FlashPanel {
             this.post();
             return;
         }
+        const zh = vscode.env.language.toLowerCase().startsWith('zh');
+        const title = zh ? 'Keil Utility：烧录与调试' : 'Keil Utility: Flash & Debug';
         const panel = this.panel = vscode.window.createWebviewPanel(FlashPanel.viewType,
-            'Keil Utility: Flash & Debug', vscode.ViewColumn.Active, {
+            title, vscode.ViewColumn.Active, {
             enableScripts: true, retainContextWhenHidden: true,
             localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'out', 'webview')]
         });
@@ -50,7 +50,8 @@ export class FlashPanel {
             styles: [this.uri(panel.webview, 'flash/index.css').toString()],
             codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
             messages: webviewMessages('flash', vscode.env.language),
-            title: 'Keil Utility: Flash & Debug',
+            language: vscode.env.language,
+            title,
             bodyClass: 'ku-flash'
         });
         panel.webview.onDidReceiveMessage(async (message: FlashToHost) => {
@@ -83,11 +84,14 @@ export class FlashPanel {
     private post(): void {
         if (!this.panel || !this.ready) return;
         const state = this.readState();
+        const { flash } = state;
         const view: FlashView = {
             language: state.language === 'zh-CN' ? 'zh-cn' : 'en',
             revision: state.revision,
             project: state.project,
             idle: state.idle,
+            detail: flash.detail,
+            log: flash.log,
             operation: state.operation && { label: state.operation.label, cancelling: state.operation.cancelling },
             build: state.build && {
                 enabled: state.build.enabled,
@@ -98,38 +102,39 @@ export class FlashPanel {
                 metrics: state.build.metrics,
                 artifacts: state.build.artifacts
             },
-            firmware: state.flash.firmware && {
-                name: state.flash.firmware.name,
-                path: state.flash.firmware.path,
-                provenance: state.flash.firmware.provenance,
-                reason: state.flash.firmwareReason
-            },
+            firmwareSource: flash.firmwareSource ?? 'target',
+            targetFirmwarePath: flash.targetFirmwarePath,
+            firmwareIssue: flash.firmwareReason,
+            firmware: flash.firmware,
             connection: {
-                detail: state.flash.detail,
-                backend: state.flash.profile.backend,
-                backends: [...state.flash.backends],
-                probe: state.flash.probeSummary ?? state.flash.profile.probe,
-                chip: state.project?.device ?? state.flash.profile.target,
-                rows: state.flash.connectionDetails ?? [],
-                profileRows: profileRows(state.flash.profile, state.language),
-                reason: state.flash.reason ?? state.flash.firmwareReason ?? state.flash.probeReason,
-                canProgram: state.flash.canProgram,
-                canBuildAndProgram: state.flash.canBuildAndProgram
+                backend: flash.profile.backend,
+                backends: [...flash.backends],
+                probe: flash.probeSummary ?? flash.profile.probe,
+                chip: flash.profile.backend === 'openocd'
+                    ? flash.profile.targetConfig && win32.basename(flash.profile.targetConfig)
+                    : flash.profile.target,
+                rows: flash.connectionDetails ?? [],
+                profileRows: profileRows(flash.profile, state.language),
+                reason: flash.reason ?? flash.probeReason ?? flash.firmwareReason,
+                recovery: flash.connectionRecovery,
+                targetConfigSuggested: flash.targetConfigSuggested,
+                canConfigure: flash.canConfigure,
+                canProgram: flash.canProgram,
+                canBuildAndProgram: flash.canBuildAndProgram
             },
             probe: {
-                scanning: state.flash.probeScanning,
-                probes: (state.flash.probes ?? []).map(probe => ({
+                scanning: flash.probeScanning,
+                selected: flash.selectedProbe,
+                canScan: flash.canScanProbes === true,
+                probes: (flash.probes ?? []).map(probe => ({
                     id: probe.id, name: probe.name, ambiguous: probe.ambiguous
                 })),
-                error: state.flash.probeScanError,
-                detecting: state.flash.chipDetecting,
-                chip: state.flash.chipDetection,
-                chipError: state.flash.chipDetectError
+                error: flash.probeScanError
             },
-            debug: state.debug && {
-                launch: { label: state.debug.launch.label, reason: state.debug.launch.reason, enabled: state.debug.canStart },
-                attach: { label: state.debug.attach.label, reason: state.debug.attach.reason, enabled: state.debug.canAttach }
-            }
+            detector: state.detector,
+            result: flash.kind === 'success' || flash.kind === 'failed' || flash.kind === 'cancelled'
+                ? { kind: flash.kind, label: flash.label } : undefined,
+            debug: state.editorDebug
         };
         void this.panel.webview.postMessage({ type: 'data', data: view, epoch: this.epoch + '' } satisfies FlashToWebview);
     }

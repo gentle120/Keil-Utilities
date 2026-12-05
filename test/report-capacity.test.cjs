@@ -3,8 +3,10 @@ const { test } = require('node:test');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { memoryCapacity } = require('../out/src/buildReportData');
-const { readMapReport } = require('../out/src/mapFile');
+const { captureReportMemory, collectReportData, memoryCapacity } = require('../out/src/buildReportData');
+const { parseBuildLog } = require('../out/src/buildLog');
+const { keilPathKey } = require('../out/src/KeilProjectDocument');
+const { mapTotals, parseMapText, readMapReport } = require('../out/src/mapFile');
 
 function project(body) {
     return `<?xml version="1.0"?><Project><Targets>${body}</Targets></Project>`;
@@ -49,9 +51,258 @@ test('keeps RW_IRAM capacity when the map also has execution regions', async t =
         '',
         '    Execution Region ER_IROM1 (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00000984, Max: 0x00010000, ABSOLUTE)',
         '    Execution Region RW_IRAM1 (Exec base: 0x20000000, Load base: 0x08000984, Size: 0x00000670, Max: 0x00005000, ABSOLUTE)',
-        ''
+        armRows(0x984)
     ].join('\n'));
     const report = await readMapReport(map);
     assert.equal(report.regions.find(region => region.id === 'ram')?.total, 0x5000);
     assert.equal(report.regions.find(region => region.id === 'rom')?.total, 0x10000);
+});
+
+test('an unsupported linker map does not imply zero usage', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-utility-map-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const projectPath = path.join(root, 'demo.uvprojx');
+    await fs.writeFile(projectPath, project(
+        '<Target><TargetName>Debug</TargetName><Cpu>IROM(0x08000000,0x10000)</Cpu></Target>'
+    ));
+    await fs.writeFile(path.join(root, 'demo.map'), 'Unsupported map format');
+    const result = await collectReportData({
+        language: 'en', revision: 1,
+        project: { name: 'demo', path: projectPath },
+        target: { name: 'Debug', product: 'ARM', toolchain: 'ARMCC', executable: path.join(root, 'demo.axf') }
+    }, undefined);
+    assert.equal(result.memory?.format, 'unknown');
+    assert.equal(result.capacity?.flash, 0x10000);
+    assert.equal(result.size, undefined);
+});
+
+test('a region-only ARM listing preserves limits without hiding Program Size or replacing the delta baseline', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    const listing = path.join(root, 'demo.map');
+    await fs.writeFile(listing, [
+        'Image Symbol Table',
+        'Load Region LR_APP (Base: 0x08000000, Size: 0x00000064, Max: 0x00000080, ABSOLUTE)'
+    ].join('\n'));
+    const capturedMemory = await captureReportMemory(input.project, input.target, storage);
+    const log = 'Program Size: Code=98 RO-data=2 RW-data=0 ZI-data=16';
+    const result = await collectReportData({ ...input, capturedMemory, report: parseBuildLog(root, log) }, storage);
+    assert.deepEqual(result.memory?.regions, []);
+    assert.deepEqual(result.memory?.linkerLimits, { flash: 128 });
+    assert.equal(result.size?.flash, 100);
+    assert.equal(result.size?.ram, 16);
+    await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
+});
+
+function armRows(flash) {
+    const code = flash - 2;
+    return [
+        'Image component sizes',
+        '',
+        '      Code (inc. data)   RO Data    RW Data    ZI Data      Debug   Object Name',
+        `        ${code}          2         2          0          0       2087   demo.o`,
+        '',
+        '      Code (inc. data)   RO Data    RW Data    ZI Data      Debug',
+        `        ${code}          2         2          0          0       2087   Grand Totals`,
+        ''
+    ].join('\n');
+}
+
+async function reportFixture(t, options = {}) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-utility-report-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const projectPath = path.join(root, 'demo.uvprojx');
+    await fs.writeFile(projectPath, project(options.targets || '<Target><TargetName>Debug</TargetName><Cpu>IROM(0x8000000,0x400)</Cpu></Target>'));
+    const target = {
+        name: 'Debug', product: 'ARM', toolchain: 'AC5', executable: path.join(root, 'demo.axf'),
+        groups: [], output: { name: 'demo', directory: '' }, ...options.target
+    };
+    const input = { language: 'en', revision: 1, project: { name: 'demo', path: projectPath }, target };
+    return { root, input, storage: { fsPath: path.join(root, 'storage') } };
+}
+
+test('reads ARM object rows and grand totals across the armlink six-column subsections', () => {
+    const map = parseMapText('demo.map', [
+        'Image component sizes',
+        '',
+        '      Code (inc. data)   RO Data    RW Data    ZI Data      Debug   Object Name',
+        '        16          2          5          3          7       2087   src\\audit.o',
+        '',
+        '      Code (inc. data)   RO Data    RW Data    ZI Data      Debug   Library Member Name',
+        '         2          2          1          0          0         17   memcpy.o',
+        '',
+        '      Code (inc. data)   RO Data    RW Data    ZI Data      Debug   Library Name',
+        '         2          2          1          0          0         17   c_w.l',
+        '',
+        '================================================================================',
+        '        18          4          6          4          9       2104   Grand Totals'
+    ].join('\n'));
+    assert.deepEqual(map.modules.map(({ name, code, ro, rw, zi, total }) => [name, code, ro, rw, zi, total]), [
+        ['src/audit.o', 16, 5, 3, 7, 31],
+        ['memcpy.o', 2, 1, 0, 0, 3]
+    ]);
+    assert.deepEqual(mapTotals(map), { code: 18, ro: 6, rw: 4, zi: 9, flash: 28, ram: 13 });
+});
+
+test('reporting keeps linker limits separate from the full chip capacity', async t => {
+    const { root, input } = await reportFixture(t);
+    await fs.writeFile(path.join(root, 'demo.map'), [
+        'Load Region LR_APP (Base: 0x08000000, Size: 0x00000064, Max: 0x00000080, ABSOLUTE)',
+        'Execution Region ER_APP (Exec base: 0x08000000, Load base: 0x08000000, Size: 0x00000064, Max: 0x00000080, ABSOLUTE)',
+        'Execution Region RW_DATA (Exec base: 0x20000000, Load base: 0x08000064, Size: 0x00000008, Max: 0x00000040, ABSOLUTE)',
+        'Load Region LR_SCRATCH (Base: 0x20001000, Size: 0x00000010, Max: 0x00001000, ABSOLUTE)',
+        'Execution Region ER_SCRATCH (Exec base: 0x20001000, Load base: 0x20001000, Size: 0x00000010, Max: 0x00000100, ABSOLUTE)',
+        armRows(100)
+    ].join('\n'));
+    const result = await collectReportData(input, undefined);
+    assert.equal(result.capacity?.flash, 1024);
+    assert.equal(result.memory?.regions.find(region => region.id === 'rom').used, 100);
+    assert.equal(result.memory?.regions.find(region => region.id === 'rom').total, 128);
+    assert.equal(result.memory?.regions.find(region => region.id === 'ram').total, 0x140);
+});
+
+test('reads register allocations and fractional bit segments in a legacy BL51 listing', () => {
+    const report = parseMapText('demo.m51', [
+        'LINK MAP OF MODULE: DEMO (DEMO)',
+        'TYPE    BASE      LENGTH    RELOCATION   SEGMENT NAME',
+        'REG     0000H     0008H     ABSOLUTE     "REG BANK 0"',
+        'DATA    0008H     0014H     UNIT         _DATA_GROUP_',
+        'BIT     0020H.0   0001H.1   UNIT         _BIT_GROUP_',
+        'CODE    0000H     0003H     ABSOLUTE',
+        'OVERLAY MAP OF MODULE: DEMO (DEMO)'
+    ].join('\n'));
+    assert.equal(report.format, 'm51');
+    const ram = report.regions.find(region => region.id === 'ram');
+    assert.equal(ram.used, 29.125);
+    assert.deepEqual(ram.segments, [{ label: 'REG', size: 8 }, { label: 'DATA', size: 20 }, { label: 'BIT', size: 1.125 }]);
+});
+
+test('loads .m251 listings and reads L251 segments without including gaps', async t => {
+    const { root, input } = await reportFixture(t, { target: { product: 'C251', toolchain: 'C251' } });
+    const listing = path.join(root, 'demo.m251');
+    await fs.writeFile(listing, [
+        'L251 LINKER/LOCATER V4.66.93.0',
+        'MEMORY MAP OF MODULE:  DEMO (DEMO)',
+        'START     STOP      LENGTH    ALIGN  RELOC    MEMORY CLASS   SEGMENT NAME',
+        '000000H   000007H   000008H   ---    AT..     DATA           "REG BANK 0"',
+        '000008H   00001BH   000014H   BYTE   UNIT     EDATA          ?ED?DEMO',
+        '00001CH   007FFFH   007FE4H   ---    ---      **GAP**',
+        '008000H   00800AH   00000BH   BYTE   UNIT     NCONST         ?NC?DEMO',
+        'FF0000H   FF0018H   000019H   BYTE   INSEG    CODE           ?PR?MAIN?DEMO'
+    ].join('\n'));
+    const result = await collectReportData(input, undefined);
+    assert.equal(result.memory?.source, listing);
+    assert.deepEqual(result.memory.regions.map(({ id, used }) => [id, used]), [['rom', 36], ['ram', 28]]);
+    assert.equal(result.memory.sections.length, 4);
+    assert.ok(result.notes.every(note => !note.includes('no linker listing')));
+});
+
+test('viewing a report with no completed build never writes a baseline', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    await fs.writeFile(path.join(root, 'demo.map'), armRows(100));
+    await collectReportData(input, storage);
+    await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
+});
+
+test('a build without ownership of a shared listing does not capture it or write a baseline', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    const listing = path.join(root, 'demo.map');
+    await fs.writeFile(listing, armRows(100));
+    const capturedMemory = await captureReportMemory(input.project, input.target, storage, new Set());
+    const result = await collectReportData({ ...input, capturedMemory }, storage);
+    assert.equal(result.memory, undefined);
+    await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
+    await fs.writeFile(listing, armRows(120));
+    const firstBuild = await captureReportMemory(input.project, input.target, storage, new Set([keilPathKey(listing)]));
+    assert.equal(firstBuild.map.regions.find(region => region.id === 'rom').used, 120);
+    assert.equal(firstBuild.previous, undefined);
+});
+
+test('captures one immutable delta per build and keeps exact target names separate', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    const first = { ...input.target, name: '\u8c03\u8bd5\u7532' };
+    const second = { ...input.target, name: '\u8c03\u8bd5\u4e59' };
+    const listing = path.join(root, 'demo.map');
+    await fs.writeFile(listing, armRows(100));
+    await captureReportMemory(input.project, first, storage);
+    await fs.writeFile(listing, armRows(500));
+    const firstSecondBuild = await captureReportMemory(input.project, second, storage);
+    const firstSecondReport = await collectReportData({ ...input, target: second, capturedMemory: firstSecondBuild }, storage);
+    assert.equal(firstSecondReport.memory.regions.find(region => region.id === 'rom').delta, undefined);
+    await fs.writeFile(listing, armRows(120));
+    const capturedMemory = await captureReportMemory(input.project, first, storage);
+    const storagePath = path.join(storage.fsPath, 'builds');
+    const files = await fs.readdir(storagePath);
+    assert.equal(files.length, 2);
+    const written = await Promise.all(files.map(async name => {
+        const item = path.join(storagePath, name);
+        return (await fs.stat(item, { bigint: true })).mtimeNs;
+    }));
+    await fs.writeFile(listing, armRows(900));
+    for (let view = 0; view < 2; view++) {
+        const result = await collectReportData({ ...input, target: first, capturedMemory }, storage);
+        const rom = result.memory.regions.find(region => region.id === 'rom');
+        assert.equal(rom.used, 120);
+        assert.equal(rom.delta, 20);
+        assert.equal(result.memory.modules[0].delta, 20);
+    }
+    const withoutDelta = await collectReportData({ ...input, target: first, capturedMemory }, storage, { memoryDelta: false });
+    assert.equal(withoutDelta.memory.regions.find(region => region.id === 'rom').delta, undefined);
+    assert.deepEqual(await Promise.all(files.map(async name =>
+        (await fs.stat(path.join(storagePath, name), { bigint: true })).mtimeNs)), written);
+});
+
+test('a linker-only ARM failure marks the link phase failed, not the compile or post phases', async t => {
+    const { root, input } = await reportFixture(t);
+    const log = [
+        'compiling main.c...',
+        'linking...',
+        'demo.axf: Error: L6218E: Undefined symbol missing (referred from main.o).',
+        '"demo.axf" - 1 Error(s), 0 Warning(s).',
+        'Build Time Elapsed: 00:00:01'
+    ].join('\n');
+    const result = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+    assert.equal(result.build.result, 'failed');
+    assert.deepEqual(result.phases.map(phase => phase.status), ['ok', 'failed', 'unknown']);
+});
+
+test('C51 compiler and post-build errors are not attributed to the linker', async t => {
+    const { root, input } = await reportFixture(t);
+    const compile = 'compiling main.c...\nC51: ERROR C123: internal compiler failure\n"demo" - 1 Error(s), 0 Warning(s).';
+    const post = 'compiling main.c...\nlinking...\ncreating hex file from "demo"...\nfromelf: Error: cannot open image';
+    for (const [log, expected] of [[compile, ['failed', 'unknown', 'unknown']], [post, ['ok', 'ok', 'failed']]]) {
+        const result = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+        assert.deepEqual(result.phases.map(phase => phase.status), expected);
+    }
+});
+
+test('diagnostics attach to the right compile units when source basenames match', async t => {
+    const { root, input } = await reportFixture(t);
+    const log = [
+        'compiling "src\\one\\init.c"...',
+        'src\\one\\init.c(4): warning: missing prototype',
+        'compiling ./src/two/init.c...',
+        `${path.join(root, 'src', 'two', 'init.c')}(7): error: undeclared function`,
+        '"demo.axf" - 1 Error(s), 1 Warning(s).'
+    ].join('\n');
+    const result = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+    assert.deepEqual(result.units.map(unit => [unit.displayFile, unit.status, unit.diagnostics]), [
+        ['src/one/init.c', 'warning', [0]],
+        ['src/two/init.c', 'failed', [1]]
+    ]);
+    assert.equal(result.phases.find(phase => phase.id === 'link').status, 'unknown');
+});
+
+test('bare compiler banners with duplicate basenames stay distinct and exact diagnostics disambiguate them', async t => {
+    const { root, input } = await reportFixture(t);
+    input.target.groups = [{ files: [{ path: 'src/one/init.c' }, { path: 'src/two/init.c' }] }];
+    const banners = 'compiling init.c...\ncompiling init.c...';
+    const ambiguous = await collectReportData({ ...input, log: banners }, undefined);
+    assert.equal(ambiguous.units.length, 2);
+    assert.deepEqual(ambiguous.units.map(unit => unit.displayFile), ['init.c', 'init.c']);
+    const log = `${banners}\nsrc\\two\\init.c(7): error: undeclared function`;
+    const result = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+    assert.deepEqual(result.units.map(unit => [unit.displayFile, unit.status, unit.diagnostics]), [
+        ['src/one/init.c', 'ok', []],
+        ['src/two/init.c', 'failed', [0]]
+    ]);
 });
