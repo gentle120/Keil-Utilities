@@ -16,7 +16,7 @@ export class SettingsMemoryPage extends KuLitElement {
         const columns = c.memoryColumns();
         const inactive = c.memoryInactive;
         return html`
-            <section id="memory" class="ku-workbench-section" aria-label=${c.text.memorySettings}>
+            <section id="memory" class="ku-workbench-section settings-page-card" aria-label=${c.text.memorySettings}>
                 <div id="memory-options" class="fields">
                     ${c.memoryOptions().map(field => renderField(c, field, {
                         inactive: inactive && field.id !== 'useTargetMemory'

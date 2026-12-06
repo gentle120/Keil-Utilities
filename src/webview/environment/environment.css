@@ -1,4 +1,36 @@
+@import '../shared/styles/workbench.css';
+
 body.ku-environment { margin: 0; padding: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); }
+
+.ku-env-card {
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--ku-workbench-line);
+    border-radius: var(--ku-radius);
+    background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    background-image: linear-gradient(180deg,
+        color-mix(in srgb, var(--vscode-focusBorder, #007acc) 4%, transparent), transparent 64px);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 16px 34px -32px rgba(0, 0, 0, .5);
+}
+
+.ku-env-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.ku-env-card-title::before {
+    content: '';
+    flex: none;
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: var(--vscode-focusBorder, #007acc);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
+}
 
 .ku-env-summary {
     padding: 2px 2px 8px; font-size: 12px; color: var(--vscode-descriptionForeground);
@@ -8,8 +40,10 @@ body.ku-environment { margin: 0; padding: 0; color: var(--vscode-foreground); ba
 .ku-env-list { display: flex; flex-direction: column; }
 .ku-env-row {
     display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 10px;
-    align-items: center; padding: 8px 2px; border-bottom: 1px solid color-mix(in srgb, var(--ku-border) 45%, transparent);
+    align-items: center; padding: 9px 6px; border-bottom: 1px solid color-mix(in srgb, var(--ku-border) 45%, transparent);
+    border-radius: 4px; transition: background-color .1s ease;
 }
+.ku-env-row:hover { background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent); }
 .ku-env-row:last-child { border-bottom: 0; }
 .ku-env-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-descriptionForeground); }
 .ku-env-ready { color: var(--ku-ok); }
@@ -20,9 +54,8 @@ body.ku-environment { margin: 0; padding: 0; color: var(--vscode-foreground); ba
 .ku-env-dot.ku-env-error { background: var(--ku-err); }
 .ku-env-dot.ku-env-unchecked { background: var(--vscode-descriptionForeground); }
 
-.ku-env-title { display: flex; align-items: baseline; gap: 8px; }
+.ku-env-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .ku-env-label { font-weight: 600; font-size: 12.5px; }
-.ku-env-status { font-size: 11px; }
 .ku-env-detail { margin-top: 2px; font-size: 11.5px; color: var(--vscode-descriptionForeground); word-break: break-all; }
 .ku-env-source { margin-top: 1px; font-size: 11px; color: var(--vscode-descriptionForeground); opacity: .8; }
 .ku-env-actions { display: flex; gap: 6px; }

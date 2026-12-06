@@ -10,6 +10,7 @@ const { browsePaths, sourceConfiguration, targetConfiguration } = require('../ou
 const { readKeilInstallation, toolchainEnvironment } = require('../out/src/keilInstallation');
 const { inspectSourceOptions } = require('../out/src/sourceOptions');
 const { createArmccMacroResolver } = require('../out/src/armccMacros');
+const { planProjectFolders } = require('../out/src/projectRoots');
 
 const sourceOptionsView = (() => {
     const load = Module._load;
@@ -118,6 +119,41 @@ test('the source root gets a C/C++ profile when MDK-ARM is already a separate wo
     assert.equal(configurations[0].customConfigurationVariables?.keilUtilityWorkspaceFolder, sourceFolder.toString(),
         'the generated profile identifies the C/C++ workspace client that owns it');
     assert.deepEqual(await fs.readdir(metadata), [], 'preparation writes only the new source root, not existing roots');
+});
+
+test('C51 and C251 mdk imports configure the workspace folder that contains their sibling source', async t => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-legacy-cpp-roots-'));
+    t.after(() => fs.rm(temp, { recursive: true, force: true }));
+    for (const [product, directoryName] of [['C51', 'MDK'], ['C251', 'mdk']]) {
+        const folder = path.join(temp, product);
+        const metadata = path.join(folder, directoryName);
+        const sourceFolder = uri(folder);
+        const relativeInclude = path.join('..', 'user');
+        const metadataSettings = path.join(metadata, '.vscode');
+        const userProperties = JSON.stringify({ configurations: [{ name: 'Win32' }], version: 4 });
+        await fs.mkdir(metadataSettings, { recursive: true });
+        await fs.writeFile(path.join(metadataSettings, 'c_cpp_properties.json'), userProperties);
+        const tag = `Target${product.slice(1)}`;
+        const doc = await project(path.join(metadata, 'seekfree.uvproj'), product,
+            `<${tag}><${product}><VariousControls><IncludePath>${relativeInclude}</IncludePath>` +
+            `<Define>LEGACY_BOARD</Define></VariousControls></${product}></${tag}>`,
+            `<Group><GroupName>user</GroupName><Files><File><FilePath>${relativeInclude}${path.sep}main.c` +
+            '</FilePath></File></Files></Group>');
+        const targets = [{ project: doc, target: doc.targets[0], tools: {} }];
+        const KeilCppProvider = providerClass();
+        const provider = new KeilCppProvider('test.keil', '', () => targets);
+
+        const plan = planProjectFolders([metadata], new Set(), [doc.path]);
+        assert.deepEqual(plan, { add: [folder], remove: [] },
+            `${product} opens the board containing user/main.c without removing its user-owned mdk folder`);
+        await provider.prepareNewFolders([uri(metadata), sourceFolder], plan.add.map(uri), targets, () => true);
+        const { configurations: [profile] } = JSON.parse(await fs.readFile(path.join(folder, '.vscode', 'c_cpp_properties.json')));
+        assert.equal(profile.name, 'Keil Utility');
+        assert(profile.includePath.includes(path.join(folder, 'user')));
+        assert(profile.defines.includes(`__${product}__`));
+        assert(profile.defines.includes('LEGACY_BOARD'));
+        assert.equal(await fs.readFile(path.join(metadataSettings, 'c_cpp_properties.json'), 'utf8'), userProperties);
+    }
 });
 
 test('a separate MDK-ARM folder does not apply its C/C++ profile to a wider workspace ancestor', async t => {

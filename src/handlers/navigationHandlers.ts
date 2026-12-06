@@ -12,30 +12,39 @@ export interface NavigationHost {
 }
 
 export function createNavigationHandlers(host: NavigationHost): CommandHandlerTable {
-    async function openSource(value: unknown, reveal: boolean): Promise<void> {
+    async function openSource(value: unknown, reveal: boolean): Promise<boolean> {
         const selected = host.current();
         const ref = host.sourceRef(value);
-        if (!selected || ref?.file === undefined) return;
+        if (!selected || ref?.file === undefined) return false;
         const source = ref.group === undefined ? selected.target.rte?.[ref.file] : selected.target.groups[ref.group]?.files[ref.file];
-        if (!source) return;
+        if (!source) return false;
         const uri = vscode.Uri.file(source.path);
         const target = reveal ? undefined : { preserveFocus: true, preview: false };
-        await vscode.commands.executeCommand(reveal ? 'revealFileInOS' : 'vscode.open', uri, target)
-            .then(undefined, () => vscode.window.showErrorMessage(host.t('sourceFailed', source.name)));
+        try {
+            await vscode.commands.executeCommand(reveal ? 'revealFileInOS' : 'vscode.open', uri, target);
+            return true;
+        } catch {
+            void vscode.window.showErrorMessage(host.t('sourceFailed', source.name));
+            return false;
+        }
     }
 
     async function openArtifact(value: string, reveal: boolean): Promise<boolean> {
         const selected = host.current();
         if (!selected || !isOutputArtifact(selected.project, selected.target, value)) return false;
         const uri = vscode.Uri.file(value);
-        await vscode.commands.executeCommand(reveal ? 'revealFileInOS' : 'vscode.open', uri)
-            .then(undefined, () => vscode.window.showErrorMessage(host.t('sourceFailed', basename(value))));
-        return true;
+        try {
+            await vscode.commands.executeCommand(reveal ? 'revealFileInOS' : 'vscode.open', uri);
+            return true;
+        } catch {
+            void vscode.window.showErrorMessage(host.t('sourceFailed', basename(value)));
+            return false;
+        }
     }
 
     return {
-        open: async (message) => { await openSource(message.value, false); },
-        revealSource: async (message) => { await openSource(message.value, true); },
+        open: async (message) => openSource(message.value, false),
+        revealSource: async (message) => openSource(message.value, true),
         openArtifact: async (message) => typeof message.value === 'string'
             ? openArtifact(message.value, false) : false,
         revealArtifact: async (message) => typeof message.value === 'string'

@@ -6,7 +6,9 @@ const path = require('node:path');
 const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
 
 async function launch(executable, args, env) {
-    const child = spawn(executable, args, { env: { ...process.env, ...env }, stdio: 'inherit', windowsHide: true });
+    const childEnv = { ...process.env, ...env };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+    const child = spawn(executable, args, { env: childEnv, stdio: 'inherit', windowsHide: true });
     await new Promise((resolve, reject) => {
         let timedOut = false;
         const timeout = setTimeout(() => {
@@ -39,12 +41,13 @@ async function main() {
         const project = await fs.readFile(path.join(__dirname, 'fixtures', 'TwoTargets.uvprojx'), 'utf8');
         const originals = {
             'Original.code-workspace': JSON.stringify({
-                folders: [{ path: 'Unrelated' }, { path: 'Notes' }],
+                folders: [{ path: 'Unrelated' }, { path: 'Notes' }, { path: 'Discovered' }],
                 settings: { 'editor.tabSize': 7 }
             }, null, 2),
             'Unrelated/Auto.uvprojx': project,
             'Unrelated/.vscode/settings.json': '{ "editor.formatOnSave": true }\n',
-            'Notes/keep.txt': 'Keep this file.\n'
+            'Notes/keep.txt': 'Keep this file.\n',
+            'Discovered/Board.uvprojx': project
         };
         for (const [relative, content] of Object.entries(originals)) await write(relative, content);
         await write('Product/Board/MDK-ARM/Imported.uvprojx', project);
@@ -52,11 +55,15 @@ async function main() {
             '<ProjectOpt><Target><TargetName>Release</TargetName><TargetOption><OPTFL>' +
             '<IsCurrentTarget>1</IsCurrentTarget></OPTFL></TargetOption></Target></ProjectOpt>');
         await write('Peer/Peer.uvprojx', project);
+        await write('Native Added/New.uvprojx', project);
         await write('Product/Later.uvprojx', project);
         await write('Invalid.uvprojx', '<Project><Targets>');
         await write('Review.uvmpw', '<ProjectWorkspace>' +
             '<project><PathAndName>Product/Board/MDK-ARM/Imported.uvprojx</PathAndName></project>' +
             '<project><PathAndName>Invalid.uvprojx</PathAndName></project></ProjectWorkspace>');
+        await write('ExternalMembers.uvmpw', '<ProjectWorkspace>' +
+            '<project><PathAndName>Discovered/Board.uvprojx</PathAndName></project>' +
+            '<project><PathAndName>Peer/Peer.uvprojx</PathAndName></project></ProjectWorkspace>');
         await write('profile/User/settings.json', JSON.stringify({ 'chat.disableAIFeatures': true }));
         await write('driver/package.json', JSON.stringify({
             publisher: 'keil-utility-local', name: 'workspace-import-test-driver', version: '0.0.1',
@@ -82,10 +89,11 @@ async function main() {
         const phase = JSON.parse(await fs.readFile(path.join(temporary, 'phase.json'), 'utf8'));
         assert.equal(phase.step, 'done', 'the smoke test reached a fresh extension host after each switch');
         for (const [relative, content] of Object.entries(originals)) {
+            if (relative === 'Original.code-workspace') continue;
             assert.deepEqual(await fs.readFile(path.join(temporary, relative)), Buffer.from(content),
                 `the original workspace file stays intact: ${relative}`);
         }
-        console.log('Extension Host: first import replaced roots, later import appended, and the original workspace was preserved.');
+        console.log('Extension Host: existing projects keep the current workspace and later imports append or replace managed roots.');
     } finally {
         const target = await fs.realpath(temporary);
         assert.equal(path.dirname(target), parent);

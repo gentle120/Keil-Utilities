@@ -106,8 +106,7 @@ function navigationGeometry(page) {
     return page.$$eval('.ku-nav-item', nodes => {
         const tablist = nodes[0]?.closest('[role="tablist"]');
         const navigation = tablist?.getBoundingClientRect();
-        const attributes = document.querySelector('.ku-report-attributes');
-        const main = (attributes?.closest('main') ?? attributes)?.getBoundingClientRect();
+        const main = document.querySelector('.ku-page-panel')?.getBoundingClientRect();
         const tabs = nodes.map(node => node.getBoundingClientRect());
         return {
             orientation: tablist ? (tablist.getAttribute('aria-orientation') ?? 'horizontal') : null,
@@ -161,7 +160,7 @@ function overviewMemory(page) {
         });
         await page.goto(url);
         await page.waitForSelector('.ku-nav-item', { timeout: 10000 });
-        const topHeading = page.locator('.ku-topbar-heading');
+        const topHeading = page.locator('.ku-panel-header .page-title');
         const loadingTitle = await topHeading.textContent();
         const tabs = await page.$$eval('.ku-nav-item', nodes => nodes.map(node => node.textContent.trim()));
         if (tabs.length !== 6) failures.push(`expected 6 nav items, got ${tabs.length}: ${tabs.join(',')}`);
@@ -173,7 +172,7 @@ function overviewMemory(page) {
         if (loadingTitle !== '构建报告' || reportTitle !== '构建报告') {
             failures.push(`report navigation title should stay 构建报告 after loading: "${loadingTitle}" -> "${reportTitle}"`);
         }
-        const reportContext = page.getByRole('tabpanel').locator('.page-subtitle');
+        const reportContext = page.locator('.ku-panel-header .page-subtitle');
         const subtitle = await reportContext.textContent();
         if (!subtitle.includes('motion / Debug') || !subtitle.includes('STM32F407VG')) {
             failures.push(`report subtitle should show the project, target and device: "${subtitle}"`);
@@ -299,11 +298,12 @@ function overviewMemory(page) {
         }
         await sourceGroup.press('ArrowRight');
 
-        // Sunburst → tree selection sync: clicking the src arc selects the tree row.
+        // Sunburst → tree selection sync: clicking a different ROM leaf arc selects its tree row.
+        // The tree still has motor.c selected from the search check above, so clicking the
+        // same first arc would toggle that selection off; main.c is the next ROM leaf.
         await page.evaluate(() => {
             const arcs = [...document.querySelectorAll('.ku-arc')];
-            // depth-1 arcs are the first four; find the one whose tooltip path starts with rom/src
-            arcs[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            arcs[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
         });
         await page.waitForSelector('.ku-tree-selected', { timeout: 5000 });
         const selectedKey = await page.$eval('.ku-tree-selected', node => node.getAttribute('data-key'));
@@ -389,17 +389,16 @@ function overviewMemory(page) {
                 nodes: { ram: [], rom: [{ name: 'A', size: 60, children: [{ name: 'A1', size: 60 }] }, { name: 'B', size: 40 }] }
             }
         });
-        await page.waitForFunction(() => document.querySelectorAll('.ku-arc').length === 3);
-        const plot = await page.$$eval('.ku-arc', ([a, a1, b]) => {
+        await page.waitForFunction(() => document.querySelectorAll('.ku-arc').length === 2);
+        const plot = await page.$$eval('.ku-arc', ([a, b]) => {
             const fill = (path, x) => path.isPointInFill(new DOMPoint(x, 0));
             return {
                 a: [fill(a, 80), fill(a, -80)],
-                a1: [fill(a1, 120), fill(a1, -120)],
                 b: [fill(b, 80), fill(b, -80)]
             };
         });
-        if (JSON.stringify(plot) !== JSON.stringify({ a: [true, false], a1: [true, false], b: [false, true] })) {
-            failures.push(`sunburst sectors must stay in their parent's angle without covering siblings: ${JSON.stringify(plot)}`);
+        if (JSON.stringify(plot) !== JSON.stringify({ a: [true, false], b: [false, true] })) {
+            failures.push(`flat donut sectors must not cover their siblings: ${JSON.stringify(plot)}`);
         }
         const capped = await detailCapacity();
         if (!capped.includes('100 B / 128 B 78.1%') || !capped.includes('链接上限') || !capped.includes('芯片总容量 1.00 KB')) {
@@ -411,7 +410,7 @@ function overviewMemory(page) {
         await page.keyboard.press('Home');
         await page.keyboard.press('Enter');
         const keyboardArc = await page.evaluate(() => document.querySelector('.ku-tree-selected')?.getAttribute('data-key'));
-        if (keyboardArc !== '/rom/A') failures.push(`sunburst Home and Enter should select A, got ${keyboardArc}`);
+        if (keyboardArc !== '/rom/A/A1') failures.push(`sunburst Home and Enter should select the first leaf A1, got ${keyboardArc}`);
         await page.evaluate(postReport, {
             ...fixture, revision: 9, project: { ...fixture.project, target: 'Release' },
             memory: {
@@ -420,7 +419,8 @@ function overviewMemory(page) {
                 nodes: { ram: [], rom: [{ name: 'Big', size: 99999 }, { name: 'Small', size: 1 }] }
             }
         });
-        await page.waitForFunction(() => document.querySelectorAll('.ku-arc').length === 2);
+        await page.waitForFunction(() =>
+            document.querySelector('.ku-panel-header .page-subtitle')?.textContent?.includes('motion / Release'));
         const refreshedTitle = await topHeading.textContent();
         const refreshedSubtitle = await reportContext.textContent();
         if (refreshedTitle !== '构建报告' || !refreshedSubtitle.includes('motion / Release')) {

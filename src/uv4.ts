@@ -196,7 +196,9 @@ class Uv4LogCapture {
 }
 
 export async function runUv4(executable: string, action: Uv4Action, projectPath: string, target: string, signal?: AbortSignal,
-    beforeSpawn?: () => Promise<void>, onOutput?: (text: string) => void): Promise<Uv4Result> {
+    beforeSpawn?: () => Promise<void>, onOutput?: (text: string) => void,
+    terminationGraceMs = 15000): Promise<Uv4Result> {
+    const grace = Number.isFinite(terminationGraceMs) && terminationGraceMs > 0 ? terminationGraceMs : 15000;
     const directory = await mkdtemp(join(tmpdir(), 'keil-utility-'));
     const logPath = join(directory, 'uvision.log');
     const capture = new Uv4LogCapture(logPath, onOutput);
@@ -228,8 +230,19 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
             let cancellation: Promise<void> | undefined;
             let processError: Error | undefined;
             let completed = false;
+            let graceTimer: ReturnType<typeof setTimeout> | undefined;
             const stop = () => {
-                if (!completed) cancellation ??= terminateProcessTree(child);
+                if (completed) return;
+                cancellation ??= terminateProcessTree(child);
+                graceTimer ??= setTimeout(() => {
+                    if (completed) return;
+                    completed = true;
+                    signal?.removeEventListener('abort', abort);
+                    // taskkill can fail against an elevated or protected child.
+                    // Release the operation queue rather than waiting forever
+                    // for a close event that may never arrive.
+                    resolve({ code: null, signal: 'SIGKILL' });
+                }, grace);
             };
             const abort = () => {
                 if (completed) return;
@@ -243,12 +256,14 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
                     stop();
                 } else {
                     completed = true;
+                    if (graceTimer) clearTimeout(graceTimer);
                     signal?.removeEventListener('abort', abort);
                     reject(error);
                 }
             });
             child.once('close', async (code, exitSignal) => {
                 completed = true;
+                if (graceTimer) clearTimeout(graceTimer);
                 signal?.removeEventListener('abort', abort);
                 await cancellation;
                 if (processError) reject(processError);

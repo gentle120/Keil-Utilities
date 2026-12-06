@@ -213,6 +213,43 @@ async function run() {
         assert.equal(prompts.length, prior, 'a no-op Build or an explicit Rebuild does not trigger the advisory');
         assert.deepEqual(await fs.readFile(noOp.project), Buffer.from(projectXml));
         assert.deepEqual(await fs.readFile(rebuild.project), Buffer.from(projectXml));
+        const focusProject = await select('No op');
+        const source = vscode.Uri.file(path.join(workspace, 'debug.c'));
+        const isReport = tab => tab?.input instanceof vscode.TabInputWebview &&
+            tab.input.viewType.includes('keilUtility.buildReport');
+        const activeTab = () => vscode.window.tabGroups.activeTabGroup.activeTab;
+        const reportTabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(isReport);
+        const showSource = async () => {
+            const editor = await vscode.window.showTextDocument(source, { preview: false });
+            editor.selection = new vscode.Selection(0, 4, 0, 4);
+        };
+        const assertSource = message => {
+            const tab = activeTab();
+            assert.equal(tab?.input instanceof vscode.TabInputText ? tab.input.uri.fsPath : tab?.label, source.fsPath, message);
+            assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, source.fsPath, message);
+            assert.equal(vscode.window.activeTextEditor.selection.active.character, 4, 'Build keeps the source cursor');
+        };
+        await showSource();
+        assert.equal(vscode.workspace.getConfiguration('keilUtility').get('openReportAfterBuild'), true,
+            'the test profile contains the old auto-open setting');
+        await build(focusProject, 'build', true);
+        await delay(200);
+        assertSource('Build keeps the source active');
+        assert.equal(reportTabs().length, 0, 'Build does not open a report even with the legacy setting enabled');
+
+        await commands('buildReport');
+        await waitFor(() => isReport(activeTab()), 'manually opening the report activates its editor');
+        await showSource();
+        await build(focusProject, 'build', true);
+        assert.equal(reportTabs().length, 1, 'Build does not add another report tab');
+        assertSource('Build does not reveal an existing report tab');
+
+        assert.equal(await vscode.window.tabGroups.close(reportTabs()), true);
+        await build(focusProject, 'rebuild', true);
+        await delay(200);
+        assertSource('Rebuild keeps the source active');
+        assert.equal(reportTabs().length, 0, 'Rebuild does not reopen a closed report');
+        console.log('Extension Host: Build retains the editor and cursor while reports open only when requested.');
         console.log('Extension Host: incremental Build advisory is opt-in, nonblocking, and rejects stale confirmation.');
     } finally {
         prompts.forEach(prompt => prompt.answer(undefined));

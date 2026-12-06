@@ -37,17 +37,17 @@ async function readLaunch(uri: vscode.Uri): Promise<Buffer | undefined> {
 }
 
 function launchText(bytes: Buffer | undefined) {
-    const original = bytes?.toString('utf8') ?? '{\n    "version": "0.2.0",\n    "configurations": []\n}\n';
+    const original = bytes?.toString('utf8') ?? '';
     const bom = original.startsWith('\uFEFF') ? '\uFEFF' : '';
     return { bom, text: bom ? original.slice(1) : original };
 }
 
 function parseLaunch(text: string, uri: vscode.Uri) {
     const errors: ParseError[] = [];
-    const root = parseTree(text, errors, { allowTrailingComma: true });
+    const root = parseTree(text, errors, { allowEmptyContent: true, allowTrailingComma: true });
     const array = root && findNodeAtLocation(root, ['configurations']);
     const properties = root?.children?.filter(property => property.children?.[0].value === 'configurations') ?? [];
-    if (errors.length || root?.type !== 'object' || (array && array.type !== 'array') || properties.length > 1) {
+    if (errors.length || (root && root.type !== 'object') || (array && array.type !== 'array') || properties.length > 1) {
         throw new DebugExportError('invalid', uri.fsPath);
     }
     const nodes = array?.children ?? [];
@@ -56,7 +56,7 @@ function parseLaunch(text: string, uri: vscode.Uri) {
         return entry && typeof entry === 'object' && 'name' in entry && typeof entry.name === 'string'
             ? [entry as { name: string }] : [];
     });
-    return { array, nodes, configurations, names: configurations.map(entry => entry.name) };
+    return { empty: !root, array, nodes, configurations, names: configurations.map(entry => entry.name) };
 }
 
 export async function readDebugExport(folder: vscode.Uri): Promise<DebugExportDocument> {
@@ -70,8 +70,14 @@ export async function readDebugExport(folder: vscode.Uri): Promise<DebugExportDo
 }
 
 function appendConfiguration(text: string, configuration: vscode.DebugConfiguration, uri: vscode.Uri) {
-    const { array, nodes } = parseLaunch(text, uri);
+    const { empty, array, nodes } = parseLaunch(text, uri);
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    if (empty) {
+        const initial = JSON.stringify({ version: '0.2.0', configurations: [configuration] }, null, 4).replace(/\n/g, eol);
+        // A final line comment with no newline must not swallow the new root.
+        const separator = text && !/[\r\n]$/.test(text) ? eol : '';
+        return `${text}${separator}${initial}${eol}`;
+    }
     if (!array) {
         return applyEdits(text, modify(text, ['configurations'], [configuration], {
             formattingOptions: { tabSize: 4, insertSpaces: true, eol }

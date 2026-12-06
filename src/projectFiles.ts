@@ -553,8 +553,24 @@ export async function deleteProjectTarget(snapshot: ProjectSnapshot, name: strin
     const updated = applyXmlEdits(text, edits);
     const project = await parseKeilProject(snapshot.project.path, updated);
     const projectBytes = encode(updated);
-    return await replaceXml(snapshot, snapshot.project.path, snapshot.projectBytes, projectBytes, beforeWrite)
-        ? { ...snapshot, project, projectBytes } : snapshot;
+    const written = await replaceXml(snapshot, snapshot.project.path, snapshot.projectBytes, projectBytes, beforeWrite);
+    if (!written) return snapshot;
+
+    const next = { ...snapshot, project, projectBytes };
+    if (!snapshot.optionsBytes) return next;
+    const options = decodeKeilXml(snapshot.optionsBytes);
+    const optionsTarget = optionsTargets(options.text).filter(target => value(target, 'TargetName') === name);
+    if (optionsTarget.length !== 1) return next;
+    const optionsBytes = options.encode(applyXmlEdits(options.text, [removeXml(options.text, optionsTarget[0])]));
+    try {
+        await replaceXml(next, snapshot.optionsPath, snapshot.optionsBytes, optionsBytes, beforeWrite);
+    } catch (error) {
+        // Keep the two files consistent if the companion write fails.
+        await replaceXml({ ...next, optionsBytes }, snapshot.project.path, projectBytes, snapshot.projectBytes, beforeWrite)
+            .catch(() => undefined);
+        throw error;
+    }
+    return { ...next, optionsBytes };
 }
 
 function sourceMarkerNode(xml: string, group: XmlNode): Pick<XmlNode, 'start' | 'end'> | undefined {

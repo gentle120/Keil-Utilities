@@ -2,7 +2,7 @@ import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { reportTabs as TABS, type DisplayedReport, type HostToWebview, type ReportTab } from '../../report/protocol.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
-import { pageHeader, type NavItem } from '../shared/layout.js';
+import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
 import { panelText } from '../shared/panel-text.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { emptyState } from '../shared/widgets.js';
@@ -14,17 +14,6 @@ import './pages/diagnostics.js';
 import './pages/memory.js';
 import './pages/artifacts.js';
 import './pages/log.js';
-
-const TAB_ICON: Record<ReportTab, string> = {
-    overview: 'codicon-dashboard',
-    compile: 'codicon-file-code',
-    diagnostics: 'codicon-warning',
-    memory: 'codicon-graph',
-    artifacts: 'codicon-package',
-    log: 'codicon-output'
-};
-
-
 
 @customElement('ku-report-app')
 export class ReportApp extends KuLitElement {
@@ -124,12 +113,12 @@ export class ReportApp extends KuLitElement {
 
     override render(): TemplateResult {
         const data = this.data;
-        const pages: NavItem[] = TABS.map(id => ({ id, label: panelText(id), icon: TAB_ICON[id] }));
+        const pages: NavItem[] = TABS.map(id => ({ id, label: panelText(id) }));
         const project = data?.project;
         const subtitle = project ? [`${project.name} / ${project.target}`, project.device].filter(Boolean).join(' · ') : undefined;
         const display = data ? buildDisplay(data.build) : undefined;
         const header = pageHeader({
-            title: panelText(this.tab === 'overview' ? 'title' : this.tab === 'memory' ? 'memory-title' : this.tab),
+            title: panelText('title'),
             subtitle,
             status: display && this.tab !== 'overview' ? { label: panelText(display.result), tone: display.tone } : undefined,
             actions: html`
@@ -147,19 +136,18 @@ export class ReportApp extends KuLitElement {
                 </button>
             `
         });
-        const content = this.data
-            ? html`${header}${this.renderPage()}`
-            : html`${header}${emptyState(this.initError ?? this.notice ?? panelText('no-data'))}`;
-        return html`
-            <ku-app-shell
-                heading=${panelText('title')}
-                navLabel=${panelText('navLabel')}
-                workbench
-                .pages=${pages}
-                active=${this.tab}
-                .content=${content}
+        const page = this.data
+            ? this.renderPage()
+            : emptyState(this.initError ?? this.notice ?? panelText('no-data'));
+        const content = html`
+            ${header}
+            <ku-page-tabs navLabel=${panelText('navLabel')} .pages=${pages} active=${this.tab}
                 @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectTab(event.detail.id)}
-            ></ku-app-shell>
+            ></ku-page-tabs>
+            ${pagePanel(page, this.tab)}
+        `;
+        return html`
+            <ku-app-shell inline workbench .content=${content}></ku-app-shell>
         `;
     }
 }

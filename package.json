@@ -5,6 +5,7 @@
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
     "version": "0.1.0",
     "license": "MIT",
+    "icon": "image/icon.png",
     "engines": {
         "vscode": "^1.89.0"
     },
@@ -28,6 +29,7 @@
     },
     "main": "./out/src/keilUtility.js",
     "activationEvents": [
+        "onCommand:keilUtility.resolveDebugElf",
         "workspaceContains:**/*.{[uU][vV][pP][rR][oO][jJ],[uU][vV][pP][rR][oO][jJ][xX],[uU][vV][mM][pP][wW]}"
     ],
     "scripts": {
@@ -41,7 +43,7 @@
         "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs && node test/ui/environment-smoke.cjs && node test/ui/frontend-edge-cases.cjs",
         "test:host": "npm run compile && node test/run-host.cjs",
         "test:host:incremental": "npm run compile && node test/run-host-incremental-build.cjs",
-        "test:host:import": "npm run compile && node test/run-host-workspace-import.cjs",
+        "test:host:import": "npm run compile && node test/run-host-workspace-import.cjs && node test/run-host-workspace-sync-restart.cjs",
         "test:host:probe": "npm run compile && node test/run-host-probe-reservation.cjs",
         "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
         "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --allow-missing-repository --out dist/"
@@ -127,11 +129,6 @@
                     "default": "python -m serial.tools.miniterm {port} {baud}",
                     "scope": "machine",
                     "description": "%setting.serialCommand%"
-                },
-                "keilUtility.openReportAfterBuild": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "%setting.openReportAfterBuild%"
                 },
                 "keilUtility.memoryDelta": {
                     "type": "boolean",
@@ -478,7 +475,7 @@
                 "title": "%command.build%",
                 "category": "Keil Utility",
                 "icon": "$(tools)",
-                "enablement": "keilUtility.canBuild"
+                "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.stop",
@@ -924,7 +921,7 @@
                 },
                 {
                     "command": "keilUtility.addGroup",
-                    "when": "view == keilUtility.activeProject && viewItem == sourceGroups",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
                     "group": "3_groups"
                 },
                 {
@@ -934,22 +931,22 @@
                 },
                 {
                     "command": "keilUtility.createFolder",
-                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(activeTarget|sourceDirectory(Protected)?)$/",
                     "group": "2_sources@1"
                 },
                 {
                     "command": "keilUtility.createFile",
-                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(activeTarget|sourceDirectory(Protected)?)$/",
                     "group": "2_sources@2"
                 },
                 {
                     "command": "keilUtility.addFolder",
-                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(activeTarget|sourceDirectory(Protected)?)$/",
                     "group": "2_sources@3"
                 },
                 {
                     "command": "keilUtility.addFiles",
-                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(activeTarget|sourceDirectory(Protected)?)$/",
                     "group": "2_sources@4"
                 },
                 {
@@ -1056,41 +1053,6 @@
                     "command": "keilUtility.editSourceOptions",
                     "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
                     "group": "2_build@3"
-                },
-                {
-                    "command": "keilUtility.stop",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.build.busy",
-                    "group": "inline@1"
-                },
-                {
-                    "command": "keilUtility.rebuild",
-                    "when": "view == keilUtility.activeProject && viewItem =~ /^keilAction\\.build/",
-                    "group": "inline@2"
-                },
-                {
-                    "command": "keilUtility.clean",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.build",
-                    "group": "inline@3"
-                },
-                {
-                    "command": "keilUtility.flash",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
-                    "group": "inline@1"
-                },
-                {
-                    "command": "keilUtility.configureFlash",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.flash",
-                    "group": "inline@2"
-                },
-                {
-                    "command": "keilUtility.configureLaunch",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.debug",
-                    "group": "inline@1"
-                },
-                {
-                    "command": "keilUtility.configureAttach",
-                    "when": "view == keilUtility.activeProject && viewItem == keilAction.attach",
-                    "group": "inline@1"
                 }
             ],
             "commandPalette": [

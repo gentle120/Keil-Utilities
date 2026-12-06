@@ -42,7 +42,8 @@ function commandFileKey(entry: unknown, fallbackDirectory: string): string | und
     if (typeof record.file !== 'string' || !record.file.trim()) return undefined;
     const directory = typeof record.directory === 'string' && record.directory.trim()
         ? record.directory : fallbackDirectory;
-    const file = absoluteLike(record.file) ? record.file : resolve(directory, record.file);
+    const base = absoluteLike(directory) ? directory : resolve(fallbackDirectory, directory);
+    const file = absoluteLike(record.file) ? record.file : resolve(base, record.file);
     return keilPathKey(resolve(file));
 }
 
@@ -113,6 +114,8 @@ function clangCpu(value: string): string[] {
     }
     return args;
 }
+
+const ARMCC_VALUE_SWITCHES = new Set(['--device', '--library_type', '--locale']);
 
 const FPU_NAMES: Record<string, string> = {
     'vfp': 'vfp', 'vfpv2': 'vfpv2', 'vfpv3': 'vfpv3', 'vfpv3-d16': 'vfpv3-d16',
@@ -249,9 +252,10 @@ export function clangdCompilationArguments(arguments_: readonly string[]): strin
             continue;
         }
         if (lower.startsWith('--')) {
-            // Remaining double-dash switches are armcc-specific (device
-            // selection, diagnostics, libraries, response files, ...).
-            if (!lower.includes('=')) index++;
+            // Remaining double-dash switches are armcc-specific. Only the
+            // switches known to take a separate value may consume the next
+            // token; an unknown boolean switch must not swallow a source path.
+            if (ARMCC_VALUE_SWITCHES.has(lower)) index++;
             continue;
         }
         output.push(arg);

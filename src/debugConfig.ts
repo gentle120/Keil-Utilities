@@ -222,7 +222,7 @@ export function createDebugConfiguration(options: ProbeOptions & DebugConfigurat
         ...(svdFile && { svdFile }),
         ...(rtos && { rtos }),
         ...(options.swoConfig && { swoConfig: { ...options.swoConfig } }),
-        ...(runToEntryPoint && { runToEntryPoint }),
+        ...(runToEntryPoint ? { runToEntryPoint } : request === 'launch' ? { breakAfterReset: true } : {}),
         ...(request === 'attach' ? { loadFiles: [] } : {})
     };
 }

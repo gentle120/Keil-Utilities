@@ -1,5 +1,5 @@
 import { readFile, readdir, stat } from 'fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { SaxesParser } from 'saxes';
 import { decodeKeilXml, elements, parseXml, XmlNode } from './keilXml';
 
@@ -148,8 +148,12 @@ async function isFile(path: string) {
     return stat(path).then(value => value.isFile(), () => false);
 }
 
-async function scanForPdsc(root: string, packageName: string): Promise<PackageCandidate[]> {
+async function scanForPdsc(root: string, packageName: string, vendor: string): Promise<PackageCandidate[]> {
     const result: PackageCandidate[] = [];
+    const names = new Set([
+        `${packageName.toLowerCase()}.pdsc`,
+        `${vendor.toLowerCase()}.${packageName.toLowerCase()}.pdsc`
+    ]);
     const queue = [root];
     let visited = 0;
     while (queue.length && visited++ < 2048) {
@@ -163,8 +167,7 @@ async function scanForPdsc(root: string, packageName: string): Promise<PackageCa
         for (const entry of entries) {
             const path = join(current, entry.name);
             if (entry.isDirectory()) queue.push(path);
-            else if (entry.isFile() && extname(entry.name).toLowerCase() === '.pdsc' &&
-                entry.name.toLowerCase() === `${packageName.toLowerCase()}.pdsc`) {
+            else if (entry.isFile() && names.has(entry.name.toLowerCase())) {
                 result.push({ root: dirname(path), pdsc: path });
             }
         }
@@ -191,7 +194,7 @@ async function findPdsc(reference: CmsisPackageReference, roots: readonly string
                 if (await isFile(pdsc)) return { root: directory, pdsc };
             }
         }
-        const scanned = await scanForPdsc(root, reference.name);
+        const scanned = await scanForPdsc(root, reference.name, reference.vendor);
         const matchingVersion = scanned.find(candidate => basename(candidate.root) === reference.version);
         if (matchingVersion) return matchingVersion;
     }

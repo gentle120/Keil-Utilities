@@ -77,6 +77,20 @@ test('CMSIS pack resolution projects matching device and RTE component controls'
     assert.deepEqual(result.unresolved, []);
 });
 
+test('CMSIS fallback scan accepts vendor-prefixed pdsc names in nested pack layouts', async t => {
+    const data = await fixture(t);
+    const nestedRoot = path.join(data.root, 'nested-packs');
+    const nestedDir = path.join(nestedRoot, 'extra', 'Acme', 'Acme_DFP', '1.0.0');
+    await fs.mkdir(path.dirname(nestedDir), { recursive: true });
+    await fs.rename(data.pdscDir, nestedDir);
+    await fs.rename(path.join(nestedDir, 'Acme_DFP.pdsc'), path.join(nestedDir, 'Acme.Acme_DFP.pdsc'));
+
+    const result = await resolveCmsisProjectConfiguration(data.projectPath, 'Debug', [nestedRoot]);
+    assert.deepEqual(result.unresolved, []);
+    assert(result.includePath.includes(path.join(nestedDir, 'CMSIS', 'Include')));
+    assert(result.includePath.includes(path.join(nestedDir, 'Device', 'Include')));
+});
+
 test('CMSIS resolution keeps target-scoped RTE entries and reports missing packs', async t => {
     const fixtureData = await fixture(t);
     await fs.writeFile(fixtureData.projectPath, projectXml('Unknown'));

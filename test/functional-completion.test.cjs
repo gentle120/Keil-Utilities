@@ -9,6 +9,7 @@ const Module = require('node:module');
 const { EventEmitter } = require('node:events');
 
 const deletionCalls = [];
+const statusBarItems = [];
 const vscode = {
     Uri: { file: fsPath => ({ scheme: 'file', fsPath }) },
     TreeItem: class {
@@ -51,7 +52,11 @@ const vscode = {
             reveal: async () => true,
             dispose() {}
         }),
-        createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} })
+        createStatusBarItem: (id, alignment, priority) => {
+            const item = { id, alignment, priority, text: '', tooltip: '', command: undefined, show() {}, hide() {}, dispose() {} };
+            statusBarItems.push(item);
+            return item;
+        }
     }
 };
 const originalLoad = Module._load;
@@ -146,22 +151,32 @@ function workbench(state) {
     return views;
 }
 
-test('source tree protects root and external disk actions without losing ordinary source operations', async t => {
+test('active target shows physical source folders and root files directly while protecting external sources', async t => {
     const { root, snapshot } = await sourceFixture(t);
+    const similarlyNamed = path.join(root, '源码目录');
+    const rootFile = path.join(root, 'startup.c');
+    await fs.mkdir(similarlyNamed);
+    await fs.writeFile(rootFile, '');
     const external = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-external-source-'));
     t.after(() => fs.rm(external, { recursive: true, force: true }));
     vscode.workspace.workspaceFolders.push({ uri: vscode.Uri.file(external) });
     const target = snapshot.project.targets[0];
+    target.groups.push({ name: 'Custom', directory: similarlyNamed, files: [] });
+    target.groups.push({ name: 'Startup', files: [{ name: 'startup.c', path: rootFile, type: 1 }] });
     target.groups.push({ name: 'External', files: [{ name: 'external.c', path: path.join(external, 'external.c'), type: 1 }] });
     const views = workbench({ snapshot, target, revision: 1 });
+    views.t = key => key === 'sourceDirectories' ? '源码目录' : key;
     const targetItem = views.activeProjectItems()[0];
     const roots = views.activeProjectItems(targetItem);
-    const sourceRoot = roots.find(item => item.path === root);
+    assert(!roots.some(item => item.path === root), 'the project root is represented only by the target row');
+    const physicalSourceFolder = roots.find(item => item.label === '源码目录');
+    assert.equal(physicalSourceFolder?.path, similarlyNamed);
+    assert.equal(physicalSourceFolder.contextValue, 'sourceDirectory');
+    assert.equal(roots.find(item => item.path === rootFile)?.command?.command, 'keilUtility.openSource');
     const externalRoot = roots.find(item => item.path === external);
-    assert.equal(sourceRoot.contextValue, 'sourceDirectoryProtected');
-    assert.equal(externalRoot.contextValue, 'sourceDirectoryProtected');
-    const directory = views.activeProjectItems(sourceRoot)[0];
-    assert.equal(directory.contextValue, 'sourceDirectory');
+    assert.equal(externalRoot?.contextValue, 'sourceDirectoryProtected');
+    const directory = roots.find(item => item.path === path.join(root, 'src'));
+    assert.equal(directory?.contextValue, 'sourceDirectory');
     assert.equal(views.activeProjectItems(directory)[0].contextValue, 'sourceFile');
     assert.equal(views.activeProjectItems(externalRoot)[0].contextValue, 'sourceFileProtected');
     target.groups.at(-1).files[0].excluded = true;
@@ -203,27 +218,10 @@ test('an old out row stops expanding after the active target publishes new artif
     assert.equal(views.activeProjectItems(newOutput)[0]?.path, path.join(result.directory, 'board.elf'));
 });
 
-test('Utilities compiler action follows the shared compiler capability', () => {
-    const state = { target: { product: 'ARM', toolchain: 'AC6' }, installation: 'C:\\Keil\\UV4.exe',
-        windows: true, trusted: true, busy: false, canSelectCompiler: false };
-    const views = workbench(state);
-    const rows = () => {
-        const root = views.toolItems();
-        const group = root.find(item => item.id === 'toolGroup:environment');
-        return group ? [...root, ...views.toolItems(group)] : root;
-    };
-    const compiler = () => rows().find(item => item.id === 'keilTargetToolchain');
-    assert.equal(compiler().command, undefined);
-    state.canSelectCompiler = true;
-    assert.equal(compiler().command.command, 'keilUtility.selectCompiler');
-});
-
-test('Utilities tree keeps diagnostic commands attached across busy and idle updates', () => {
+test('Utilities exposes compiler selection in place of the installation shortcut for an eligible target', () => {
     const state = { projects: [], revision: 7, windows: true, trusted: true, busy: false,
-        buildKind: 'ready', buildStatus: 'Ready', environment: [
-            { id: 'uv4', label: 'Keil uVision', status: 'missing' },
-            { id: 'compiler', label: 'Compiler', status: 'missing' }
-        ] };
+        buildKind: 'ready', buildStatus: 'Ready', canSelectCompiler: false,
+        target: { name: 'Board', toolchain: 'AC6', compilerVersion: 'V6.22' } };
     const createTreeView = vscode.window.createTreeView;
     let tools;
     let views;
@@ -239,14 +237,14 @@ test('Utilities tree keeps diagnostic commands attached across busy and idle upd
     try {
         assert(tools, 'the real Utilities tree provider is registered');
         const commands = [
-            ['environmentCheck', 'keilUtility.checkEnvironment'],
-            ['keilInstallationCheck', 'keilUtility.detectInstallation'],
-            ['keilInstallationFolder', 'keilUtility.configureInstallation'],
-            ['environment:uv4', 'keilUtility.configureInstallation'],
-            ['environment:compiler', 'keilUtility.configureInstallation']
+            ['environmentPanel', 'keilUtility.showEnvironment'],
+            ['keilInstallationSettings', 'keilUtility.settings']
         ];
+        let refreshes = 0;
+        const updates = tools.onDidChangeTreeData(() => refreshes++);
         for (const busy of [false, true, false]) {
             state.busy = busy;
+            state.canSelectCompiler = !busy;
             views.update();
             const root = tools.getChildren();
             const group = root.find(item => item.id === 'toolGroup:environment');
@@ -256,10 +254,34 @@ test('Utilities tree keeps diagnostic commands attached across busy and idle upd
                 assert.equal(row?.command?.command, command, `${id} stays dispatchable while busy is ${busy}`);
                 assert.equal(row.command.arguments[0].revision, 7);
             }
+            assert(!rows.some(row => row.command?.command === 'keilUtility.configureInstallation'));
+            const compiler = rows.find(row => row.command?.command === 'keilUtility.selectCompiler');
+            assert.equal(Boolean(compiler), !busy);
+            if (compiler) {
+                assert.equal(compiler.description, 'AC6 · V6.22');
+                assert.equal(compiler.command.arguments[0].revision, 7);
+            }
         }
+        assert.equal(refreshes, 3, 'an already expanded group updates when availability changes');
+        state.revision++;
+        views.update();
+        assert.equal(refreshes, 4, 'switching to a target with the same compiler updates the command binding');
+        updates.dispose();
     } finally {
         views.dispose();
     }
+});
+
+test('the build status bar runs Build instead of opening the report', async t => {
+    const { snapshot } = await sourceFixture(t);
+    const target = snapshot.project.targets[0];
+    const state = { projects: [snapshot.project.path], snapshot, target, revision: 1, busy: false,
+        trusted: true, windows: true, buildKind: 'ready', buildStatus: 'Ready' };
+    const views = new WorkbenchViews(() => state, key => key);
+    t.after(() => views.dispose());
+    views.update();
+    const item = statusBarItems.filter(entry => entry.id === 'keilUtility.build').at(-1);
+    assert.equal(item?.command, 'keilUtility.build');
 });
 
 test('status-only updates preserve source tree handles until source or workspace context changes', async t => {

@@ -1,4 +1,5 @@
-import { dirname } from 'path';
+import { dirname, isAbsolute, join } from 'path';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { isDeepStrictEqual } from 'util';
 import * as vscode from 'vscode';
 import { KeilControls, keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
@@ -55,7 +56,7 @@ const workspaceFolderForPath = (path: string) => vscode.workspace.getWorkspaceFo
 function projectCppFolders(project: string, folderForPath = workspaceFolderForPath) {
     const metadata = folderForPath(project);
     const root = projectSourceRoot(project);
-    // If MDK-ARM has its own client, configure the board's source root without claiming a wider user root.
+    // If MDK or MDK-ARM has its own client, also configure the board's source root without claiming a wider user root.
     const sources = root === dirname(project) ? undefined : folderForPath(root);
     const folders = metadata ? [metadata] : [];
     if (sources?.scheme === 'file' && keilPathKey(sources.fsPath) === keilPathKey(root) &&
@@ -514,7 +515,7 @@ export class KeilCppProvider {
             const projection = forTarget(current);
             if (projection) return projection;
         }
-        // Claim standalone headers beside MDK-ARM only after all native include paths have been considered.
+        // Claim standalone headers beside MDK project folders only after considering native include paths.
         for (const current of ordered) {
             const project = current.project.path;
             const fallbackRoot = projectSourceRoot(project);
@@ -526,15 +527,22 @@ export class KeilCppProvider {
 
 }
 
+function doctorIncludePath(entry: string, folder: vscode.Uri): { path?: string; skip?: boolean } {
+    const expanded = entry.replace(/\$\{workspaceFolder\}/gi, folder.fsPath);
+    if (/\$\{/.test(expanded) || /[*?[\]]/.test(expanded)) return { skip: true };
+    return { path: isAbsolute(expanded) ? expanded : join(folder.fsPath, expanded) };
+}
+
 // Diagnostics for the "why is everything red" case: cpptools gives no error when a
 // configuration points at folders that no longer exist, so print what it will read.
 export async function intellisenseReport(folder: vscode.Uri): Promise<string[]> {
     const uri = vscode.Uri.joinPath(folder, '.vscode', 'c_cpp_properties.json');
     const lines: string[] = [];
     try {
-        const parsed = JSON.parse((await vscode.workspace.fs.readFile(uri)).toString().replace(/^\uFEFF/, '')) as {
-            configurations?: Array<Record<string, unknown>>;
-        };
+        const errors: ParseError[] = [];
+        const parsed = parseJsonc((await vscode.workspace.fs.readFile(uri)).toString().replace(/^\uFEFF/, ''), errors,
+            { allowTrailingComma: true }) as { configurations?: Array<Record<string, unknown>> };
+        if (errors.length) throw new Error(`Invalid JSONC at offset ${errors[0].offset}`);
         const list = parsed.configurations ?? [];
         lines.push(`file: ${uri.fsPath}`);
         lines.push(`configurations: ${list.map(entry => String(entry.name)).join(' | ') || '(none)'}`);
@@ -544,12 +552,22 @@ export async function intellisenseReport(folder: vscode.Uri): Promise<string[]> 
         lines.push(`active (first): ${String(active.name)}`);
         lines.push(`includePath: ${includes.length}`);
         for (const entry of includes) {
-            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(entry)).then(() => true, () => false);
+            const checked = doctorIncludePath(entry, folder);
+            if (checked.skip) {
+                lines.push(`  SKIP ${entry}`);
+                continue;
+            }
+            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(checked.path!)).then(() => true, () => false);
             lines.push(`  ${exists ? 'ok  ' : 'MISS'} ${entry}`);
         }
         const forced = Array.isArray(active.forcedInclude) ? active.forcedInclude as string[] : [];
         for (const entry of forced) {
-            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(entry)).then(() => true, () => false);
+            const checked = doctorIncludePath(entry, folder);
+            if (checked.skip) {
+                lines.push(`  SKIP forced ${entry}`);
+                continue;
+            }
+            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(checked.path!)).then(() => true, () => false);
             lines.push(`  ${exists ? 'ok  ' : 'MISS'} forced ${entry}`);
         }
         lines.push(`compilerPath: ${String(active.compilerPath ?? '(none)')}`);

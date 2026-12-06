@@ -52,7 +52,6 @@ class WorkbenchItem extends vscode.TreeItem {
     readonly source?: SourceTreeFolder;
     readonly sourceGroups?: ReturnType<typeof sourceTree>['groups'];
     readonly nativeGroup?: ReturnType<typeof sourceTree>['groups'][number];
-    readonly environment?: EnvironmentDiagnostic;
     readonly group?: string;
 
     constructor(label: string, icon: string | vscode.ThemeIcon | vscode.Uri, options: {
@@ -66,7 +65,6 @@ class WorkbenchItem extends vscode.TreeItem {
         source?: SourceTreeFolder;
         sourceGroups?: ReturnType<typeof sourceTree>['groups'];
         nativeGroup?: ReturnType<typeof sourceTree>['groups'][number];
-        environment?: EnvironmentDiagnostic;
         group?: string;
     }) {
         super(label, options.state ?? None);
@@ -76,7 +74,6 @@ class WorkbenchItem extends vscode.TreeItem {
         this.source = options.source;
         this.sourceGroups = options.sourceGroups;
         this.nativeGroup = options.nativeGroup;
-        this.environment = options.environment;
         this.group = options.group;
         this.id = options.id;
         this.contextValue = options.context;
@@ -126,7 +123,7 @@ export class WorkbenchViews implements vscode.Disposable {
 
     constructor(private readonly state: () => WorkbenchState, private readonly t: Text) {
         this.targetStatus.command = 'keilUtility.selectTarget';
-        this.buildStatus.command = 'keilUtility.buildReport';
+        this.buildStatus.command = 'keilUtility.build';
     }
 
     selectedItem(): TreeReference | undefined {
@@ -201,13 +198,13 @@ export class WorkbenchViews implements vscode.Disposable {
                 .filter(Boolean).join('\n');
             return [item];
         }
-        const folder = (source: SourceTreeFolder, label = source.label, expanded = false) => {
+        const folder = (source: SourceTreeFolder) => {
             const path = source.directory;
-            const item = node(label, 'folder', {
+            const item = node(source.label, 'folder', {
                 id: `${id}:folder:${keilPathKey(path)}`,
                 context: writable(path)
                     ? localSource(path) ? 'sourceDirectory' : 'sourceDirectoryProtected' : 'sourceDirectoryReadOnly',
-                path, source, state: source.folders.size || source.files.length ? expanded ? Expanded : Collapsed : None
+                path, source, state: source.folders.size || source.files.length ? Collapsed : None
             });
             item.tooltip = path;
             return item;
@@ -237,18 +234,6 @@ export class WorkbenchViews implements vscode.Disposable {
             }
             return items;
         };
-        if (parent.contextValue === 'activeTarget') {
-            const tree = sourceTree(snapshot.project.path, target.groups);
-            const items = [folder(tree.root, t('sourceDirectories'), true), ...[...tree.external.values()].map(source => folder(source))];
-            const out = target.name ? existingMirrorDirectory(snapshot.project, target) : undefined;
-            if (out) {
-                const item = node(mirrorFolderName(), 'folder', { id: `${id}:out`, context: 'outputMirror', state: Collapsed, path: out });
-                item.tooltip = `${out}\n${target.name}`;
-                items.push(item);
-            }
-            if (target.rte?.length) items.push(node('RTE', 'library', { id: `${id}:rte`, context: 'rte', state: Collapsed }));
-            return items;
-        }
         if ((parent.contextValue === 'outputMirror' || parent.contextValue === 'outputDirectory') && parent.path) {
             return isOutputMirrorDirectory(snapshot.project, target, parent.path) ? outputChildren(parent.path) : [];
         }
@@ -287,6 +272,23 @@ export class WorkbenchViews implements vscode.Disposable {
             }
             return item;
         };
+        const sourceChildren = (source: SourceTreeFolder) => [
+            ...[...source.folders.values()].map(folder),
+            ...source.files.map(({ group, file, memberships }) => fileItem(target.groups[group].files[file], group, file,
+                memberships.length > 1, true))
+        ];
+        if (parent.contextValue === 'activeTarget') {
+            const tree = sourceTree(snapshot.project.path, target.groups);
+            const items = [...sourceChildren(tree.root), ...[...tree.external.values()].map(folder)];
+            const out = target.name ? existingMirrorDirectory(snapshot.project, target) : undefined;
+            if (out) {
+                const item = node(mirrorFolderName(), 'folder', { id: `${id}:out`, context: 'outputMirror', state: Collapsed, path: out });
+                item.tooltip = `${out}\n${target.name}`;
+                items.push(item);
+            }
+            if (target.rte?.length) items.push(node('RTE', 'library', { id: `${id}:rte`, context: 'rte', state: Collapsed }));
+            return items;
+        }
         if (parent.contextValue === 'rte') {
             return (target.rte ?? []).map((file, index) => fileItem(file, 'rte', index));
         }
@@ -294,16 +296,11 @@ export class WorkbenchViews implements vscode.Disposable {
             const { group, ambiguousFiles } = parent.nativeGroup;
             return ambiguousFiles.map(file => fileItem(target.groups[group].files[file], group, file));
         }
-        if (!parent.source) return [];
-        return [
-            ...[...parent.source.folders.values()].map(source => folder(source)),
-            ...parent.source.files.map(({ group, file, memberships }) => fileItem(target.groups[group].files[file], group, file,
-                memberships.length > 1, true))
-        ];
+        return parent.source ? sourceChildren(parent.source) : [];
     }
 
     private toolItems(parent?: WorkbenchItem): WorkbenchItem[] {
-        const { revision, windows, installation, installedTools, target, environment, canSelectCompiler, buildKind, buildStatus, report } = this.state();
+        const { revision, target, buildKind, buildStatus, report, canSelectCompiler } = this.state();
         const t = this.t;
         const node = (label: string, icon: string | vscode.ThemeIcon | vscode.Uri,
             options: Omit<ConstructorParameters<typeof WorkbenchItem>[2], 'revision'> = {}) =>
@@ -320,47 +317,14 @@ export class WorkbenchViews implements vscode.Disposable {
                 busy ? t('buildRunning') : [buildStatus, counts].filter(Boolean).join(' · ')),
             quick(t('actionReport'), 'dashboard', 'buildReport', report ? counts : t('actionReportMissing'))
         ];
-        const environmentRows: WorkbenchItem[] = [];
-        const check = node(t('checkEnvironment'), 'checklist', { id: 'environmentCheck', action: 'checkEnvironment' });
-        check.description = environment ? undefined : t('environmentUnchecked');
-        environmentRows.push(check);
-        if (windows) {
-            const recheck = node(t('keilRecheck'), 'refresh', { id: 'keilInstallationCheck', action: 'detectInstallation' });
-            recheck.description = t(installation ? 'keilDetected' : 'keilNotDetected');
-            recheck.tooltip = installation ?? t('keilMissing');
-            environmentRows.push(recheck);
-        }
-        if (installation && target) {
-            const compiler = installedTools?.compilerExecutable;
-            const headers = installedTools?.toolchainInclude;
-            const status = !installedTools ? 'keilToolsChecking' : compiler && headers ? 'keilToolsReady'
-                : compiler ? 'keilToolsMissingHeaders' : headers ? 'keilToolsMissingCompiler' : 'keilToolsMissing';
-            const toolchain = node(target.toolchain, installedTools && !(compiler && headers) ? 'warning' : 'tools', {
-                id: 'keilTargetToolchain', action: canSelectCompiler ? 'selectCompiler' : undefined
-            });
-            toolchain.description = t(status);
-            toolchain.tooltip = [toolchain.description, compiler, headers, installedTools?.vendorInclude].filter(Boolean).join('\n');
-            environmentRows.push(toolchain);
-        }
-        for (const diagnostic of environment ?? []) {
-            const action = diagnostic.id === 'python' || diagnostic.id === 'pyocd' ? 'pythonSettings'
-                : diagnostic.id === 'cortex-debug' ? 'debuggerDetails'
-                    : diagnostic.id.endsWith('-gdb') || diagnostic.id.endsWith('-server') ? 'debuggerSettings'
-                        : diagnostic.id === 'uv4' || diagnostic.id === 'compiler' ? 'configureInstallation' : undefined;
-            const item = node(diagnostic.label, diagnostic.status === 'ready' ? 'pass' : diagnostic.status === 'unchecked' ? 'question' : 'warning', {
-                id: `environment:${diagnostic.id}`, state: Collapsed, environment: diagnostic,
-                action: diagnostic.status !== 'ready' ? action : undefined
-            });
-            const label = diagnostic.status === 'ready' ? 'environmentReady' : diagnostic.status === 'missing' ? 'environmentMissing'
-                : diagnostic.status === 'error' ? 'environmentError' : 'environmentUnchecked';
-            item.description = [t(label), diagnostic.version].filter(Boolean).join(' · ');
-            item.tooltip = [diagnostic.path, diagnostic.source, diagnostic.detail].filter(Boolean).join('\n');
-            environmentRows.push(item);
-        }
-        if (windows) {
-            environmentRows.push(node(t('keilSelectDirectory'), 'folder-opened', {
-                id: 'keilInstallationFolder', action: 'configureInstallation'
-            }));
+        const environmentRows: WorkbenchItem[] = [
+            node(t('openEnvironmentPanel'), 'dashboard', {
+                id: 'environmentPanel', action: 'showEnvironment'
+            })
+        ];
+        if (canSelectCompiler && target) {
+            environmentRows.push(quick(t('keilSelectCompiler'), 'tools', 'selectCompiler',
+                [target.toolchain, target.compilerVersion].filter(Boolean).join(' · ')));
         }
         environmentRows.push(node(t('keilOpenSettings'), 'settings-gear', {
             id: 'keilInstallationSettings', action: 'settings'
@@ -369,20 +333,7 @@ export class WorkbenchViews implements vscode.Disposable {
         if (parent) {
             if (parent.group === 'build') return buildRows;
             if (parent.group === 'environment') return environmentRows;
-            if (!parent.environment) return [];
-            const diagnostic = parent.environment;
-            return [
-                [t('environmentPath'), diagnostic.path],
-                [t('environmentVersion'), diagnostic.version],
-                [t('environmentSource'), diagnostic.source],
-                [t('environmentDetail'), diagnostic.detail]
-            ].flatMap(([label, value]) => {
-                if (!value) return [];
-                const item = node(label!, 'info');
-                item.description = value;
-                item.tooltip = value;
-                return [item];
-            });
+            return [];
         }
 
         // Groups keep the utilities view short when it opens: two folded rows.
@@ -390,11 +341,9 @@ export class WorkbenchViews implements vscode.Disposable {
             id: 'toolGroup:build', context: 'toolGroupBuild', state: Collapsed, group: 'build'
         });
         if (counts) buildGroup.description = counts;
-        const ready = environment?.filter(entry => entry.status === 'ready').length ?? 0;
-        const environmentGroup = node(t('toolGroupEnvironment'), 'tools', {
+        const environmentGroup = node(t('toolGroupEnvironment'), 'beaker', {
             id: 'toolGroup:environment', context: 'toolGroupEnvironment', state: Collapsed, group: 'environment'
         });
-        if (environment?.length) environmentGroup.description = `${ready}/${environment.length}`;
         const targetRow = node(t('actionTargetSettings'), 'settings-gear', {
             id: 'tool:targetSettings', action: 'targetSettings'
         });
@@ -463,7 +412,9 @@ export class WorkbenchViews implements vscode.Disposable {
             this.sourceTreeState = sourceState;
             this.activeProjectTree.update();
         }
-        const toolSignature = WorkbenchViews.treeSignature(this.toolItems());
+        const toolItems = this.toolItems();
+        const toolSignature = JSON.stringify([revision, WorkbenchViews.treeSignature(toolItems),
+            ...toolItems.filter(item => item.group).map(item => WorkbenchViews.treeSignature(this.toolItems(item)))]);
         if (refreshSources || toolSignature !== this.toolSignature) {
             this.toolSignature = toolSignature;
             this.toolTree.update();

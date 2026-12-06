@@ -85,7 +85,9 @@ export async function changeSourceOnDisk(snapshot: ProjectSnapshot, target: Keil
         checkEdit(next);
         await assertProjectSnapshot(next);
         if (destination) {
-            await vscode.workspace.fs.rename(vscode.Uri.file(path), vscode.Uri.file(destination), { overwrite: false });
+            // Case-only renames resolve to the same Windows file; overwrite:false would reject them.
+            const caseOnly = destination !== path && keilPathKey(destination) === keilPathKey(path);
+            await vscode.workspace.fs.rename(vscode.Uri.file(path), vscode.Uri.file(destination), { overwrite: caseOnly });
         } else {
             await vscode.workspace.fs.delete(vscode.Uri.file(path), { recursive: kind === 'folder', useTrash: true });
         }

@@ -52,6 +52,7 @@ export interface BuildFlashState {
         canAttach: boolean;
     };
     flash: OperationResult & {
+        legacy?: boolean;
         detail?: string;
         log?: string;
         profile: FlashProfile;

@@ -55,7 +55,8 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
         },
         flashToolSettings: async () => {
             await host.autoDetectFlashTools();
-            const setting = host.flashProfile().backend === 'jlink' ? 'jlinkPath' : 'openocdPath';
+            const backend = host.flashProfile().backend;
+            const setting = backend === 'pyocd' ? 'pyocdPython' : backend === 'jlink' ? 'jlinkPath' : 'openocdPath';
             await vscode.commands.executeCommand('workbench.action.openSettings', `keilUtility.${setting}`);
         },
         detectAnyChip: async () => {

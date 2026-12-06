@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
@@ -56,4 +58,53 @@ test('flash workbench shows the configured backend target rather than the Keil d
         panel.update();
         assert.equal(view.connection.chip, target);
     }
+
+    const hex = 'C:/board/out_file/SEEKFREE.hex';
+    state.project = { ...state.project, device: 'AI32G12K128 Series', toolchain: 'C251' };
+    state.flash = {
+        ...state.flash, legacy: true, profile: { backend: 'uv4' }, backends: ['uv4'], targetFirmwarePath: hex,
+        firmware: { name: 'SEEKFREE.hex', path: hex, provenance: 'unknown' },
+        reason: 'The configured µVision downloader is unavailable: BIN\\STCMON251.DLL.',
+        recovery: { action: 'openKeil', label: 'Open in µVision' }, canScanProbes: false
+    };
+    panel.update();
+    assert.equal(view.legacy, true);
+    assert.equal(view.firmware.path, hex);
+    assert.equal(view.connection.backend, 'uv4');
+    assert.equal(view.connection.recoveryAction?.action, 'openKeil');
+    assert.equal(view.probe.canScan, false);
+});
+
+test('legacy targets identify their own HEX output and require the configured native downloader', async t => {
+    const { parseKeilProject } = require('../out/src/KeilProjectDocument');
+    const { legacyFlashDriverPath, readKeilInstallation } = require('../out/src/keilInstallation');
+    const { legacyTargetHex } = require('../out/src/artifacts');
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'keil-legacy-hex-'));
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const uv4 = path.join(root, 'Keil', 'UV4', 'UV4.exe');
+    const c251 = path.join(root, 'Custom C251');
+    const driver = path.join(c251, 'BIN', 'STCMON251.DLL');
+    await fsp.mkdir(path.dirname(uv4), { recursive: true });
+    await fsp.mkdir(path.dirname(driver), { recursive: true });
+    await fsp.writeFile(path.join(root, 'Keil', 'TOOLS.INI'), `[C251]\nPATH="${c251}"\n`);
+    const installation = await readKeilInstallation(uv4);
+    const target = (name, product, output, utilities) => `<Target><TargetName>${name}</TargetName><TargetOption>` +
+        `<TargetCommonOption><OutputDirectory>.\\out_file\\</OutputDirectory><OutputName>${output}</OutputName>` +
+        '<CreateHexFile>1</CreateHexFile></TargetCommonOption>' + `<Target${product}/>${utilities}</TargetOption></Target>`;
+    const configured = '<Utilities><Flash1><UseTargetDll>1</UseTargetDll><UseExternalTool>0</UseExternalTool>' +
+        '</Flash1><Flash2>BIN\\STCMON251.DLL</Flash2></Utilities>';
+    const external = configured.replace('<UseExternalTool>0', '<UseExternalTool>1');
+    const project = await parseKeilProject(path.join(root, 'project with spaces', 'Seekfree.uvproj'), '<Project><Targets>' +
+        target('STC32G', '251', 'SEEKFREE', configured) + target('Alternate', '51', 'C51 board.hex', '') +
+        target('External', '251', 'external', external) + '</Targets></Project>');
+    const [stc, alternate, thirdParty] = project.targets;
+    assert.equal(legacyTargetHex(project, stc), path.join(root, 'project with spaces', 'out_file', 'SEEKFREE.hex'));
+    assert.equal(legacyTargetHex(project, alternate), path.join(root, 'project with spaces', 'out_file', 'C51 board.hex'));
+    assert.equal(legacyTargetHex(project, { ...stc, output: { ...stc.output, hex: false } }), undefined);
+    assert.equal(legacyTargetHex(project, { ...stc, product: 'ARM' }), undefined);
+    assert.equal(legacyFlashDriverPath(installation, stc), undefined, 'a selected but missing DLL cannot enable native flash');
+    await fsp.writeFile(driver, 'fake DLL for existence checks only');
+    assert.equal(legacyFlashDriverPath(installation, stc), driver, 'check the selected toolchain, including its TOOLS.INI location');
+    assert.equal(legacyFlashDriverPath(installation, alternate), undefined, 'a project with no selected downloader cannot flash');
+    assert.equal(legacyFlashDriverPath(installation, thirdParty), undefined, 'external launch commands are not assumed safe or compatible');
 });

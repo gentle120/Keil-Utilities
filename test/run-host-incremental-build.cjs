@@ -16,7 +16,10 @@ async function main() {
     try {
         await fs.mkdir(workspace);
         await fs.mkdir(path.join(profile, 'User'), { recursive: true });
-        await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({ 'chat.disableAIFeatures': true }));
+        await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
+            'chat.disableAIFeatures': true,
+            'keilUtility.openReportAfterBuild': true
+        }));
         await runTests({
             vscodeExecutablePath: process.env.VSCODE_EXECUTABLE,
             extensionDevelopmentPath: path.resolve(__dirname, '..'),

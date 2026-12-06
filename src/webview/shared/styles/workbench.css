@@ -1,15 +1,44 @@
-/* Opt-in editor workbench styles. Environment checks keep the default shell. */
+/* Opt-in editor workbench styles shared by the report, settings, flash and
+ * environment panels. */
 .ku-workbench {
+    --ku-page-width: 1120px;
     --ku-workbench-line: var(--vscode-contrastBorder, var(--vscode-panel-border, var(--ku-border)));
     --ku-workbench-field-surface: color-mix(in srgb, var(--vscode-foreground) 4%, var(--vscode-editor-background));
 }
 
 .ku-workbench .ku-content:not(.ku-content-flush) {
-    padding: 20px 28px 28px;
+    padding: 18px 24px 20px;
+}
+
+@media (max-width: 720px) {
+    .ku-workbench .ku-content:not(.ku-content-flush) {
+        padding: 14px 16px 20px;
+    }
+}
+
+/* One centered measure for the page header, tabs and active page across all
+ * editor panels. */
+.ku-workbench .ku-content > .page-header,
+.ku-workbench .ku-content > ku-page-tabs,
+.ku-workbench .ku-content > .ku-page-panel {
+    width: 100%;
+    max-width: var(--ku-page-width);
+    margin-inline: auto;
 }
 
 .ku-workbench .ku-content-flush {
     padding: 0;
+}
+
+/* A barely-there light source keeps the flat editor surface from reading as
+ * a blank canvas without competing with the panel content. */
+.ku-inline-shell .ku-content {
+    background-image:
+        radial-gradient(1100px 340px at 78% -10%,
+            color-mix(in srgb, var(--vscode-focusBorder, #007acc) 7%, transparent), transparent 70%),
+        radial-gradient(820px 280px at 8% -16%,
+            color-mix(in srgb, var(--vscode-textLink-foreground, #3794ff) 4%, transparent), transparent 72%);
+    background-repeat: no-repeat;
 }
 
 .ku-workbench .page-header {
@@ -21,13 +50,125 @@
 }
 
 .ku-workbench .page-title {
-    font-size: 18px;
-    letter-spacing: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -.01em;
     overflow-wrap: anywhere;
 }
 
 .ku-workbench .page-subtitle {
+    margin-top: 4px;
+    font-size: 13px;
     overflow-wrap: anywhere;
+}
+
+/* Inline page header + tabs replace the shared topbar in the three editor
+ * panels. The header keeps the title block; the tab strip owns the rule. */
+.ku-inline-shell .page-header {
+    margin-bottom: 0;
+    padding-bottom: 6px;
+    border-bottom: 0;
+}
+
+ku-page-tabs {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    flex: none;
+    min-width: 0;
+    background: var(--vscode-editor-background);
+}
+
+.ku-page-tabs-nav {
+    flex: none;
+    min-width: 0;
+    margin: 0 0 14px;
+    border-bottom: 1px solid var(--ku-workbench-line);
+    background: var(--vscode-editor-background);
+}
+
+.ku-page-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.ku-page-tabs .ku-page-tab {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 5px 5px 0 0;
+    color: var(--vscode-descriptionForeground);
+    font-size: 13px;
+    font-weight: 400;
+    transition: color .12s ease, background-color .12s ease;
+}
+
+.ku-page-tabs .ku-page-tab:hover {
+    color: var(--vscode-foreground);
+    background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent);
+}
+
+.ku-workbench .ku-page-tabs .ku-page-tab[aria-selected="true"] {
+    color: var(--vscode-foreground);
+    background: transparent;
+    font-weight: 600;
+}
+
+.ku-page-tabs .ku-page-tab[aria-selected="true"]::after {
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: var(--vscode-focusBorder, #007acc);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
+}
+
+@media (max-width: 620px) {
+    .ku-page-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px;
+        overflow: visible;
+    }
+
+    .ku-page-tabs .ku-page-tab {
+        height: 34px;
+        padding: 0 4px;
+        font-size: 12px;
+    }
+
+    .ku-page-tabs .ku-page-tab .ku-nav-label {
+        text-align: center;
+        line-height: 1.15;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
+.ku-page-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ku-gap, 12px);
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    outline: none;
+}
+
+.ku-page-panel > * {
+    min-width: 0;
+}
+
+.ku-page-panel:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
 }
 
 .ku-workbench-section {
@@ -79,6 +220,12 @@
 
 .ku-workbench .ku-nav-item:focus-visible {
     outline-offset: -2px;
+}
+
+body.vscode-light .ku-memory-card,
+body.vscode-light .settings-overview,
+body.vscode-light .ku-flash .ku-workbench .ku-workbench-section {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 12px 26px -30px rgba(0, 0, 0, .22);
 }
 
 @media (max-width: 720px) {

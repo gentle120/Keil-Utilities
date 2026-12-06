@@ -99,9 +99,13 @@ test('contributes native project and build trees with localized menus and task t
     const operations = ['createFolder', 'createFile', 'addFolder', 'addFiles'];
     const sourceMenus = menus['view/item/context'].filter(entry =>
         operations.some(action => entry.command === `keilUtility.${action}`) && !entry.group.startsWith('inline'));
-    const directoryMenus = sourceMenus.filter(entry =>
-        entry.when === 'view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected)?$/');
+    const menusForSourceContext = context => sourceMenus.filter(entry =>
+        entry.when.startsWith('view == keilUtility.activeProject && viewItem =~ /') &&
+        new RegExp(entry.when.split('/')[1]).test(context));
+    const directoryMenus = menusForSourceContext('sourceDirectory');
     assert.deepEqual(directoryMenus.map(entry => entry.command), operations.map(action => `keilUtility.${action}`));
+    assert.deepEqual(menusForSourceContext('activeTarget').map(entry => entry.command),
+        operations.map(action => `keilUtility.${action}`), 'the target row offers all root source operations');
     const groupMenus = sourceMenus.filter(entry => !directoryMenus.includes(entry));
     assert.deepEqual(groupMenus.map(entry => entry.command), ['keilUtility.createFile', 'keilUtility.addFiles', 'keilUtility.addFolder']);
     for (const entry of groupMenus) {
@@ -168,7 +172,7 @@ test('keeps one Build and Flash shortcut in the project toolbar without duplicat
     ]);
     assert(!commands.some(entry => /keilUtility\.(?:configureProbe|liveWatch|rtt)$/.test(entry.command)));
     for (const [command, icon, enablement] of [
-        ['build', 'tools', 'canBuild'], ['flash', 'cloud-download', 'canFlash'], ['debug', 'debug-alt', 'canDebug'],
+        ['build', 'tools', 'hasProject'], ['flash', 'cloud-download', 'canFlash'], ['debug', 'debug-alt', 'canDebug'],
         ['attach', 'plug', 'canDebug'], ['clean', 'clear-all', 'canBuild']
     ]) {
         const contribution = commands.find(entry => entry.command === `keilUtility.${command}`);
@@ -1305,6 +1309,14 @@ test('saves compiler and output settings together and preserves the other target
     }), { name: 'Error', message: 'Keil project files changed after they were loaded.' });
 });
 
+test('accepts forward-slash output directories without dropping the executable name', () => {
+    const { keilOutputName } = require('../out/src/KeilProjectDocument');
+    assert.equal(keilOutputName({ directory: 'Objects/', name: 'Demo' }), 'Demo');
+    assert.equal(keilOutputName({ directory: 'Objects\\', name: 'Demo' }), 'Demo');
+    assert.equal(keilOutputName({ directory: 'Objects', name: 'Demo' }), '');
+    assert.equal(keilOutputName({ directory: '', name: 'Demo' }), 'Demo');
+});
+
 test('reads the chosen ARM target device and debug artifact from its output settings', async () => {
     const { parseKeilProject } = require('../out/src/KeilProjectDocument');
     const location = path.resolve('Demo Folder', 'board.uvprojx');
@@ -1466,7 +1478,7 @@ test('creates an OpenOCD Cortex-Debug launch for the selected executable and con
     }), {
         name: 'Keil Utility: Release', type: 'cortex-debug', request: 'launch',
         cwd: 'D:/Keil Project', executable: 'D:/Keil Project/Objects/board.axf',
-        servertype: 'openocd', configFiles: ['D:/OpenOCD/board.cfg']
+        servertype: 'openocd', configFiles: ['D:/OpenOCD/board.cfg'], breakAfterReset: true
     });
 });
 

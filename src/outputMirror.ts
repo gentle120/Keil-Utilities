@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import { constants, lstatSync, readdirSync, realpathSync, statSync } from 'fs';
-import { copyFile, lstat, mkdir, realpath, rename, rm, stat } from 'fs/promises';
+import { copyFile, lstat, mkdir, readdir, realpath, rename, rm, stat } from 'fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'path';
 import * as vscode from 'vscode';
 import { keilPathKey, type KeilProjectDocument, type KeilTarget } from './KeilProjectDocument';
@@ -86,9 +86,32 @@ async function isRegularMirrorFile(project: KeilProjectDocument, path: string): 
 /** Legacy mirror folders can be browsed, but only an exact copy in the owned folder is eligible for Flash. */
 export async function readMirroredElf(project: KeilProjectDocument, target: KeilTarget,
     source: FirmwareFile): Promise<FirmwareFile | undefined> {
+    if (!target.executable || keilPathKey(target.executable) !== keilPathKey(source.path)) return;
+    return readMatchingElf(project, target, source);
+}
+
+async function missingNativeImage(path: string): Promise<boolean> {
+    return lstat(path).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+}
+
+/** The last mirrored build can survive removal of the native output directory. */
+export async function readRetainedMirrorElf(project: KeilProjectDocument, target: KeilTarget): Promise<FirmwareFile | undefined> {
     const path = mirroredElfPath(project, target);
-    if (!path || !target.executable || keilPathKey(target.executable) !== keilPathKey(source.path)) return;
-    if (!await isRegularMirrorFile(project, path)) return;
+    const executable = target.executable;
+    if (!path || !executable || !await missingNativeImage(executable)) return;
+    const axf = join(dirname(path), basename(executable));
+    if (!await isRegularMirrorFile(project, axf)) return;
+    const key = await resolvedPathKey(axf);
+    if (!key || (await configuredExecutableKeys(project)).has(key)) return;
+    const source = await readFirmware(axf);
+    const elf = source && await readMatchingElf(project, target, source);
+    if (elf && await missingNativeImage(executable) && await isRegularMirrorFile(project, axf)) return elf;
+}
+
+async function readMatchingElf(project: KeilProjectDocument, target: KeilTarget,
+    source: FirmwareFile): Promise<FirmwareFile | undefined> {
+    const path = mirroredElfPath(project, target);
+    if (!path || !await isRegularMirrorFile(project, path)) return;
     const key = await resolvedPathKey(path);
     if (!key || (await configuredExecutableKeys(project)).has(key)) return;
     const elf = await readFirmware(path);
@@ -154,6 +177,7 @@ export interface MirrorResult {
     directory: string;
     copied: string[];
     failures: string[];
+    warnings?: string[];
     skippedAlias?: true;
 }
 
@@ -211,10 +235,30 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
     if (elf && verifiedAxf && executable && keilPathKey(executable) === keilPathKey(verifiedAxf.path)) {
         jobs.push({ source: executable, name: basename(elf), verified: verifiedAxf });
     }
+    // Several Keil folders can contain the same artifact name (for example a
+    // legacy linker listing beside the executable). Pick one deterministic
+    // source instead of silently overwriting the first copy.
+    const executableDirectory = executable ? keilPathKey(dirname(executable)) : undefined;
+    const unique = new Map<string, { source: string; name: string; verified?: FirmwareFile }>();
+    for (const job of jobs) {
+        const nameKey = process.platform === 'win32' ? job.name.toLowerCase() : job.name;
+        const previous = unique.get(nameKey);
+        if (!previous) {
+            unique.set(nameKey, job);
+            continue;
+        }
+        const score = (candidate: typeof job) => candidate.verified ? 0
+            : executableDirectory && keilPathKey(dirname(candidate.source)) === executableDirectory ? 1 : 2;
+        const keep = score(job) < score(previous) ? job : previous;
+        const drop = keep === job ? previous : job;
+        unique.set(nameKey, keep);
+        (result.warnings ??= []).push(`${drop.name}: duplicate artifact from ${drop.source} ignored`);
+    }
+    const selected = [...unique.values()];
     const { copied, failures } = result;
     let writable: string | undefined;
     let claimed: Set<string> | undefined;
-    for (const { source, name, verified } of jobs) {
+    for (const { source, name, verified } of selected) {
         const destination = join(directory, name);
         if (keilPathKey(source) === keilPathKey(destination)) continue;
         try {
@@ -250,6 +294,22 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
             }
         } catch (error) {
             failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    // A successful build should not leave a previous output name visible and
+    // openable forever. Only prune after every selected artifact copied.
+    if (writable && copied.length > 0 && failures.length === 0) {
+        const current = new Set(copied.map(path => keilPathKey(path)));
+        const configured = claimed ?? await configuredExecutableKeys(project);
+        const entries = await readdir(writable, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+            if (!entry.isFile() || entry.isSymbolicLink() || !mirrored.has(extname(entry.name).toLowerCase())) continue;
+            const path = join(writable, entry.name);
+            const key = keilPathKey(path);
+            if (current.has(key) || configured.has(key) || isConfiguredExecutable(project, path)) continue;
+            await rm(path, { force: true }).catch(error => {
+                (result.warnings ??= []).push(`${entry.name}: stale artifact could not be removed (${error instanceof Error ? error.message : String(error)})`);
+            });
         }
     }
     return result;

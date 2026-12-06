@@ -12,7 +12,7 @@ export type Tone = 'ok' | 'warn' | 'err' | 'busy' | 'muted';
 
 export function card(title: string, ...children: unknown[]): TemplateResult {
     return html`
-        <section class="ku-card">
+        <section class="ku-card ku-report-card">
             <h2 class="ku-card-title">${title}</h2>
             ${children}
         </section>

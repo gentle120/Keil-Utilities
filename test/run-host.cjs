@@ -4,6 +4,8 @@ const path = require('node:path');
 const { runTests } = require('@vscode/test-electron');
 
 async function main() {
+    // DSH launches commands with ELECTRON_RUN_AS_NODE=1; VS Code must start as Electron.
+    delete process.env.ELECTRON_RUN_AS_NODE;
     const root = path.resolve(__dirname, '..');
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-utility-host-'));
     const profile = path.join(temporary, 'profile');

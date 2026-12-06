@@ -12,6 +12,7 @@ type Settings = Extract<ProjectEdit, { kind: 'settings' }>;
 export type SettingsSection = 'includePath' | 'paths' | 'memory';
 
 export class TargetSettingsConflict extends Error {}
+export class TargetSettingsBusy extends Error {}
 interface SettingsSource {
     loaded(): { snapshot: ProjectSnapshot; target: KeilTarget };
     advanceSnapshot(snapshot: ProjectSnapshot): void;
@@ -22,9 +23,14 @@ const panels = new Map<string, {
     panel: vscode.WebviewPanel;
     projectKey: string;
     targetName: string;
+    hasDraft(): boolean;
     changed(snapshot?: ProjectSnapshot, mutedFrom?: ProjectSnapshot): void;
     focus(section: SettingsSection): void;
 }>();
+
+export function hasUnsavedBuildSettings(projectPath: string, targetName: string): boolean {
+    return panels.get(`${keilPathKey(projectPath)}\0${targetName}`)?.hasDraft() ?? false;
+}
 
 function fields(input: unknown, names: string[]): Record<string, string> | undefined {
     if (!input || typeof input !== 'object') return;
@@ -72,6 +78,8 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
     let browsing = false;
     let ready = false;
     let disposed = false;
+    let dirty = false;
+    let draftVersion = 0;
     let latest: ProjectSnapshot | undefined = snapshot;
     let needsSync = false;
     let deferred: object[] = [];
@@ -178,7 +186,14 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             deliverChange();
             return;
         }
-        if (!ready) return;
+        if (!ready || disposed) return;
+        if (message?.action === 'draftState') {
+            if (typeof message.dirty === 'boolean') {
+                dirty = message.dirty;
+                draftVersion++;
+            }
+            return;
+        }
         if (message?.action === 'previewPaths') {
             await previewPaths(message);
             return;
@@ -188,7 +203,7 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             // rejected because another Keil operation owns the host.  The
             // webview clears its pending state when it receives this result.
             if (message?.action === 'save' || message?.action === 'reload') {
-                post({ type: 'result', label: t('settingsBusy') });
+                post({ type: 'result', label: t('settingsBusy'), ...(message.action === 'save' && { retry: true }) });
             }
             return;
         }
@@ -220,6 +235,7 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             }
         } else if (message?.action === 'save') {
             busy = true;
+            const submittedDraft = draftVersion;
             try {
                 const { snapshot: loaded, target } = source.loaded();
                 if (latest !== loaded) throw new TargetSettingsConflict(t('settingsChanged'));
@@ -250,11 +266,13 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
                     edit.native = message.native;
                 }
                 await source.save(edit);
+                if (draftVersion === submittedDraft) dirty = false;
                 post({ type: 'result', label: t('settingsSaved'), success: true, settings: loadedSettings() });
             } catch (error) {
                 const label = error instanceof InvalidNativeOption ? t('nativeOptionInvalid') :
                     error instanceof Error ? error.message : t('invalidSettings');
-                post({ type: 'result', label, conflict: error instanceof TargetSettingsConflict });
+                post({ type: 'result', label, conflict: error instanceof TargetSettingsConflict,
+                    ...(error instanceof TargetSettingsBusy && { retry: true }) });
             } finally {
                 busy = false;
                 deliverChange();
@@ -276,6 +294,7 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
     });
     panels.set(key, {
         panel, projectKey, targetName: initialTarget.name,
+        hasDraft: () => dirty,
         changed(next, mutedFrom) {
             if (next === latest) return;
             const loaded = source.loaded().snapshot;

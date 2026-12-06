@@ -174,6 +174,28 @@ test('a valid launch.json without configurations gains one array without losing 
     assert.equal(document.configurations.length, 1);
 });
 
+for (const [label, initial] of [
+    ['zero bytes', ''],
+    ['whitespace', ' \t\r\n\t'],
+    ['BOM only', '\uFEFF'],
+    ['a line comment without a final newline', '// Keep this note'],
+    ['UTF-8 BOM and CRLF comments', '\uFEFF// Keep this note\r\n/* and this one */\r\n']
+]) {
+    test(`initializes launch.json with ${label}`, async t => {
+        const f = await fixture(t, initial);
+        await f.export();
+        assert.equal(f.messages.at(-1), translate('debugExported', f.launch));
+        const { text, document } = await f.read();
+        assert(text.startsWith(initial), 'preserve the existing BOM, whitespace and comments');
+        if (initial.includes('\r\n')) {
+            assert(!/(?<!\r)\n/.test(text), 'use the existing CRLF line endings');
+        }
+        assert.equal(document.version, '0.2.0');
+        assert.deepEqual(document.configurations.map(entry => entry.name), ['Keil Utility: Debug Board (launch)']);
+        assert.deepEqual(await fs.readdir(f.directory), ['launch.json']);
+    });
+}
+
 test('suggests a unique target-and-request name and refuses an explicitly duplicated name', async t => {
     const initial = JSON.stringify({ version: '0.2.0', configurations: [
         { name: 'Keil Utility: Debug Board (launch)', type: 'node' },
@@ -204,7 +226,7 @@ test('cancelling the name prompt creates no launch.json or .vscode directory', a
     assert.deepEqual(f.messages, []);
 });
 
-for (const initial of ['{', '[]', '// empty', '{"configurations":{}}',
+for (const initial of ['{', '[]', '/* unterminated comment', '// comment\n;', '{"configurations":{}}',
     '{"configurations":[],"configurations":[]}']) {
     test(`refuses an invalid launch document without changing its bytes: ${initial}`, async t => {
         const f = await fixture(t, initial);

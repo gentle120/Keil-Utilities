@@ -4,9 +4,9 @@ import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { isOutputMirrorDirectory, mirrorArtifacts, mirrorDirectory, mirroredElfPath, outputMirrorEnabled,
-    readMirroredElf, type MirrorResult } from '../outputMirror';
+    readMirroredElf, readRetainedMirrorElf, type MirrorResult } from '../outputMirror';
 import { buildArtifacts, ensureElfArtifact, fingerprintFirmware, FirmwareFile, FirmwareHistory, FirmwareProvenance,
-    generatedElfPath, outputDirectory, readFirmware, sameFirmware, targetFirmware } from '../artifacts';
+    generatedElfPath, legacyTargetHex, outputDirectory, readFirmware, sameFirmware, targetFirmware } from '../artifacts';
 import { detectChip } from '../chipDetect';
 import type { BuildFlashMessage, BuildFlashState } from '../flashState';
 import { registerBuildTasks, TaskExecution } from '../buildTasks';
@@ -19,9 +19,11 @@ import { MapDocumentProvider } from '../mapProvider';
 import { publishBuildDiagnostics, publishBuildReport } from '../buildDiagnostics';
 import { exportCompilationDatabase, UnsupportedSingleFileCompile } from '../buildWorkflows';
 import { compilationDatabaseMode } from '../compileCommands';
-import { configureFlashEditorDebug, configureTargetDebug, debugEditorExecutable, exportTargetDebugProfile, isCortexDebugServer,
-    readTargetDebugConfiguration, readTargetDebugStatus, setSvdResolver, startTargetDebug, startTargetDebugQuick, TargetDebugStatus } from '../cortexDebug';
+import { configureFlashEditorDebug, configureTargetDebug, debugEditorExecutable, debugElfCommand, exportTargetDebugProfile, isCortexDebugServer,
+    prepareEditorOpenOcdLaunch, readTargetDebugConfiguration, readTargetDebugStatus, resolveEditorDebugElf, setSvdResolver,
+    startTargetDebug, startTargetDebugQuick, TargetDebugStatus } from '../cortexDebug';
 import { PackService } from '../cmsisPacks';
+import { projectPackRoots, workspacePackRoots } from '../packRoots';
 import { BuildHistoryStore, buildHistoryItems } from '../features/buildHistory';
 import { resolveCmsisProjectConfiguration } from '../cmsisIntellisense';
 import { CppTarget, KeilCppProvider } from '../cppProvider';
@@ -48,10 +50,11 @@ import { buildEnvelope, formatEnvelope } from '../errors/errorEnvelope';
 import { UserError } from '../errors/userError';
 import { FlashProbe, FlashProfile, matchingProbe, probeChangedExitCode, PyOcdExecutionError } from '../flashProbes';
 import { diagnoseEnvironment, EnvironmentDiagnostic } from '../environmentDiagnostics';
-import { prepareImport, PreparedWorkspace } from '../importPreview';
+import { prepareImport, PreparedWorkspace, pruneImportsForRemovedFolders,
+    shouldOfferWorkspaceSwitch } from '../importPreview';
 import { browsePaths, targetConfiguration } from '../intellisense';
 import type { EditorEnvironment } from '../intellisense';
-import { listKeilCompilers, readKeilInstallation, toolchainEnvironment } from '../keilInstallation';
+import { KeilInstallation, legacyFlashDriverPath, listKeilCompilers, readKeilInstallation, toolchainEnvironment } from '../keilInstallation';
 import { incrementalBuildCompiler } from '../incrementalBuildCompiler';
 import { queryArmccCompilerDefines } from '../armccMacros';
 import { isSelectedCompiler } from '../compilerSelection';
@@ -66,14 +69,14 @@ import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImport
     sourceGroupStartDirectory } from '../projectCommands';
 import { assertProjectSnapshot, disableBuildSound, editProject, ProjectConflict, ProjectSnapshot, readProjectSnapshot,
     createProjectTarget, deleteProjectTarget, selectProjectTarget, watchProject } from '../projectFiles';
-import { forgetRemovedProjectFolders, planProjectFolders, projectFolderContains, projectSourceRoot } from '../projectRoots';
+import { exclusiveProjectFolders, forgetRemovedProjectFolders, planProjectFolders, projectFolderContains, projectSourceRoot } from '../projectRoots';
 import { createGroupSourceFile, createSourceGroupDirectory, SourceCreationError, sourceDirectoryEdit, sourceFilesEdit,
     sourceGroupChoices, unregisteredSourceFiles } from '../sourceFileCreation';
 import { inspectSourceOptions } from '../sourceOptions';
 import { changeSourceOnDisk, SourceOperationError } from '../sourceOperations';
 import { SourceOptionsView } from '../sourceOptionsView';
 import { languageFromState, TextKey, translate } from '../strings';
-import { notifyTargetSettings, SettingsSection, showTargetSettings, TargetSettingsConflict } from '../targetSettings';
+import { hasUnsavedBuildSettings, notifyTargetSettings, SettingsSection, showTargetSettings, TargetSettingsBusy, TargetSettingsConflict } from '../targetSettings';
 import { openUv4, runUv4, uv4Succeeded } from '../uv4';
 import { WorkbenchViews } from '../workbenchViews';
 import { discoverKeilProjects, importPath, isKeilWorkspace, KeilDiscoveryCache,
@@ -120,6 +123,7 @@ interface EditorFlashOperation {
 interface PublishedFirmware {
     raw?: FirmwareFile;
     elf?: FirmwareFile;
+    hex?: FirmwareFile;
     paths: ReadonlySet<string>;
 }
 
@@ -203,6 +207,8 @@ export class ExtensionHost {
     let flashStatus: Status = { kind: 'ready' };
     let debugStatus: Status = { kind: 'ready' };
     let flashDetail: string | undefined;
+    let legacyFlashLog: BoundedText | undefined;
+    let legacyCompilerImage: FirmwareFile | undefined;
     let inventory: { key: string; scanning?: boolean; probes?: FlashProbe[]; error?: string } | undefined;
     let editorInventory: { key: string; scanning?: boolean; probes?: ProbeInventoryEntry[]; error?: string } | undefined;
     const editorFlashSessions = new Map<string, EditorFlashSession>();
@@ -223,7 +229,7 @@ export class ExtensionHost {
     let rawBuildLog = '';
     let artifacts: string[] = [];
     let firmware: FirmwareFile | undefined;
-    let editorFirmware: FirmwareFile | undefined;
+    let editorFirmware: (FirmwareFile & { retained?: true }) | undefined;
     const firmwareHistory = new FirmwareHistory();
     const buildPublications = new WeakMap<KeilTarget, BuildPublication>();
     const projectFingerprints = new WeakMap<ProjectSnapshot['project'], string>();
@@ -267,7 +273,7 @@ export class ExtensionHost {
         windows, output, extensionId: context.extension.id, installSetting,
         isDisposed: () => disposed,
         uv4: () => uv4,
-        setUv4: value => { uv4 = value; },
+        setUv4: value => { uv4 = value; legacyDownloaderInstallation = undefined; },
         syncCpp: () => syncCpp(),
         t
     });
@@ -276,7 +282,9 @@ export class ExtensionHost {
         if (disposed) return;
         packService?.dispose();
         const packs = new PackService({
-            configured: vscode.workspace.getConfiguration('keilUtility').get<string[]>('cmsisPackRoots', []),
+            configured: workspacePackRoots(
+                vscode.workspace.getConfiguration('keilUtility').get<unknown>('cmsisPackRoots', []),
+                vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? []),
             keilInstall: uv4 ? dirname(dirname(uv4)) : undefined,
             svdCacheDirectory: join(context.globalStorageUri.fsPath, 'cmsis-svd')
         });
@@ -404,11 +412,20 @@ export class ExtensionHost {
             : mirroredElfPath(selected.project, selected.target);
     }
 
-    async function readEditorTargetFirmware(entry: ProjectSnapshot, target: KeilTarget): Promise<FirmwareFile | undefined> {
+    async function readEditorTargetFirmware(entry: ProjectSnapshot, target: KeilTarget):
+        Promise<(FirmwareFile & { retained?: true }) | undefined> {
         const path = editorTargetFirmwarePath({ project: entry.project, target });
         if (!path) return;
         const native = await readFirmware(target.executable);
-        if (!native || native.path === path) return native;
+        if (!native) {
+            const retained = await readRetainedMirrorElf(entry.project, target);
+            if (retained && firmwareHistory.provenance(firmwareOwner(entry, target), retained) !== 'old') {
+                try { await assertArmElf(retained.path); } catch { return; }
+                return { ...retained, retained: true };
+            }
+            return;
+        }
+        if (native.path === path) return native;
         if (firmwareHistory.provenance(firmwareOwner(entry, target), native) === 'old') return;
         return readMirroredElf(entry.project, target, native);
     }
@@ -541,6 +558,15 @@ export class ExtensionHost {
     function resetFlashStatus() {
         flashStatus = { kind: 'ready' };
         flashDetail = undefined;
+        legacyFlashLog = undefined;
+    }
+
+    function withoutBackendSpecificFields(profile: FlashProfile): FlashProfile {
+        const common = { probe: profile.probe, transport: profile.transport, speed: profile.speed };
+        if (profile.backend === 'uv4') return { backend: 'uv4' };
+        if (profile.backend === 'pyocd') return { backend: 'pyocd', ...common, ...(profile.target && { target: profile.target }) };
+        if (profile.backend === 'jlink') return { backend: 'jlink', ...common };
+        return { backend: 'openocd', ...common };
     }
 
     async function storeFlashProfile(entry: ProjectSnapshot, target: KeilTarget, next: FlashProfile) {
@@ -548,7 +574,8 @@ export class ExtensionHost {
         const key = flashKey(entry.project.path, target);
         const previous = flashProfile({ project: entry.project, target });
         const previousSaved = flashProfiles.get(key);
-        const saved = { ...next, targetIdentity: flashTargetIdentity(target) };
+        const normalized = previous.backend === next.backend ? next : withoutBackendSpecificFields(next);
+        const saved = { ...normalized, targetIdentity: flashTargetIdentity(target) };
         flashProfiles.set(key, saved);
         try {
             await store.update('flashProfiles', [...flashProfiles]);
@@ -768,30 +795,64 @@ export class ExtensionHost {
         return pending;
     }
 
+    let legacyDownloaderInstallation: { executable: string; pending: boolean; installation?: KeilInstallation } | undefined;
+    function legacyDownloaderReason(target: KeilTarget, installation?: KeilInstallation): string | undefined {
+        if (target.externalFlash) return t('flashExternalTool');
+        if (!target.legacyFlashDriver) return t('flashLegacyDriverRequired');
+        if (!installation || !legacyFlashDriverPath(installation, target)) {
+            return t('flashLegacyDriverMissing', target.legacyFlashDriver);
+        }
+    }
+
+    function legacyDownloaderReadiness(target: KeilTarget): string | undefined {
+        if (target.externalFlash || !target.legacyFlashDriver || !uv4) return legacyDownloaderReason(target);
+        if (legacyDownloaderInstallation?.executable !== uv4) {
+            const cached = legacyDownloaderInstallation = { executable: uv4, pending: true };
+            void readKeilInstallation(uv4).then(installation => {
+                if (legacyDownloaderInstallation === cached) legacyDownloaderInstallation.installation = installation;
+            }, logError).finally(() => {
+                if (disposed || legacyDownloaderInstallation !== cached) return;
+                legacyDownloaderInstallation.pending = false;
+                update();
+            });
+        }
+        return legacyDownloaderInstallation.pending ? t('flashToolChecking')
+            : legacyDownloaderReason(target, legacyDownloaderInstallation.installation);
+    }
+
+    function legacyOutputShared(project: ProjectSnapshot['project'], target: KeilTarget,
+        hex: FirmwareFile, program: FirmwareFile): boolean {
+        const paths = new Set([keilPathKey(hex.path), keilPathKey(program.path)]);
+        return project.targets.some(other => other !== target &&
+            [legacyTargetHex(project, other), other.executable ?? targetFirmware(project, other)]
+                .some(file => !!file && paths.has(keilPathKey(file))));
+    }
+
     function buildFlashState(editor = false): BuildFlashState {
         const selected = current();
-        const session = editor ? editorFlashSession(selected) : undefined;
+        const target = selected?.target;
+        const legacy = target?.product === 'C51' || target?.product === 'C251';
+        const session = editor && !legacy ? editorFlashSession(selected) : undefined;
         const supported = !!selected && isCortexTarget(selected.target);
         const manualPath = session?.manualPath;
-        const savedProfile = editor ? editorFlashProfile(selected) : flashProfile(selected);
-        const targetImagePath = editor ? editorTargetFirmwarePath(selected)
+        const savedProfile = editor && !legacy ? editorFlashProfile(selected) : flashProfile(selected);
+        const targetImagePath = legacy && selected ? legacyTargetHex(selected.project, selected.target) : editor ? editorTargetFirmwarePath(selected)
             : selected && targetFirmware(selected.project, selected.target, savedProfile.backend);
         const suggestedConfig = editor && targetImagePath && !manualPath && savedProfile.backend === 'openocd'
             && !savedProfile.targetConfig && !savedProfile.configFiles?.length
             ? suggestOpenOcdTargetConfig(selected?.target.device, savedProfile) : undefined;
         const profile: FlashProfile = suggestedConfig
             ? { ...savedProfile, targetConfig: suggestedConfig, targetConfigSource: 'installation' } : savedProfile;
-        const backends = editor ? supported ? [...editorFlashBackends] : [] : selected ? flashBackends(selected.target) : [];
+        const backends = editor && !legacy ? supported ? [...editorFlashBackends] : [] : selected ? flashBackends(selected.target) : [];
         const pyocd = profile.backend === 'pyocd';
         const idle = !projectBusy();
         const block = operationBlock();
         const buildBlock = buildBlockReason(block);
         const installRecovery = windows && !block && !uv4
             ? { action: 'configureInstallation', label: t('keilSelectDirectory') } as const : undefined;
-        const flashBlock = !backends.length ? t(editor ? 'cortexOnly' : 'windowsOnlyShort')
+        const flashBlock = !backends.length ? t(editor && !legacy ? 'cortexOnly' : 'windowsOnlyShort')
             : block ?? (debugSessions.size ? t('probeInUse') : undefined);
         const nativeNeedsUv4 = profile.backend === 'uv4' && !uv4;
-        const target = selected?.target;
         const debugTarget = selected && isCortexTarget(selected.target) ? selected : undefined;
         const launch = !editor && debugTarget && readTargetDebugStatus(debugTarget.project, debugTarget.target, 'launch', context.workspaceState, artifacts, t);
         const attach = !editor && debugTarget && readTargetDebugStatus(debugTarget.project, debugTarget.target, 'attach', context.workspaceState, artifacts, t);
@@ -804,35 +865,50 @@ export class ExtensionHost {
         const probeNote = scan?.scanning ? t('flashScanningProbes') : scan?.error ??
             (probes ? probes.length ? undefined : t('flashNoProbes') : t('flashScanRequired'));
         const imagePath = manualPath ?? targetImagePath;
-        const canPublishEditorFirmware = !editor || targetImagePath === target?.executable || outputMirrorEnabled();
-        const pathIssue = profile.backend !== 'uv4' ? (!isPyOcdImage(imagePath) ? t('flashUnsupportedImage') : undefined)
+        const canPublishEditorFirmware = legacy || !editor || targetImagePath === target?.executable || outputMirrorEnabled();
+        const pathIssue = legacy ? (!imagePath ? t('flashLegacyHexRequired') : undefined)
+            : profile.backend !== 'uv4' ? (!isPyOcdImage(imagePath) ? t('flashUnsupportedImage') : undefined)
             : target?.externalFlash ? t('flashExternalTool') : !imagePath ? t('flashExecutableRequired') : undefined;
         const nativeIssue = profile.backend === 'openocd' || profile.backend === 'jlink'
             ? nativeFlashConfigurationIssue(profile) : undefined;
         const chipIssue = pyocd && !pyOcdTargetId(profile.target) ? t('flashInvalidChip')
             : nativeIssue && (!editor || nativeIssue !== 'probe') ? nativeFlashReason(profile, t) : undefined;
         const knownEditorProbe = editorScan?.probes?.some(item => item.id === profile.probe);
-        const probeIssue = editor
+        const probeIssue = editor && !legacy
             ? !profile.probe ? t('flashChooseProgrammingProbe')
                 : nativeIssue === 'probe' ? nativeFlashReason(profile, t)
                 : !probe && (pyocd || knownEditorProbe) ? probeNote ?? t('flashProbeUnavailable') : undefined
             : pyocd && !probe ? probeNote ?? t(profile.probe ? 'flashProbeUnavailable' : 'flashChooseProbe') : undefined;
         const tool = selected ? nativeToolReadiness(profile) : undefined;
         const toolIssue = tool?.checking ? t('flashToolChecking') : tool?.reason;
-        const backendIssue = nativeNeedsUv4 ? t('keilNotDetected') : toolIssue;
+        const legacyIssue = legacy && !nativeNeedsUv4 ? legacyDownloaderReadiness(target) : undefined;
+        const backendIssue = nativeNeedsUv4 ? t('keilNotDetected') : legacyIssue ?? toolIssue;
         const configBlock = backendIssue ?? pathIssue ?? chipIssue ?? probeIssue;
         const connectionRecovery = editor && !flashBlock
             ? tool?.reason ? 'tool' : tool?.checking ? undefined
                 : probeIssue ? 'probe' : chipIssue ? 'configuration' : undefined
             : undefined;
-        const observedImage = editor ? editorFirmware : firmware;
+        const observedImage = editor && !legacy ? editorFirmware : firmware;
         const image = observedImage && imagePath && keilPathKey(observedImage.path) === keilPathKey(imagePath) ? observedImage : undefined;
         // A failed build may leave an older artifact on disk. Treat that as
         // "needs build" too, otherwise the UI can present stale firmware as ready.
         const buildFailed = buildStatus.kind === 'failed' || (report?.hasTotals === true && report.errors > 0);
-        const needsBuild = !image || (!manualPath && buildFailed);
-        const firmwareReason = pathIssue ?? (needsBuild ? t(manualPath ? 'flashManualFirmwareMissing' : 'flashBuildFirst') : undefined);
+        const legacyProgramPath = legacy && selected ? targetFirmware(selected.project, selected.target) : undefined;
+        const legacyProgram = legacyProgramPath && legacyCompilerImage &&
+            keilPathKey(legacyProgramPath) === keilPathKey(legacyCompilerImage.path) ? legacyCompilerImage : undefined;
+        const legacyOwner = selected && snapshot ? firmwareOwner(snapshot, selected.target) : undefined;
+        const legacyShared = legacy && selected && image && legacyProgram && legacyOwner &&
+            legacyOutputShared(selected.project, selected.target, image, legacyProgram)
+            && [image, legacyProgram].some(file => firmwareHistory.provenance(legacyOwner, file) !== 'recent');
+        const legacyFirmwareIssue = legacy && image
+            ? !legacyProgram ? t('flashLegacyProgramMissing') : legacyShared ? t('flashLegacySharedOutput') : undefined
+            : undefined;
+        const needsBuild = !image || !!legacyFirmwareIssue || (!manualPath && buildFailed);
+        const firmwareReason = pathIssue ?? (needsBuild
+            ? legacyFirmwareIssue ?? t(legacy ? 'flashLegacyHexMissing' : manualPath ? 'flashManualFirmwareMissing' : 'flashBuildFirst') : undefined);
         const flashRecovery = flashBlock ? undefined : nativeNeedsUv4 ? installRecovery
+            : legacy && (legacyIssue !== undefined && legacyIssue !== t('flashToolChecking') || pathIssue)
+                ? { action: 'openKeil', label: t('openKeil') } as const
             : tool?.reason ? { action: 'installFlashTool', label: t('installFlashTool') } as const
             : tool?.checking ? undefined
             : configBlock ? profile.backend !== 'uv4' ? { action: 'flashDetails', label: t('operationFlashDetails') } as const : undefined
@@ -854,11 +930,11 @@ export class ExtensionHost {
             style: 'unit', unit: 'second', maximumFractionDigits: 1
         }).format(attempt.elapsed / 1000);
         const artifact = (path: string) => ({ path, name: basename(path) });
-        const status = editor ? session?.status ?? { kind: 'ready' as const } : flashStatus;
+        const status = editor && !legacy ? session?.status ?? { kind: 'ready' as const } : flashStatus;
         return {
             language, revision, idle: idle && !broken, canSelectCompiler: canSelectCompiler(target),
-            detector: editor ? detectorView() : undefined,
-            editorDebug: editor && selected ? editorDebugView(selected, block) : undefined,
+            detector: editor && !legacy ? detectorView() : undefined,
+            editorDebug: editor && selected && !legacy ? editorDebugView(selected, block) : undefined,
             operation: activeOperation && !activeOperation.handedOff ? {
                 label: statusText({ kind: activeOperation.controller.signal.aborted ? 'cancelling' : 'running',
                     action: activeOperation.action }),
@@ -887,23 +963,27 @@ export class ExtensionHost {
                 badge: hasCounts && report?.errors ? { value: report.errors, tooltip: `${report.errors} ${t('errorCount')}` } : undefined
             },
             flash: {
-                kind: status.kind, label: statusText(status), detail: editor ? session?.detail : flashDetail, profile, backends,
-                log: session?.log?.toString(),
+                legacy, kind: status.kind, label: statusText(status),
+                detail: editor && !legacy ? session?.detail : flashDetail, profile, backends,
+                log: legacy ? legacyFlashLog?.toString() : session?.log?.toString(),
                 firmware: image && snapshot && target ? {
-                    ...artifact(image.path), provenance: manualPath ? 'unknown' : firmwareHistory.provenance(firmwareOwner(snapshot, target), image)
+                    ...artifact(image.path), provenance: manualPath ? 'unknown' :
+                        editor && !legacy && editorFirmware?.retained ? 'old' : firmwareHistory.provenance(firmwareOwner(snapshot, target), image)
                 } : manualPath ? { ...artifact(manualPath), provenance: 'unknown' } : undefined,
                 firmwareSource: editor ? manualPath ? 'manual' : 'target' : undefined,
                 targetFirmwarePath: editor ? targetImagePath : undefined,
                 selectedProbe: editor ? profile.probe : undefined,
-                probeSummary: probe?.name, connectionDetails: flashConnectionDetails(profile, t),
+                probeSummary: probe?.name, connectionDetails: legacy
+                    ? target.legacyFlashDriver ? [{ label: t('flashLegacyDriver'), value: target.legacyFlashDriver }] : []
+                    : flashConnectionDetails(profile, t),
                 connectionRecovery, targetConfigSuggested: !!suggestedConfig,
                 firmwareReason: selected ? firmwareReason : undefined,
                 probeReason: selected ? probeIssue : undefined,
-                canConfigure: !!selected && !flashBlock,
+                canConfigure: !!selected && !legacy && !flashBlock,
                 canScanProbes: editor ? supported && !flashBlock && !scan?.scanning : undefined,
                 canProgram: !!selected && !flashBlock && !configBlock && !needsBuild,
                 canBuildAndProgram: !!selected && !manualPath && !flashBlock && !buildBlock && !configBlock && canPublishEditorFirmware,
-                reason: idle ? flashBlock ?? backendIssue ?? (editor ? probeIssue : undefined) ?? chipIssue : undefined,
+                reason: idle ? flashBlock ?? backendIssue ?? (legacy ? pathIssue : editor ? probeIssue : undefined) ?? chipIssue : undefined,
                 recovery: flashRecovery,
                 probes: probes?.map(probe => ({ ...probe, ambiguous: !matchingProbe(probes, probe.id) })), probeNote,
                 probeScanning: !!scan?.scanning, probeScanError: scan?.error,
@@ -930,7 +1010,10 @@ export class ExtensionHost {
             const selected = current();
             const selectedKey = selected && keilPathKey(selected.project.path);
             const executable = uv4;
-            const installation = executable ? readKeilInstallation(executable).catch(logError) : undefined;
+            const installation = executable ? readKeilInstallation(executable).catch(error => {
+                logError(error);
+                return undefined;
+            }) : undefined;
             const adding = beforeAdd?.adding.map(folder => folder.fsPath);
             const indexed = [...projectIndex].sort(([, left], [, right]) => Number(right.imported) - Number(left.imported));
             const others = await Promise.all(indexed.map(async ([key, entry]) => {
@@ -961,27 +1044,10 @@ export class ExtensionHost {
                 return target.toolchain === 'AC5' ? { ...environment, armccHeader } : environment;
             };
             const configuredPackRoots = vscode.workspace.getConfiguration('keilUtility').get<unknown>('cmsisPackRoots', []);
-            const packRootsFor = (projectPath: string) => {
-                const projectRoot = dirname(projectPath);
-                const configured = Array.isArray(configuredPackRoots)
-                    ? configuredPackRoots.filter((value): value is string => typeof value === 'string' && !!value.trim())
-                        .map(value => value.trim())
-                        .map(value => isAbsolute(value) ? resolve(value) : resolve(projectRoot, value))
-                    : [];
-                const userPackBase = process.env.LOCALAPPDATA
-                    ?? (process.env.USERPROFILE ? join(process.env.USERPROFILE, 'AppData', 'Local') : undefined);
-                const detected = [
-                    process.env.CMSIS_PACK_ROOT,
-                    userPackBase && join(userPackBase, 'Arm', 'Packs'),
-                    ...(tools ? [tools.root, tools.iniDirectory].flatMap(base =>
-                        [join(base, 'ARM', 'PACK'), join(base, 'PACK')]) : [])
-                ].filter((value): value is string => !!value && isAbsolute(value)).map(value => resolve(value));
-                return [...new Map([...configured, ...detected].map(value => [keilPathKey(value), value])).values()];
-            };
             const rows = [...(selected && snapshot ? [{ ...selected, snapshot, configure: true }] : []), ...others.flat()];
             const targets = await Promise.all(rows.map(async current => {
                 const environments = new Map<string, EditorEnvironment>();
-                const roots = packRootsFor(current.project.path);
+                const roots = projectPackRoots(current.project.path, configuredPackRoots, tools);
                 const targetsToResolve = current.configure === false ? [current.target] : current.project.targets;
                 await Promise.all(targetsToResolve.map(async target => {
                     const base = baseToolsForTarget(target);
@@ -1066,13 +1132,15 @@ export class ExtensionHost {
         return result;
     }
 
-    function updateProjects(reconcile = true, focus?: string, preparedWorkspaces?: readonly PreparedWorkspace[]) {
+    function updateProjects(reconcile = true, focus?: string, preparedWorkspaces?: readonly PreparedWorkspace[],
+        allowRestart = true, closing?: string) {
         const scan = projectSync.then(async () => {
             for (;;) {
                 const seen = folderRevision;
                 const result = await scanProjects(preparedWorkspaces);
                 if (!disposed && seen !== folderRevision) continue;
-                const visible = result.projects.filter(path => !closed.has(keilPathKey(path)));
+                const visible = result.projects.filter(path => !closed.has(keilPathKey(path)) &&
+                    !detachedFolders.has(keilPathKey(projectSourceRoot(path))));
                 const activeKey = result.active && keilPathKey(result.active);
                 const active = visible.find(path => keilPathKey(path) === activeKey);
                 const discovered = { ...result, projects: visible, active, folderRevision: seen };
@@ -1113,7 +1181,7 @@ export class ExtensionHost {
                 if (snapshot && !visibleByKey.has(keilPathKey(snapshot.project.path))) {
                     await clearActiveProject();
                 }
-                const restarted = reconcile && await reconcileProjectFolders([], focus, seen, preparedWorkspaces);
+                const restarted = reconcile && await reconcileProjectFolders([], focus, seen, preparedWorkspaces, allowRestart, closing);
                 if (!restarted && !disposed && seen !== folderRevision) continue;
                 if (!restarted) void syncCpp();
                 update();
@@ -1129,17 +1197,20 @@ export class ExtensionHost {
         const entry = snapshot;
         const generation = ++artifactScan;
         if (!selected || !entry) return;
-        const path = targetFirmware(selected.project, selected.target, flashProfile(selected).backend);
+        const path = selected.target.product === 'ARM' ? targetFirmware(selected.project, selected.target, flashProfile(selected).backend)
+            : legacyTargetHex(selected.project, selected.target);
         const manual = editorFlashSession(selected)?.manualPath;
         const imageRead = readFirmware(path);
-        const [files, image, editorImage] = await Promise.all([
+        const [files, image, editorImage, compilerImage] = await Promise.all([
             buildArtifacts(selected.project, selected.target, storage.fsPath).catch(error => { logError(error); return []; }),
             imageRead,
-            manual ? readFirmware(manual) : readEditorTargetFirmware(entry, selected.target)
+            manual ? readFirmware(manual) : readEditorTargetFirmware(entry, selected.target),
+            selected.target.product !== 'ARM' ? readFirmware(targetFirmware(selected.project, selected.target)) : undefined
         ]);
         if (generation === artifactScan && !disposed) {
             artifacts = files;
             firmware = image;
+            legacyCompilerImage = compilerImage;
             editorFirmware = editorImage;
             update();
         }
@@ -1174,10 +1245,17 @@ export class ExtensionHost {
 
     async function settleProjectRefresh() {
         for (;;) {
+            if (projectRefreshRequested && !busy && !disposed) {
+                // Folder changes must be reflected before resolving a path-based command, even during the debounce.
+                clearTimeout(projectRefreshTimer);
+                projectRefreshTimer = undefined;
+                projectRefreshRequested = false;
+                void updateProjects().catch(logError);
+            }
             const discovery = projectSync;
             await discovery;
             await syncTask;
-            if (discovery === projectSync && !syncTask) return;
+            if (discovery === projectSync && !syncTask && (!projectRefreshRequested || busy || disposed)) return;
         }
     }
 
@@ -1213,9 +1291,12 @@ export class ExtensionHost {
                 change.added.forEach(key => addedFolders.add(key));
                 change.finish(true);
                 void syncCpp();
+                imports.forEach(entry => watchImportedFile(importPath(entry)));
             } else {
                 folderRevision++;
                 recordRemovedProjectFolders(removed);
+                void restoreAddedProjectFolders(added).catch(logError);
+                void forgetRemovedImports(removed);
                 void persistFolderOwnership().catch(logError);
                 rescan();
             }
@@ -1338,6 +1419,7 @@ export class ExtensionHost {
             artifacts = [];
             firmware = undefined;
             editorFirmware = undefined;
+            legacyCompilerImage = undefined;
             void updateArtifacts();
             void syncCpp();
         }
@@ -1442,11 +1524,11 @@ export class ExtensionHost {
         ]);
     }
 
-    async function createProjectWorkspace(folders: vscode.Uri[]) {
+    async function createProjectWorkspace(folders: vscode.Uri[], label = folders[0]?.fsPath) {
         const storage = join(context.globalStorageUri.fsPath, 'workspaces');
         await mkdir(storage, { recursive: true });
         const directory = await mkdtemp(join(storage, 'workspace-'));
-        const name = basename(folders[0].fsPath) || 'Keil Projects';
+        const name = label ? basename(label) : 'Keil Projects';
         const workspace = join(directory, `${name}.code-workspace`);
         const entries = folders.map(uri => uri.scheme === 'file' ? { path: uri.fsPath } : { uri: uri.toString() });
         await writeFile(workspace, JSON.stringify({ folders: entries }, null, 4), { flag: 'wx' });
@@ -1459,7 +1541,8 @@ export class ExtensionHost {
         const handoff = store.handoffKey(folders, workspace);
         let opening = false;
         try {
-            await store.writeHandoff(handoff, { ...state, expires: Date.now() + 300_000 });
+            await store.writeHandoff(handoff, { ...state, addedFolders: folders.map(workspaceFolderKey),
+                expires: Date.now() + 300_000 });
             if (disposed) return;
             await vscode.commands.executeCommand('vscode.openFolder', workspace, { forceReuseWindow: true });
             opening = true;
@@ -1471,7 +1554,8 @@ export class ExtensionHost {
     }
 
     async function updateProjectFolders(folders: vscode.Uri[], seen: number, index: number, remove: number,
-        additions: vscode.Uri[], focus?: string, preparedWorkspaces?: readonly PreparedWorkspace[]): Promise<'updated' | 'retry' | 'restarted'> {
+        additions: vscode.Uri[], focus?: string, preparedWorkspaces?: readonly PreparedWorkspace[],
+        allowRestart = true): Promise<'updated' | 'retry' | 'restarted'> {
         const existingWorkspace = vscode.workspace.workspaceFile;
         const before = folders.map(workspaceFolderKey);
         const isCurrent = () => {
@@ -1489,7 +1573,9 @@ export class ExtensionHost {
         let handoff: string | undefined;
         if (!existingWorkspace || index === 0) {
             // VS Code can restart the extension host without emitting the folder-change event.
-            if (!existingWorkspace && additions.length) generated = await createProjectWorkspace(next);
+            if (allowRestart && !existingWorkspace && (additions.length || !next.length)) {
+                generated = await createProjectWorkspace(next, next[0]?.fsPath ?? folders[0]?.fsPath);
+            }
             const nextOwned = new Set(addedFolders);
             removed.forEach(key => nextOwned.delete(key));
             added.forEach(key => nextOwned.add(key));
@@ -1545,16 +1631,52 @@ export class ExtensionHost {
         const standalone = imports.map(importPath).filter(file => !isKeilWorkspace(file));
         // Missing imports can be detached even though they do not require a root.
         forgetRemovedProjectFolders(addedFolders, detachedFolders, removed,
-            [...requiredProjectFiles(files), ...standalone, ...(membership?.imported ?? [])]);
+            [...projects, ...files, ...standalone, ...(membership?.imported ?? [])], explorerFolders());
+    }
+
+    async function restoreAddedProjectFolders(added: readonly string[]) {
+        if (!added.length) return;
+        for (const key of detachedFolders) {
+            if (added.some(root => projectFolderContains(root, key))) detachedFolders.delete(key);
+        }
+        const keys = new Set(added.map(keilPathKey));
+        const restored = [...closed].filter(([, file]) =>
+            keys.has(keilPathKey(projectSourceRoot(file))) || keys.has(keilPathKey(dirname(file))));
+        if (!restored.length) return;
+        for (const [key] of restored) closed.delete(key);
+        for (const [, file] of restored) detachedFolders.delete(keilPathKey(projectSourceRoot(file)));
+        await store.update('closedProjects', [...closed.values()]);
+    }
+
+    async function forgetRemovedImports(removed: readonly string[]) {
+        if (!removed.length) return;
+        const roots = explorerFolders();
+        const native = imports.filter(entry => isKeilWorkspace(importPath(entry)));
+        const removedNative = new Set(native.filter(entry =>
+            !roots.some(root => projectFolderContains(root, importPath(entry))) &&
+            !pruneImportsForRemovedFolders([entry], removed).length));
+        // Keep standalone import identities so Explorer re-add can show the same project again.
+        const kept = imports.filter(entry => !removedNative.has(entry));
+        if (kept.length === imports.length) return;
+        imports = kept;
+        await store.update('imports', imports).then(undefined, logError);
     }
 
     async function reconcileProjectFolders(files: readonly string[] = [], focus?: string, seen = folderRevision,
-        preparedWorkspaces?: readonly PreparedWorkspace[]) {
+        preparedWorkspaces?: readonly PreparedWorkspace[], allowRestart = true, closing?: string) {
         let synced = false;
         while (!disposed && seen === folderRevision) {
             const folders = vscode.workspace.workspaceFolders ?? [];
-            const { add, remove } = planProjectFolders(folders.filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath),
-                addedFolders, requiredProjectFiles(files), detachedFolders);
+            const fileRoots = folders.filter(folder => folder.uri.scheme === 'file').map(folder => folder.uri.fsPath);
+            const closingRoots = closing ? exclusiveProjectFolders(fileRoots, closing, projects) : [];
+            const closingKeys = new Set(closingRoots.map(keilPathKey));
+            const planned = planProjectFolders(fileRoots, new Set([...addedFolders, ...closingKeys]),
+                requiredProjectFiles(files), detachedFolders);
+            const { add } = planned;
+            const missingImports = imports.map(importPath)
+                .filter(file => !isKeilWorkspace(file) && !closed.has(keilPathKey(file)) && !fs.existsSync(file));
+            const remove = planned.remove.filter(root => closingKeys.has(keilPathKey(root)) ||
+                !missingImports.some(file => projectFolderContains(root, file)));
             if (!add.length && !remove.length) break;
             if (remove.length && !synced) {
                 await syncCpp();
@@ -1568,7 +1690,8 @@ export class ExtensionHost {
             let count = 0;
             while (index >= 0 && isObsolete(folders[index + count])) count++;
             const result = await updateProjectFolders(folders.map(folder => folder.uri), seen,
-                index < 0 ? folders.length : index, count, add.map(vscode.Uri.file), focus, preparedWorkspaces);
+                index < 0 ? folders.length : index, count, add.map(vscode.Uri.file), focus, preparedWorkspaces,
+                allowRestart);
             if (result === 'restarted') return true;
         }
         if (focus && !disposed && seen === folderRevision) await revealProject(focus);
@@ -1627,31 +1750,42 @@ export class ExtensionHost {
                 targetsChanged = true;
             }
         }
-        if (firstImport) {
-            const key = keilPathKey(preferred);
-            const entry = files.get(key)!;
-            const saved = targets.get(key);
-            const target = (typeof saved === 'string' ? saved : saved?.target) ?? entry.activeTarget ?? entry.project.targets[0].name;
-            // Commit the first import only in the new workspace; the source workspace may be reopened later.
-            await openImportedWorkspace(paths, {
-                imports: merged, preparedWorkspaces: prepared.workspaces,
-                selection: { path: preferred, target }, targets: [...targets], focus: preferred
-            });
-            return;
+        const preferredKey = keilPathKey(preferred);
+        const preferredEntry = files.get(preferredKey)!;
+        const savedTarget = targets.get(preferredKey);
+        const preferredTarget = (typeof savedTarget === 'string' ? savedTarget : savedTarget?.target)
+            ?? preferredEntry.activeTarget ?? preferredEntry.project.targets[0].name;
+        const hasProject = snapshot !== undefined || projectIndex.size > 0 || projects.length > 0;
+        if (shouldOfferWorkspaceSwitch(hasProject)) {
+            const keep = (vscode.workspace.workspaceFolders?.length ?? 0) > 0
+                ? t('importKeepWorkspace') : undefined;
+            const choice = await vscode.window.showInformationMessage(t('importSwitchWorkspace'),
+                t('importSwitchWorkspaceNow'), ...(keep ? [keep] : []));
+            if (disposed) return;
+            if (choice === t('importSwitchWorkspaceNow')) {
+                // Commit the first import only in the new workspace; the source workspace may be reopened later.
+                await openImportedWorkspace(paths, {
+                    imports: [...added], preparedWorkspaces: prepared.workspaces,
+                    selection: { path: preferred, target: preferredTarget },
+                    targets: [...targets].filter(([key]) => files.has(key)), focus: preferred
+                });
+                return;
+            }
+            if (!keep || choice !== keep) return;
         }
         for (const key of files.keys()) closed.delete(key);
         await store.update('closedProjects', [...closed.values()]);
         if (targetsChanged) await store.update('rememberedTargets', [...remembered]);
-        if (!snapshot && selection !== null) {
-            await loadProject(vscode.Uri.file(preferred), undefined, files.get(keilPathKey(preferred)));
-        }
         imports = merged;
+        if (!snapshot && (selection !== null || !hasProject)) {
+            await loadProject(vscode.Uri.file(preferred), preferredTarget, preferredEntry);
+        }
         added.forEach(entry => watchImportedFile(importPath(entry)));
         await store.update('imports', imports);
         await allowProjectFolders(paths);
         views.showProjectStatus('projectsImported', String(files.size), prepared.hasSkips ? t('projectScanSeeOutput') : undefined);
         // Apply the approved native membership, not another disk read after the state writes.
-        await updateProjects(true, preferred, prepared.workspaces);
+        await updateProjects(true, preferred, prepared.workspaces, false);
     }
 
     async function clearActiveProject() {
@@ -1666,6 +1800,7 @@ export class ExtensionHost {
         artifacts = [];
         firmware = undefined;
         editorFirmware = undefined;
+        legacyCompilerImage = undefined;
         artifactScan++;
         revision++;
         resetReport();
@@ -1687,20 +1822,29 @@ export class ExtensionHost {
             await clearActiveProject();
         }
         views.showProjectStatus('projectClosed', basename(path));
-        await updateProjects();
+        await updateProjects(true, undefined, undefined, true, path);
     }
 
     async function restoreProject(path?: string) {
         if (!closed.size) return;
         const { projects: available } = await scanProjects();
         const availableKeys = new Set(available.map(keilPathKey));
-        const choices = [...closed.values()].reverse().filter(file => availableKeys.has(keilPathKey(file))).map(file => ({
+        const retired = new Set(membership?.retired);
+        const choices = [...closed.values()].reverse().filter(file => {
+            const key = keilPathKey(file);
+            return availableKeys.has(key) || (!retired.has(key) && fs.existsSync(file));
+        }).map(file => ({
             file, label: basename(file), description: dirname(file)
         }));
         const picked = path ? choices.find(choice => keilPathKey(choice.file) === keilPathKey(path))?.file
             : (await vscode.window.showQuickPick(choices, { title: t('restoreProject'), matchOnDescription: true }))?.file;
         if (!picked) return;
         await readProjectSnapshot(picked);
+        if (!availableKeys.has(keilPathKey(picked))) {
+            imports = mergeProjectImports([picked], imports);
+            watchImportedFile(picked);
+            await store.update('imports', imports);
+        }
         const next = new Map(closed);
         next.delete(keilPathKey(picked));
         await store.update('closedProjects', [...next.values()]);
@@ -1781,6 +1925,7 @@ export class ExtensionHost {
     }
 
     async function saveSources(selected: ProjectSnapshot, target: KeilTarget) {
+        if (hasUnsavedBuildSettings(selected.project.path, target.name)) throw new UserError('buildUnsavedTargetSettings');
         const root = dirname(selected.project.path);
         const listed = new Set([...target.groups.flatMap(group => group.files), ...(target.rte ?? [])]
             .map(file => keilPathKey(file.path)));
@@ -1927,7 +2072,9 @@ export class ExtensionHost {
             firmwareHistory.recordBuild(owner, oldElf, reportElf ?? await readFirmware(elfPath), !!reportElf);
             if (reportElf) paths.add(keilPathKey(reportElf.path));
         }
-        const images = { raw, elf: editorElf, paths };
+        const hexPath = legacyTargetHex(project, target);
+        const images = { raw, elf: editorElf, paths,
+            hex: hexPath ? files.find(file => keilPathKey(file.path) === keilPathKey(hexPath)) : undefined };
         // A skipped alias can move the original file while leaving the mirror empty.
         if (confirmed && beforeArtifacts && artifactsAfterBuild && files.length && !mirrored?.skippedAlias &&
             (!mirror || (mirrored?.directory === mirror && !mirrored.failures.length && (!raw || !mirrorPath || editorElf))) &&
@@ -1999,16 +2146,19 @@ export class ExtensionHost {
         if (action === 'flash') {
             setFlashDetail();
             if (editor) editor.session.log = new BoundedText(16384, 1024);
+            else if (target.product !== 'ARM') legacyFlashLog = new BoundedText(16384, 1024);
         }
         setStatus(action === 'flash' ? 'preparing' : 'running');
         update();
         const write = (line: string) => {
             output.appendLine(line);
             task?.write(line);
-            if (action === 'flash') editor?.session.log?.append(`${line}\n`);
+            if (action === 'flash') (editor ? editor.session.log : target.product !== 'ARM' ? legacyFlashLog : undefined)?.append(`${line}\n`);
         };
         const building = !!attempt;
-        const imagePath = editor?.image.path ?? targetFirmware(project, target, profile.backend);
+        const legacyFlash = action === 'flash' && target.product !== 'ARM';
+        const imagePath = legacyFlash ? legacyTargetHex(project, target)
+            : editor?.image.path ?? targetFirmware(project, target, profile.backend);
         const compilerImagePath = target.executable ?? targetFirmware(project, target);
         let settled = selected;
         let parsed: BuildReport | undefined;
@@ -2068,18 +2218,22 @@ export class ExtensionHost {
             }
             let executable: string | undefined;
             let nativeImage: { file: FirmwareFile; digest: string } | undefined;
+            let legacyDriver: string | undefined;
+            let legacyProgram: { file: FirmwareFile; digest: string } | undefined;
             if (action === 'flash') {
                 if (!externalFlash && target.externalFlash) throw new UserError('flashExternalTool');
                 if (externalFlash && !isPyOcdImage(imagePath)) throw new UserError('flashUnsupportedImage');
-                if (!imagePath) throw new UserError('flashExecutableRequired');
+                if (!imagePath) throw new UserError(legacyFlash ? 'flashLegacyHexRequired' : 'flashExecutableRequired');
                 const image = await readFirmware(imagePath);
-                if (!image) throw new UserError(editor?.session.manualPath ? 'flashManualFirmwareMissing' : 'flashBuildFirst');
+                if (!image) throw new UserError(legacyFlash ? 'flashLegacyHexMissing'
+                    : editor?.session.manualPath ? 'flashManualFirmwareMissing' : 'flashBuildFirst');
                 if (verifiedImage && !sameFirmware(verifiedImage, image)) throw new UserError('flashImageChanged');
                 if (editor) {
                     if (!sameFirmware(editor.image, image)) throw new UserError('flashImageChanged');
                     await validateEditorFirmware(image.path, signal);
                 }
-                const provenance = editor?.session.manualPath ? 'unknown' : firmwareHistory.provenance(firmwareOwner(selected, target), image);
+                const provenance = editor?.session.manualPath ? 'unknown' : editor && editorFirmware?.retained
+                    ? 'old' : firmwareHistory.provenance(firmwareOwner(selected, target), image);
                 if (verifiedImage && provenance !== 'recent') {
                     throw new UserError('flashBuildImageUnverified');
                 }
@@ -2088,6 +2242,26 @@ export class ExtensionHost {
                 if (!externalFlash && !(executable = await findKeil())) {
                     setStatus('cancelled');
                     return false;
+                }
+                if (legacyFlash && executable) {
+                    const installation = await readKeilInstallation(executable);
+                    const reason = legacyDownloaderReason(target, installation);
+                    if (reason) throw new FlashGuidance(reason);
+                    legacyDriver = legacyFlashDriverPath(installation, target);
+                    if (!legacyDriver) throw new FlashGuidance(t('flashLegacyDriverMissing', target.legacyFlashDriver));
+                    // µVision -f loads the executable named by the project, which is
+                    // normally distinct from the optional HEX exported by the linker.
+                    const file = await readFirmware(targetFirmware(project, target));
+                    if (!file) throw new UserError('flashLegacyProgramMissing');
+                    if ((verifiedImage || legacyOutputShared(project, target, image, file)) &&
+                        [image, file].some(artifact => firmwareHistory.provenance(firmwareOwner(selected, target), artifact) !== 'recent')) {
+                        throw new UserError(verifiedImage ? 'flashBuildImageUnverified' : 'flashLegacySharedOutput');
+                    }
+                    if (!sameFirmware(file, image)) {
+                        const digest = await fingerprintFirmware(file);
+                        if (!digest) throw new UserError('flashLegacyProgramMissing');
+                        legacyProgram = { file, digest };
+                    }
                 }
                 const prepared = pyocd ? await preparePyOcdFlash(profile, { path: image.path, digest }, context.extensionUri.fsPath, t,
                     probes => {
@@ -2101,21 +2275,12 @@ export class ExtensionHost {
                         { path: image.path, digest }, dirname(project.path), t, signal) : undefined;
                 signal?.throwIfAborted();
                 const connection = prepared?.connection ?? `${t('flashNative')} · ${t('flashNativeProbe')}`;
-                const warning = provenance === 'recent' ? undefined : t(provenanceText[provenance]);
-                setStatus('confirming');
-                update();
-                const proceed = t(warning ? 'flashExisting' : 'flash');
-                if (!await confirmOperation(t('flashConfirm', target.name), proceed, t('cancelOperation'), image.path,
-                    warning, [connection, t('flashProjectLabel', project.path), warning].filter(Boolean).join(' · '), signal)) {
-                    setStatus('cancelled');
-                    return false;
-                }
-                signal?.throwIfAborted();
                 setStatus('running');
                 update();
                 write(statusText(status));
                 write(connection);
                 write(image.path);
+                if (provenance !== 'recent') write(t(provenanceText[provenance]));
                 if (prepared) {
                     await checkRun(selected);
                     if (editor && !editor.session.manualPath &&
@@ -2165,10 +2330,7 @@ export class ExtensionHost {
                 return false;
             }
             executable ??= await findKeil();
-            if (!executable) {
-                setStatus('cancelled');
-                return false;
-            }
+            if (!executable) throw new UserError('keilNotDetected');
             await checkRun(selected);
             signal?.throwIfAborted();
             settled = await disableBuildSound(selected, () => {
@@ -2188,8 +2350,17 @@ export class ExtensionHost {
                 if (nativeImage && await fingerprintFirmware(nativeImage.file) !== nativeImage.digest) {
                     throw new UserError('flashImageChanged');
                 }
+                if (legacyProgram && await fingerprintFirmware(legacyProgram.file) !== legacyProgram.digest) {
+                    throw new UserError('flashImageChanged');
+                }
+                if (legacyDriver && !(await fs.promises.stat(legacyDriver).catch(() => undefined))?.isFile()) {
+                    throw new FlashGuidance(t('flashLegacyDriverMissing', target.legacyFlashDriver));
+                }
                 await checkRun(settled);
                 if (nativeImage && !sameFirmware(nativeImage.file, await readFirmware(nativeImage.file.path))) {
+                    throw new UserError('flashImageChanged');
+                }
+                if (legacyProgram && !sameFirmware(legacyProgram.file, await readFirmware(legacyProgram.file.path))) {
                     throw new UserError('flashImageChanged');
                 }
                 if (building || cleaning) {
@@ -2203,6 +2374,7 @@ export class ExtensionHost {
                 streamed = true;
                 trailingNewline = text.endsWith('\n');
                 output.append(text);
+                if (legacyFlash) legacyFlashLog?.append(text);
                 if (task?.writeChunk) task.writeChunk(text);
                 else task?.write(text);
             });
@@ -2287,7 +2459,6 @@ export class ExtensionHost {
                     onLinked?.(settled, published);
                 }
                 recordBuildHistory(attempt, parsed);
-                if (parsed) offerReport(true);
             } else if (cleaning) {
                 const owner = firmwareOwner(settled, target);
                 for (const file of beforeArtifacts ?? []) firmwareHistory.recordBuild(owner, file, undefined, false);
@@ -2392,6 +2563,13 @@ export class ExtensionHost {
 
     async function buildAndProgram(entry: ProjectSnapshot, target: KeilTarget, task: TaskExecution | undefined,
         signal: AbortSignal, editor?: Omit<EditorFlashOperation, 'image'>): Promise<boolean> {
+        if (target.product !== 'ARM') {
+            if (!legacyTargetHex(entry.project, target)) throw new UserError('flashLegacyHexRequired');
+            const executable = await findKeil();
+            if (!executable) return false;
+            const reason = legacyDownloaderReason(target, await readKeilInstallation(executable));
+            if (reason) throw new FlashGuidance(reason);
+        }
         lastNativeBuild = undefined;
         let linked: { snapshot: ProjectSnapshot; images: PublishedFirmware } | undefined;
         const built = await run('build', entry, target, task, signal, {
@@ -2406,7 +2584,7 @@ export class ExtensionHost {
             setSnapshot(next, target.name, true);
             await rememberSelection();
         }
-        const image = editor ? linked.images.elf : linked.images.raw;
+        const image = target.product !== 'ARM' ? linked.images.hex : editor ? linked.images.elf : linked.images.raw;
         if (!image) throw new UserError('flashBuildImageUnverified');
         return run('flash', next, target, task, signal, {
             verifiedImage: image, editor: editor && { ...editor, image }
@@ -2441,7 +2619,7 @@ export class ExtensionHost {
             },
             async save(edit) {
                 await settleProjectRefresh();
-                if (busy || chipDetectionReserved || disposed) throw new Error(t('settingsBusy'));
+                if (busy || chipDetectionReserved || disposed) throw new TargetSettingsBusy(t('settingsBusy'));
                 if (!vscode.workspace.isTrusted) throw new Error(t('editTrust'));
                 if (broken || loaded !== snapshot || name !== targetName) throw new TargetSettingsConflict(t('settingsChanged'));
                 busy = true;
@@ -2451,7 +2629,7 @@ export class ExtensionHost {
                     loaded = await editProject(loaded, name, edit, () => checkDirty(loaded));
                     target = loaded.project.targets.find(entry => entry.name === name)!;
                     setSnapshot(loaded);
-                    await cppSync;
+                    // The native edit is on disk; let IntelliSense refresh independently.
                     requestRefresh();
                 } catch (error) {
                     logError(error);
@@ -2647,7 +2825,7 @@ export class ExtensionHost {
             return true;
         }
         if (['project', 'target', 'build', 'rebuild', 'clean', 'stop', 'openArtifact', 'openOutputFolder',
-            'refreshArtifacts', 'output', 'problems', 'debuggerDetails'].includes(action)) {
+            'refreshArtifacts', 'output', 'problems', 'debuggerDetails', 'openKeil', 'configureInstallation'].includes(action)) {
             return receive(message);
         }
         if (!['browseFirmware', 'useTargetFirmware', 'setFlashBackend', 'setFlashProbe', 'scanProbes', 'configureFlash',
@@ -2664,7 +2842,10 @@ export class ExtensionHost {
         if (disposed) return false;
         if (seen !== revision) return reject(t('projectChanged'));
         if (!entry || !selected) return reject(t('operationNoTarget'));
-        if (!isCortexTarget(selected.target)) return reject(t('cortexOnly'));
+        const legacy = selected.target.product !== 'ARM';
+        if (!isCortexTarget(selected.target) && !(legacy && (action === 'flash' || action === 'buildAndProgram'))) {
+            return reject(t('cortexOnly'));
+        }
         if (block || (!configuringDebug && debugSessions.size)) return reject(block ?? t('probeInUse'));
 
         const { target } = selected;
@@ -2690,6 +2871,16 @@ export class ExtensionHost {
                     await preflight(entry, action);
                     recheck();
                 }, recheck);
+            }
+            if (legacy) {
+                resetFlashStatus();
+                const succeeded = await withOperation(action === 'buildAndProgram' ? 'build' : 'flash', undefined, signal =>
+                    action === 'buildAndProgram' ? buildAndProgram(entry, target, undefined, signal)
+                        : run('flash', entry, target, undefined, signal));
+                if (fromShortcut && succeeded && !disposed) {
+                    vscode.window.setStatusBarMessage(statusText({ kind: 'success', action: 'flash' }), 4000);
+                }
+                return succeeded;
             }
 
             const key = flashKey(entry.project.path, target);
@@ -3225,7 +3416,7 @@ export class ExtensionHost {
                         && (sourceContext === 'sourceGroup' || sourceContext === 'sourceGroupExcluded') && ref?.file === undefined
                         ? ref?.group : undefined;
                     const nativeGroup = groupIndex === undefined ? undefined : target.groups[groupIndex];
-                    if (fromView && !path && !nativeGroup) return;
+                    if (fromView && !path && !nativeGroup && sourceContext !== 'activeTarget') return;
                     if (!vscode.workspace.isTrusted) throw new UserError('editTrust');
                     await preflight(entry, action);
                     if (fromView && (entry !== snapshot || seen !== revision || disposed)) throw new ProjectConflict();
@@ -3437,14 +3628,6 @@ export class ExtensionHost {
         void reportPanel.refresh();
     }
 
-    function offerReport(build: boolean): void {
-        if (build && vscode.workspace.getConfiguration('keilUtility').get<boolean>('openReportAfterBuild', false)) {
-            void reportPanel.show();
-        } else {
-            refreshReportPanel();
-        }
-    }
-
     const buildHistory = new BuildHistoryStore(join(storage.fsPath, 'build-history.jsonl'));
     function recordBuildHistory(attempt: BuildAttempt, parsed?: BuildReport) {
         void buildHistory.record({
@@ -3493,7 +3676,6 @@ export class ExtensionHost {
         readBuildArtifacts,
         publishBuildArtifacts: async (...args) => (await publishBuildArtifacts(...args)).paths,
         captureReportMemory: (project, target, paths) => captureReportMemory(project, target, storage, paths),
-        offerReport,
         recordBuildHistory
     });
     const environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
@@ -3540,10 +3722,22 @@ export class ExtensionHost {
             }
         };
     }
+    // Reuse the diagnostic channels so repeated commands do not leak output channels.
+    const doctorOutput = vscode.window.createOutputChannel('Keil Utility: Doctor');
+    const rteOutput = vscode.window.createOutputChannel('Keil Utility: RTE');
+    const intellisenseOutput = vscode.window.createOutputChannel('Keil Utility: IntelliSense');
+    context.subscriptions.push(doctorOutput, rteOutput, intellisenseOutput);
     // Keep the existing command ID for user keybindings.
     context.subscriptions.push(vscode.commands.registerCommand('keilUtility.flashOrBuild', () =>
         receiveFlashEditor({ action: 'flash', revision }, true)));
     context.subscriptions.push(new MapDocumentProvider(),
+        vscode.commands.registerCommand(debugElfCommand, (configuration: unknown) =>
+            resolveEditorDebugElf(configuration, storage.fsPath, t, (entry, target, source) =>
+                firmwareHistory.provenance(firmwareOwner(entry, target), source) === 'recent')),
+        vscode.debug.registerDebugConfigurationProvider('cortex-debug', {
+            resolveDebugConfigurationWithSubstitutedVariables: (folder, configuration) =>
+                prepareEditorOpenOcdLaunch(configuration, folder, t)
+        }),
         vscode.commands.registerCommand('keilUtility.showEnvironment', () => environmentPanel?.show()));
     context.subscriptions.push(vscode.commands.registerCommand('keilUtility.flashDebug', () => flashPanel?.show()),
         vscode.commands.registerCommand('keilUtility.buildReport', () => reportPanel?.show()),
@@ -3556,7 +3750,8 @@ export class ExtensionHost {
             }
             const lines = await intellisenseReport(folder);
             const findings = diagnoseIntellisense(lines);
-            const channel = vscode.window.createOutputChannel('Keil Utility: Doctor');
+            const channel = doctorOutput;
+            channel.clear();
             channel.appendLine(t('doctorTitle'));
             for (const line of lines) channel.appendLine(line);
             for (const finding of findings) channel.appendLine(`[${finding.severity}] ${finding.message}`);
@@ -3588,9 +3783,15 @@ export class ExtensionHost {
                 void vscode.window.showWarningMessage(t('rteNoProject'));
                 return;
             }
-            const roots = vscode.workspace.getConfiguration('keilUtility').get<string[]>('cmsisPackRoots', []);
+            const tools = uv4 ? await readKeilInstallation(uv4).catch(error => {
+                logError(error);
+                return undefined;
+            }) : undefined;
+            const roots = projectPackRoots(selected.project.path,
+                vscode.workspace.getConfiguration('keilUtility').get<unknown>('cmsisPackRoots', []), tools);
             const result = await resolveCmsisProjectConfiguration(selected.project.path, selected.target.name, roots);
-            const channel = vscode.window.createOutputChannel('Keil Utility: RTE');
+            const channel = rteOutput;
+            channel.clear();
             channel.appendLine(`${t('rteTitle')} · ${selected.target.name}`);
             for (const line of formatRteReport(result)) channel.appendLine(line);
             channel.show(true);
@@ -3601,7 +3802,8 @@ export class ExtensionHost {
             const target = folder ?? (vscode.workspace.workspaceFolders?.[0]?.uri);
             if (!target) return;
             const lines = await intellisenseReport(target);
-            const channel = vscode.window.createOutputChannel('Keil Utility: IntelliSense');
+            const channel = intellisenseOutput;
+            channel.clear();
             channel.appendLine(lines.join('\n'));
             channel.show(true);
             void vscode.window.showInformationMessage(lines.slice(0, 2).join(' · '));
@@ -3628,18 +3830,21 @@ export class ExtensionHost {
             await store.update('rememberedTargets', [...remembered]);
             await store.update('selection', selection);
         }
-        imports.forEach(entry => watchImportedFile(importPath(entry)));
         await installation.initialize();
         refreshSvdResolver();
-        const discovered = await updateProjects(false, undefined, restoring?.preparedWorkspaces);
-        const present = new Set(explorerFolders().map(keilPathKey));
+        const folders = explorerFolders();
+        const present = new Set(folders.map(keilPathKey));
         if (restoring) {
             for (const folder of addedFolders) if (!present.has(folder)) addedFolders.delete(folder);
         } else {
             const known = new Set([...previousExplorerFolders.map(keilPathKey), ...addedFolders]);
-            recordRemovedProjectFolders([...known].filter(folder => !present.has(folder)),
-                selection?.path ? [selection.path] : []);
+            const removedFolders = [...known].filter(folder => !present.has(folder));
+            recordRemovedProjectFolders(removedFolders, selection?.path ? [selection.path] : []);
+            await restoreAddedProjectFolders(folders.filter(folder => !known.has(keilPathKey(folder))));
+            await forgetRemovedImports(removedFolders);
         }
+        imports.forEach(entry => watchImportedFile(importPath(entry)));
+        const discovered = await updateProjects(false, undefined, restoring?.preparedWorkspaces);
         await persistFolderOwnership();
         if (handoff) await store.clearHandoff(key);
         if (selection?.path) {

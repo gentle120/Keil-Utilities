@@ -446,6 +446,21 @@ test('diagnostics return resolved paths and bounded version checks without touch
     }
 });
 
+test('PATH lookup unquotes quoted entries before checking the executable', { skip: process.platform !== 'win32' }, async t => {
+    const tools = temporaryTools(t);
+    const uv4 = tools.file('UV4.exe');
+    const environment = {
+        platform: 'win32',
+        cwd: () => process.cwd(),
+        env: { ...process.env, PATH: `"${tools.directory}"` }
+    };
+    const host = diagnosticHost(() => ({ stdout: '' }), environment);
+    const result = await host.diagnoseEnvironment({ uv4: 'uv4' });
+    const found = result.find(entry => entry.id === 'uv4');
+    assert.equal(found.status, 'ready');
+    assert.equal(found.path.toLowerCase(), uv4.toLowerCase());
+});
+
 test('diagnostics distinguish missing tools and packages from unsupported or untrusted paths', async t => {
     const tools = temporaryTools(t);
     const python = tools.file('python.exe');

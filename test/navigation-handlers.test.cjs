@@ -59,7 +59,7 @@ test('a stale or unknown source ref ends without opening anything', async () => 
     calls.length = 0;
     const table = handlers({ sourceRef: () => undefined });
     const result = await table.open({ value: 'stale' }, true);
-    assert.equal(result, undefined);
+    assert.equal(result, false);
     assert.deepEqual(calls, []);
 });
 
@@ -79,4 +79,21 @@ test('artifact navigation refuses a path outside the active output mirror', asyn
     const result = await table.openArtifact({ value: 'C:\\outside\\demo.hex' }, true);
     assert.equal(result, false);
     assert.deepEqual(calls, []);
+});
+
+test('source navigation reports failure instead of claiming the file opened', async () => {
+    calls.length = 0;
+    const original = vscode.commands.executeCommand;
+    vscode.commands.executeCommand = async (...args) => {
+        calls.push(args);
+        throw new Error('editor unavailable');
+    };
+    try {
+        const table = handlers();
+        const result = await table.open({ value: '1:0:0' }, true);
+        assert.equal(result, false);
+        assert(calls.some(call => call[0] === 'error'));
+    } finally {
+        vscode.commands.executeCommand = original;
+    }
 });

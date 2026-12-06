@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { prepareImport } = require('../out/src/importPreview');
+const { prepareImport, pruneImportsForRemovedFolders, shouldOfferWorkspaceSwitch } = require('../out/src/importPreview');
 
 const fileInput = fsPath => ({ scheme: 'file', fsPath });
 const compilerElement = { ARM: 'TargetArmAds', C51: 'Target51', C251: 'Target251' };
@@ -160,6 +160,22 @@ test('invalidates approval when an eligible snapshot changes even when the same 
     const projectChanged = await prepare();
     assert.deepEqual(memberFacts(projectChanged), memberFacts(optionsChanged));
     assert.notEqual(projectChanged.signature, optionsChanged.signature);
+});
+
+test('only offers a workspace switch when no project is already available', () => {
+    assert.equal(shouldOfferWorkspaceSwitch(false), true);
+    assert.equal(shouldOfferWorkspaceSwitch(true), false);
+});
+
+test('pruning removed workspace folders drops imports below them', () => {
+    const root = path.resolve('workspace');
+    const app = path.join(root, 'app', 'App.uvprojx');
+    const bundle = { path: path.join(root, 'bundle', 'Bundle.uvmpw'), products: ['ARM'] };
+    const outside = path.resolve('outside', 'Keep.uvprojx');
+
+    assert.deepEqual(pruneImportsForRemovedFolders([app, bundle, outside], [path.join(root, 'app')]),
+        [bundle, outside]);
+    assert.deepEqual(pruneImportsForRemovedFolders([app, bundle, outside], [root]), [outside]);
 });
 
 test('returns a stable empty result with no preferred project when no inputs are supplied', async () => {

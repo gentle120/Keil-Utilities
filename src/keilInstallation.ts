@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, win32 } from 'path';
 import { keilPathKey, KeilProduct, KeilTarget, resolveKeilPath } from './KeilProjectDocument';
-import { isCompilerFolder, KeilCompilerSelection, nativeArmCompilerVersion } from './compilerSelection';
+import { compilerVersionKey, isCompilerFolder, KeilCompilerSelection, nativeArmCompilerVersion } from './compilerSelection';
 import type { EditorEnvironment } from './intellisense';
 import { decodeKeilXml } from './keilXml';
 
@@ -161,6 +161,16 @@ function toolchainBasePaths(installation: KeilInstallation, product: KeilProduct
     return [...new Set(basePaths)];
 }
 
+export function legacyFlashDriverPath(installation: KeilInstallation, target: KeilTarget): string | undefined {
+    const driver = target.legacyFlashDriver;
+    if (target.product === 'ARM' || target.externalFlash || !driver) return;
+    // An external program or a free-form command line is not a µVision DLL.
+    if (!/^(?:[^\\/:*?"<>|\u0000-\u001f]+[\\/])*[^\\/:*?"<>|\u0000-\u001f]+\.dll$/i.test(driver) ||
+        driver.split(/[\\/]/).some(segment => segment === '..')) return;
+    return toolchainBasePaths(installation, target.product)
+        .map(base => resolveKeilPath(base, driver)).find(file => toolchainStat(file)?.isFile());
+}
+
 interface ArmCompilerLocation {
     directory: string;
     version?: string;
@@ -235,7 +245,7 @@ export function listKeilCompilers(installation: KeilInstallation, product: KeilP
             if (!toolchainStat(executable)?.isFile()) continue;
             const version = compilerVersion(location, toolchain);
             if (!version) continue;
-            const key = `${toolchain}:${version.versionCode}:${compilerFolder.toLowerCase()}`;
+            const key = `${toolchain}:${version.versionCode}:${compilerVersionKey(version.version)}:${compilerFolder.toLowerCase()}`;
             if (seen.has(key)) continue;
             seen.add(key);
             candidates.push({ ...version, compilerFolder, directory: location.directory, executable, source: location.source });
@@ -259,8 +269,8 @@ export function findObservedArmCompiler(installation: KeilInstallation,
     const executable = armCompilerExecutable(location.directory, observed.toolchain);
     if (!toolchainStat(executable)?.isFile()) return;
     const version = compilerVersion(location, observed.toolchain);
-    const versionKey = (version: string) => version.replace(/[ \t]+/g, ' ').toLowerCase();
-    if (!version || version.versionCode !== observed.versionCode || versionKey(version.version) !== versionKey(observed.version)) return;
+    if (!version || version.versionCode !== observed.versionCode ||
+        compilerVersionKey(version.version) !== compilerVersionKey(observed.version)) return;
 
     // A bare folder descriptor can also name a compiler under another known ARM root.
     const sameName = new Map(locations.filter(other => basename(other.directory).toLowerCase() === compilerFolder.toLowerCase())
@@ -274,7 +284,9 @@ export function findObservedArmCompiler(installation: KeilInstallation,
         if (key === keilPathKey(location.directory)) continue;
         if (!toolchainStat(armCompilerExecutable(other.directory, observed.toolchain))?.isFile()) continue;
         const otherVersion = compilerVersion(other, observed.toolchain);
-        if (!otherVersion || otherVersion.versionCode === version.versionCode) return;
+        if (!otherVersion) return;
+        if (otherVersion.versionCode === version.versionCode &&
+            compilerVersionKey(otherVersion.version) === compilerVersionKey(version.version)) return;
     }
     return { ...version, compilerFolder, directory: location.directory, executable, source: location.source };
 }

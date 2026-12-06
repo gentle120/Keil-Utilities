@@ -3,24 +3,14 @@ import { customElement, state } from 'lit/decorators.js';
 import type { EnvironmentRow, EnvironmentToWebview, EnvironmentView } from '../../report/protocol.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
-import { pageHeader, type NavItem } from '../shared/layout.js';
+import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
 import { panelText } from '../shared/panel-text.js';
-import { card, emptyState } from '../shared/widgets.js';
+import { badge, emptyState } from '../shared/widgets.js';
 import { vscode } from '../shared/webview.js';
 
 type GroupId = 'overview' | 'keil' | 'compiler' | 'python' | 'debugger' | 'flash' | 'other';
 
 const GROUP_ORDER: readonly GroupId[] = ['keil', 'compiler', 'python', 'debugger', 'flash', 'other'];
-
-const GROUP_ICON: Record<GroupId, string> = {
-    overview: 'codicon-dashboard',
-    keil: 'codicon-circuit-board',
-    compiler: 'codicon-file-code',
-    python: 'codicon-terminal',
-    debugger: 'codicon-debug',
-    flash: 'codicon-zap',
-    other: 'codicon-ellipsis'
-};
 
 /** Group by the diagnostic `kind` (host-provided); rows without a kind fall
  *  back to id inference so older payloads still land in a sensible group. */
@@ -100,13 +90,14 @@ export class EnvironmentApp extends KuLitElement {
 
     private renderRow(row: EnvironmentRow): TemplateResult {
         const detail = [row.version, row.path, row.detail].filter(Boolean).join(' · ');
+        const tone = row.status === 'ready' ? 'ok' : row.status === 'missing' ? 'warn' : row.status === 'error' ? 'err' : 'muted';
         return html`
             <div class="ku-env-row">
                 <span class="ku-env-dot ku-env-${row.status}" aria-hidden="true"></span>
                 <div class="ku-env-body">
                     <div class="ku-env-title">
                         <span class="ku-env-label">${row.label}</span>
-                        <span class="ku-env-status ku-env-${row.status}">${panelText(row.status)}</span>
+                        ${badge(panelText(row.status), tone)}
                     </div>
                     ${detail ? html`<div class="ku-env-detail">${detail}</div>` : nothing}
                     ${row.source ? html`<div class="ku-env-source">${row.source}</div>` : nothing}
@@ -134,12 +125,12 @@ export class EnvironmentApp extends KuLitElement {
         const ready = rows.filter(row => row.status === 'ready').length;
         const groups = GROUP_ORDER.filter(group => rows.some(row => groupOf(row) === group));
         const pages: NavItem[] = [
-            { id: 'overview', label: panelText('group-overview'), icon: GROUP_ICON.overview },
+            { id: 'overview', label: panelText('group-overview') },
             ...groups.map(group => {
                 const groupRows = rows.filter(row => groupOf(row) === group);
                 const groupReady = groupRows.filter(row => row.status === 'ready').length;
                 return {
-                    id: group, label: panelText(`group-${group}`), icon: GROUP_ICON[group],
+                    id: group, label: panelText(`group-${group}`),
                     count: `${groupReady}/${groupRows.length}`
                 };
             })
@@ -160,19 +151,21 @@ export class EnvironmentApp extends KuLitElement {
         const body = !rows.length
             ? emptyState(this.initError ?? (this.loaded ? panelText('empty') : panelText('loading')))
             : visible.length
-                ? card(panelText(this.group === 'overview' ? 'group-overview' : `group-${this.group}`), html`
-                    <div class="ku-env-list">${visible.map(row => this.renderRow(row))}</div>
-                `)
+                ? html`
+                    <section class="ku-env-card">
+                        <h2 class="ku-env-card-title">${panelText(this.group === 'overview' ? 'group-overview' : `group-${this.group}`)}</h2>
+                        <div class="ku-env-list">${visible.map(row => this.renderRow(row))}</div>
+                    </section>
+                `
                 : emptyState(panelText('empty'));
         return html`
-            <ku-app-shell
-                heading=${panelText('title')}
-                navLabel=${panelText('navLabel')}
-                .pages=${pages}
-                active=${this.group}
-                .content=${html`${header}${body}`}
-                @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectGroup(event.detail.id)}
-            ></ku-app-shell>
+            <ku-app-shell inline workbench .content=${html`
+                ${header}
+                <ku-page-tabs navLabel=${panelText('navLabel')} .pages=${pages} active=${this.group}
+                    @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectGroup(event.detail.id)}
+                ></ku-page-tabs>
+                ${pagePanel(body, this.group)}
+            `}></ku-app-shell>
         `;
     }
 }

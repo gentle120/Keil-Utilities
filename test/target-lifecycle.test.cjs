@@ -87,6 +87,32 @@ test('target deletion rejects active and sole targets and removes only the selec
     await assert.rejects(deleteProjectTarget(result, 'Debug'), /last target/i);
 });
 
+test('deleting a target removes its matching uvoptx block so recreating the name starts clean', async t => {
+    const { readProjectSnapshot, createProjectTarget, deleteProjectTarget } = require('../out/src/projectFiles');
+    const options = `<ProjectOpt>
+        <Target><TargetName>Debug</TargetName><TargetOption><OPTFL><IsCurrentTarget>1</IsCurrentTarget></OPTFL>
+            <DebugOpt><Simulator>0</Simulator></DebugOpt></TargetOption></Target>
+        <Target><TargetName>Release</TargetName><TargetOption><OPTFL><IsCurrentTarget>0</IsCurrentTarget></OPTFL>
+            <DebugOpt><Simulator>1</Simulator><Flash1><UseExternalTool>1</UseExternalTool></Flash1></DebugOpt></TargetOption></Target>
+    </ProjectOpt>`;
+    const { project } = fixture(t, `${target('Debug')}${target('Release')}`, options);
+    const optionsPath = path.join(path.dirname(project), 'board.uvoptx');
+    const before = await readProjectSnapshot(project);
+
+    const deleted = await deleteProjectTarget(before, 'Release');
+    const optionsAfterDelete = fs.readFileSync(optionsPath, 'utf8');
+    assert(!optionsAfterDelete.includes('<TargetName>Release</TargetName>'));
+    assert(!optionsAfterDelete.includes('<Simulator>1</Simulator>'));
+    assert.match(optionsAfterDelete, /<TargetName>Debug<\/TargetName>/);
+    assert.equal(deleted.optionsBytes.toString(), optionsAfterDelete);
+
+    const recreated = await createProjectTarget(deleted, 'Release', 'Debug');
+    const optionsAfterRecreate = fs.readFileSync(optionsPath, 'utf8');
+    assert.equal((optionsAfterRecreate.match(/<TargetName>Release<\/TargetName>/g) || []).length, 0);
+    assert(!optionsAfterRecreate.includes('<Simulator>1</Simulator>'));
+    assert.equal(recreated.project.targets.at(-1).name, 'Release');
+});
+
 test('deleting and recreating a target does not resurrect its exclusive RTE members', async t => {
     const { readProjectSnapshot, createProjectTarget, deleteProjectTarget } = require('../out/src/projectFiles');
     const { parseXml, element, elements } = require('../out/src/keilXml');

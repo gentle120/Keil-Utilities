@@ -29,11 +29,12 @@ export class FlashFlashPage extends FlashPage {
                 <h2 class="ku-workbench-section-title" id="ku-connection-heading">${panelText('connection')}</h2>
                 <div class="ku-flash-operation">
                     <div class="ku-flash-summary">
-                        ${kv(panelText('probeLabel'), selected ? probeLabel(selected) : connection.probe || probe.selected || fallback)}
+                        ${view.legacy ? connection.rows.map(row => kv(row.label, row.value)) :
+                            kv(panelText('probeLabel'), selected ? probeLabel(selected) : connection.probe || probe.selected || fallback)}
                         ${kv(panelText('backend'), connection.backend ? backendLabel(connection.backend) : fallback)}
                         ${kv(panelText(targetLabel), connection.chip || fallback)}
                     </div>
-                    <div class="ku-actions">${this.connectionLink(panelText('advancedConnection'))}</div>
+                    ${view.legacy ? nothing : html`<div class="ku-actions">${this.connectionLink(panelText('advancedConnection'))}</div>`}
                 </div>
             </section>
         `;
@@ -42,7 +43,7 @@ export class FlashFlashPage extends FlashPage {
     private renderFirmware(view: FlashView): TemplateResult {
         const { firmware, connection } = view;
         const manual = view.firmwareSource === 'manual';
-        const filename = firmware?.name ?? panelText('noFirmware');
+        const filename = firmware?.name ?? panelText(view.legacy ? 'noHex' : 'noFirmware');
         const path = firmware?.path ?? view.targetFirmwarePath;
         const disabledReason = view.operation?.label ?? connection.reason ?? (view.project ? undefined : panelText('empty'));
         return html`
@@ -53,7 +54,7 @@ export class FlashFlashPage extends FlashPage {
                         <div class="ku-firmware-row">
                             <span class="codicon codicon-file-binary" aria-hidden="true"></span>
                             <span class="ku-firmware-name">${filename}</span>
-                            ${badge(panelText(manual ? 'manualElf' : 'targetElf'), 'muted')}
+                            ${badge(panelText(view.legacy ? 'targetHex' : manual ? 'manualElf' : 'targetElf'), 'muted')}
                             ${firmware ? view.firmwareIssue ? badge(panelText('unavailableFirmware'), 'warn')
                                 : manual ? nothing : badge(panelText(firmware.provenance),
                                     firmware.provenance === 'recent' ? 'ok' : firmware.provenance === 'old' ? 'warn' : 'muted') : nothing}
@@ -61,8 +62,9 @@ export class FlashFlashPage extends FlashPage {
                         ${path ? html`<code class="ku-flash-path" dir="ltr" title=${path}>${path}</code>` : nothing}
                     </div>
                     <div class="ku-actions">
-                        ${manual ? this.button(panelText('useTargetElf'), 'useTargetFirmware', false, !this.canEdit, disabledReason) : nothing}
-                        ${this.button(panelText('browseElf'), 'browseFirmware', false, !this.canEdit, disabledReason)}
+                        ${view.legacy ? firmware ? this.button(panelText('openHex'), 'openArtifact', false, false, undefined, firmware.path) : nothing
+                            : html`${manual ? this.button(panelText('useTargetElf'), 'useTargetFirmware', false, !this.canEdit, disabledReason) : nothing}
+                                ${this.button(panelText('browseElf'), 'browseFirmware', false, !this.canEdit, disabledReason)}`}
                     </div>
                 </div>
             </section>
@@ -72,6 +74,7 @@ export class FlashFlashPage extends FlashPage {
     private renderRecovery(view: FlashView): TemplateResult | typeof nothing {
         const { connection } = view;
         if (connection.canProgram || !view.idle || view.operation || !connection.reason) return nothing;
+        if (connection.recoveryAction) return this.button(connection.recoveryAction.label, connection.recoveryAction.action);
         if (connection.recovery === 'tool') return this.button(panelText('toolSettings'), 'flashToolSettings', true);
         if (!connection.canConfigure) return nothing;
         if (connection.recovery === 'configuration') return this.button(panelText('flashSettings'), 'configureFlash', true);

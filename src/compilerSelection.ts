@@ -8,6 +8,10 @@ export interface KeilCompilerSelection {
     versionCode: string;
 }
 
+export function compilerVersionKey(version: string): string {
+    return version.replace(/[ \t]+/g, ' ').trim().toLowerCase();
+}
+
 export function isCompilerFolder(folder: unknown): folder is string {
     return typeof folder === 'string' && !!folder && folder.length <= 255 && folder.trim() === folder &&
         !/[\\/:*?"<>|\u0000-\u001f\u007f]|[. ]$/.test(folder) &&
@@ -40,11 +44,12 @@ function validateSelection(selection: KeilCompilerSelection) {
     }
 }
 
-export function isSelectedCompiler(target: Pick<KeilTarget, 'toolchain' | 'compilerFolder' | 'compilerVersionCode'>,
+export function isSelectedCompiler(target: Pick<KeilTarget, 'toolchain' | 'compilerFolder' | 'compilerVersion' | 'compilerVersionCode'>,
     selection: KeilCompilerSelection): boolean {
     return target.toolchain === selection.toolchain &&
         target.compilerFolder?.toLowerCase() === selection.compilerFolder.toLowerCase() &&
-        (!target.compilerVersionCode || target.compilerVersionCode === selection.versionCode);
+        (!target.compilerVersionCode || target.compilerVersionCode === selection.versionCode) &&
+        (!target.compilerVersion || compilerVersionKey(target.compilerVersion) === compilerVersionKey(selection.version));
 }
 
 export function compilerSelectionEdits(xml: string, target: XmlNode, selection: KeilCompilerSelection): XmlEdit[] {

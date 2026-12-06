@@ -58,7 +58,6 @@ export interface BuildOperationsHost {
     publishBuildArtifacts(selected: ProjectSnapshot, target: KeilTarget, images: WorkspaceBuildImages): Promise<ReadonlySet<string>>;
     captureReportMemory(project: KeilProjectDocument, target: KeilTarget, publishedPaths: ReadonlySet<string>):
         Promise<CapturedReportMemory | undefined>;
-    offerReport(build: boolean): void;
     recordBuildHistory?(attempt: BuildAttempt, report?: BuildReport): void;
 }
 
@@ -250,7 +249,6 @@ export class BuildOperations {
             if (active && selectedReport?.project === active.project && selectedReport.attempt.target === active.target.name) {
                 host.setBuildAttempt(selectedReport.attempt);
                 host.publishReport(selectedReport.report, selectedReport.log);
-                host.offerReport(false);
             }
             host.publishWorkspaceDiagnostics(entries.flatMap(entry =>
                 reports.get(keilPathKey(entry.projectPath))?.report.diagnostics ?? []));
@@ -333,7 +331,6 @@ export class BuildOperations {
                 host.setBuildStatus(attempt.status);
                 host.output.appendLine(host.t('exitCode', String(result.code ?? result.signal ?? '-')));
                 if (failed && !task) host.output.show(true);
-                host.offerReport(true);
                 return !failed;
             } catch (error) {
                 if (signal.aborted) {

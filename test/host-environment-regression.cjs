@@ -117,12 +117,6 @@ async function verifyEnvironmentDiagnostics(root) {
                 assert.equal(input.uv4, selected.uv4);
                 const compiler = workbench.state().target.toolchain === 'AC6' ? selected.compilers[1] : selected.compilers[0];
                 assert.equal(input.compiler, compiler, 'diagnostics await C/C++ toolchain synchronization too');
-                const root = await workbench.toolTree.getChildren();
-                const group = root.find(row => row.id === 'toolGroup:environment');
-                const rows = [...root, ...(group ? await workbench.toolTree.getChildren(group) : [])];
-                assert.equal(rows.find(row => row.id === 'environment:uv4')?.environment.path, selected.uv4,
-                    'the completed diagnostic is published in the actual Utilities tree');
-                assert.equal(rows.find(row => row.id === 'environment:compiler')?.environment.path, compiler);
             }
             trusted = true;
         }

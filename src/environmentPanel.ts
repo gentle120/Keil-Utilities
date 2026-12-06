@@ -40,7 +40,7 @@ export class EnvironmentPanel {
             return;
         }
         const zh = vscode.env.language.toLowerCase().startsWith('zh');
-        const title = zh ? 'Keil Utility：工具链环境' : 'Keil Utility: Environment';
+        const title = zh ? 'Keil Utility：环境与工具' : 'Keil Utility: Environment & Tools';
         const panel = this.panel = vscode.window.createWebviewPanel(
             EnvironmentPanel.viewType, title, vscode.ViewColumn.Active,
             {
@@ -66,8 +66,15 @@ export class EnvironmentPanel {
                 return;
             }
             if (type === 'refresh') {
-                await this.recheck();
-                this.post();
+                try {
+                    await this.recheck();
+                } catch (error) {
+                    void vscode.window.showErrorMessage(zh
+                        ? `环境刷新失败：${String(error)}`
+                        : `Environment refresh failed: ${String(error)}`);
+                } finally {
+                    this.post();
+                }
                 return;
             }
             if (type === 'command') {
@@ -89,7 +96,15 @@ export class EnvironmentPanel {
                 const path = (message as { path?: unknown }).path;
                 if (typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
                     this.provider()?.rows.some(row => row.path === path)) {
-                    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
+                    try {
+                        await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
+                    } catch (error) {
+                        void vscode.window.showErrorMessage(zh
+                            ? `无法打开该路径：${String(error)}`
+                            : `Could not open the path: ${String(error)}`);
+                    } finally {
+                        this.post();
+                    }
                 }
             }
         });

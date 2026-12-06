@@ -4,7 +4,7 @@ import { guard } from 'lit/directives/guard.js';
 import type { MemoryNode, MemoryRegion, ReportData } from '../../../report/protocol.js';
 import { KuLitElement } from '../../shared/ku-lit-element.js';
 import { panelText } from '../../shared/panel-text.js';
-import { card, emptyState } from '../../shared/widgets.js';
+import { emptyState } from '../../shared/widgets.js';
 import type { SunburstRoot } from '../components/memory-sunburst.js';
 import '../components/memory-sunburst.js';
 import type { TreeEntry } from '../components/memory-tree.js';
@@ -90,8 +90,13 @@ export class MemoryPage extends KuLitElement {
                 : emptyState(panelText('no-map'), panelText('enable-listing'));
             return html`
                 <div class="ku-page ku-memory">
-                    ${this.capacities(memoryUsageRegions(this.data))}
-                    ${card(panelText('memory'), unavailable)}
+                    <section class="ku-memory-card" aria-labelledby="ku-memory-heading">
+                        <header class="ku-memory-head">
+                            <h2 id="ku-memory-heading" class="ku-memory-title">${panelText('memory-title')}</h2>
+                        </header>
+                        ${this.capacities(memoryUsageRegions(this.data))}
+                        <div class="ku-memory-empty">${unavailable}</div>
+                    </section>
                 </div>
             `;
         }
@@ -99,7 +104,11 @@ export class MemoryPage extends KuLitElement {
         const options: [Mode, string][] = [['all', panelText('memory-all')], ['ram', 'RAM'], ['rom', 'Flash']];
         return html`
             <div class="ku-page ku-memory">
-                <div class="ku-memory-toolbar">
+                <section class="ku-memory-card" aria-labelledby="ku-memory-heading">
+                    <header class="ku-memory-head">
+                        <h2 id="ku-memory-heading" class="ku-memory-title">${panelText('memory-title')}</h2>
+                    </header>
+                    <div class="ku-memory-toolbar">
                     <div class="ku-tabs" role="tablist" aria-label=${panelText('memory-mode')}>
                         ${options.map(([value, label]) => html`
                             <button type="button" role="tab"
@@ -120,27 +129,29 @@ export class MemoryPage extends KuLitElement {
                             @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value.toLowerCase(); }}>
                     </label>
                 </div>
-                <div class="ku-memory-layout" id="ku-memory-panel" role="tabpanel" aria-labelledby="ku-memory-tab-${this.mode}">
                     ${this.capacities(memoryUsageRegions({ ...this.data, memory: { ...this.data.memory, regions } }))}
-                    <div class="ku-sunburst-card">
-                        <ku-memory-sunburst
-                            .roots=${guard([this.data.memory, this.mode], () => this.roots())}
-                            selected=${this.selected}
-                            @arc-select=${(event: CustomEvent<{ key: string; toggle: boolean }>) => {
-                                const { key, toggle } = event.detail;
-                                this.selected = toggle && this.selected === key ? '' : key;
-                            }}
-                        ></ku-memory-sunburst>
+                    <div class="ku-memory-layout" id="ku-memory-panel" role="tabpanel" aria-labelledby="ku-memory-tab-${this.mode}">
+                        <div class="ku-sunburst-card">
+                            <ku-memory-sunburst
+                                flat
+                                .roots=${guard([this.data.memory, this.mode], () => this.roots())}
+                                selected=${this.selected}
+                                @arc-select=${(event: CustomEvent<{ key: string; toggle: boolean }>) => {
+                                    const { key, toggle } = event.detail;
+                                    this.selected = toggle && this.selected === key ? '' : key;
+                                }}
+                            ></ku-memory-sunburst>
+                        </div>
+                        <div class="ku-tree-card">
+                            <ku-memory-tree
+                                .entries=${guard([this.data.memory, this.mode], () => this.entries(regions))}
+                                query=${this.query}
+                                selected=${this.selected}
+                                @row-select=${(event: CustomEvent<{ key: string }>) => { this.selected = event.detail.key; }}
+                            ></ku-memory-tree>
+                        </div>
                     </div>
-                    <div class="ku-tree-card">
-                        <ku-memory-tree
-                            .entries=${guard([this.data.memory, this.mode], () => this.entries(regions))}
-                            query=${this.query}
-                            selected=${this.selected}
-                            @row-select=${(event: CustomEvent<{ key: string }>) => { this.selected = event.detail.key; }}
-                        ></ku-memory-tree>
-                    </div>
-                </div>
+                </section>
             </div>
         `;
     }

@@ -57,7 +57,11 @@ interface Pending {
     focusId?: string;
     draftKey?: string;
     dirty?: boolean;
+    values?: Record<string, NativeValue>;
 }
+
+const autoSaveDelay = 200;
+const maxAutoSaveRetries = 20;
 
 export interface FocusRequest {
     section: SettingsTab;
@@ -167,7 +171,11 @@ export class SettingsController {
 
     private previewRevision = 0;
     private previewTimer?: ReturnType<typeof setTimeout>;
+    private saveTimer?: ReturnType<typeof setTimeout>;
+    private saveRetries = 0;
+    private readonly draftReview = new Map<string, NativeValue | undefined>();
     private previewKeys = new Map<string, string>();
+    private draftReportedDirty: boolean | undefined = false;
     private readonly storage: Storage;
     private readonly post: (message: Record<string, unknown>) => void;
     private readonly onChange: () => void;
@@ -236,7 +244,7 @@ export class SettingsController {
         }
     }
 
-    private readDraft(): Record<string, NativeValue> | undefined {
+    private readDraft(): { values: Record<string, NativeValue>; baseline?: Record<string, unknown> } | undefined {
         const identity = this.draftIdentity();
         const key = this.draftKey(identity);
         if (!key) return undefined;
@@ -261,7 +269,10 @@ export class SettingsController {
                 this.clearDraft(key);
                 return undefined;
             }
-            return values as Record<string, NativeValue>;
+            const baseline: unknown = entry.baseline;
+            return { values: values as Record<string, NativeValue>,
+                baseline: baseline && typeof baseline === 'object' && !Array.isArray(baseline)
+                    ? baseline as Record<string, unknown> : undefined };
         } catch {
             this.clearDraft(key);
             return undefined;
@@ -272,9 +283,13 @@ export class SettingsController {
         const saved = this.readDraft();
         if (!saved) return false;
         let restored = 0;
-        for (const [name, value] of Object.entries(saved)) {
+        for (const [name, value] of Object.entries(saved.values)) {
             if (!Object.hasOwn(this.values, name) || typeof value !== typeof this.values[name]) continue;
             this.values[name] = value;
+            const original = saved.baseline && Object.hasOwn(saved.baseline, name) ? saved.baseline[name] : undefined;
+            if (value !== this.baseline[name] && original !== this.baseline[name]) {
+                this.draftReview.set(name, typeof original === 'string' || typeof original === 'boolean' ? original : undefined);
+            }
             restored++;
         }
         if (!restored) this.clearDraft();
@@ -290,7 +305,10 @@ export class SettingsController {
         }
         const identity = this.draftIdentity();
         const key = this.draftKey(identity);
-        const serialized = JSON.stringify({ version: DRAFT_VERSION, identity, savedAt: Date.now(), values: Object.fromEntries(edits) });
+        const baseline = Object.fromEntries(edits.map(([name]) => [name,
+            this.draftReview.has(name) ? this.draftReview.get(name) : this.baseline[name]]));
+        const serialized = JSON.stringify({ version: DRAFT_VERSION, identity, savedAt: Date.now(),
+            values: Object.fromEntries(edits), baseline });
         if (!key || serialized.length > MAX_DRAFT_CHARS || edits.length > MAX_DRAFT_FIELDS ||
             edits.some(([, value]) => typeof value === 'string' && value.length > MAX_DRAFT_FIELD_CHARS)) {
             this.clearDraft(key);
@@ -328,7 +346,7 @@ export class SettingsController {
 
     /* --------------------------------------------------------- lifecycle */
 
-    load(data: SettingsData): void {
+    load(data: SettingsData, subsequentEdits?: Record<string, NativeValue>): void {
         const key = this.draftKey(this.draftIdentity(data));
         const discardDraft = data.resetDraft === true ||
             (this.pending?.action === 'reload' && this.pending.draftKey === key);
@@ -348,13 +366,18 @@ export class SettingsController {
         for (const field of data.native?.commands ?? []) this.nativeFields.set(field.id, { ...field });
         this.baseline = this.buildValues();
         this.values = { ...this.baseline };
-        if (!discardDraft) this.restoreDraft();
+        this.draftReview.clear();
+        const restored = !discardDraft && this.restoreDraft();
+        for (const [name, value] of Object.entries(subsequentEdits ?? {})) {
+            if (Object.hasOwn(this.baseline, name) && typeof this.baseline[name] === typeof value) this.values[name] = value;
+        }
         this.pending = undefined;
+        this.saveRetries = 0;
         this.projectState = 'current';
         this.result = undefined;
         const tabs = this.visibleTabs();
         if (!tabs.includes(this.activeTab)) this.activeTab = tabs[0] ?? 'compiler';
-        this.edited();
+        this.edited(restored || subsequentEdits !== undefined);
     }
 
     visibleTabs(): SettingsTab[] {
@@ -429,6 +452,15 @@ export class SettingsController {
 
     validate(): ValidationIssue[] {
         const issues: ValidationIssue[] = [];
+        for (const name of [...COMPILER_NAMES, ...OUTPUT_NAMES]) {
+            const value = this.values[name];
+            if (typeof value !== 'string' || value === this.baseline[name]) continue;
+            // Reject characters that cannot be written to XML.
+            // eslint-disable-next-line no-control-regex
+            if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value)) {
+                issues.push({ name, message: this.text.invalidSettings ?? this.text.nativeOptionInvalid });
+            }
+        }
         for (const [id, field] of this.nativeFields) {
             const value = this.values[id];
             if (value === this.baseline[id]) continue;
@@ -508,10 +540,9 @@ export class SettingsController {
                 : this.text.settingsSaving;
         }
         if (this.diskChanged || this.unavailable) return this.text.settingsDiskChanged;
-        // Dirty state lives in the footer's unsaved counter. Repeating it in
-        // the page header made the same edit look like two separate warnings.
-        if (this.dirtyCount) return '';
-        return this.text.settingsReady;
+        if (this.draftReview.size) return this.text.settingsDraftReview ?? this.text.settingsUnsaved;
+        if (this.dirtyCount) return this.text.unsavedCount?.replace('{0}', String(this.dirtyCount)) ?? this.text.settingsUnsaved;
+        return this.result?.state === 'success' ? this.result.label : this.text.settingsReady;
     }
 
     get statusTone(): 'info' | 'warning' | 'success' {
@@ -523,16 +554,21 @@ export class SettingsController {
     /* ----------------------------------------------------------- editing */
 
     setValue(name: string, value: NativeValue): void {
+        if (value === this.values[name]) return;
+        this.draftReview.delete(name);
         this.values[name] = value;
+        this.saveRetries = 0;
         this.edited();
     }
 
     revert(name: string): void {
+        this.draftReview.delete(name);
         this.values[name] = this.baseline[name];
         this.edited();
     }
 
     revertAll(): void {
+        this.draftReview.clear();
         this.values = { ...this.baseline };
         this.edited();
     }
@@ -543,7 +579,7 @@ export class SettingsController {
     }
 
     /** Recompute derived state, persist the draft and schedule path previews. */
-    private edited(): void {
+    private edited(autoSave = true): void {
         if (this.projectState === 'current') this.result = undefined;
         this.refreshPathPreviews();
         // A changed project must stay editable.  Reloading automatically here
@@ -551,7 +587,24 @@ export class SettingsController {
         // reload, which left the page permanently locked when the host was busy
         // or the message was lost.  The banner now offers an explicit reload.
         this.persistDraft();
+        const dirty = this.dirtyCount > 0 || this.pending?.action === 'save';
+        if (dirty !== this.draftReportedDirty || this.pending?.action === 'save') {
+            this.draftReportedDirty = dirty;
+            this.post({ action: 'draftState', dirty });
+        }
+        this.scheduleSave(autoSave);
         this.onChange();
+    }
+
+    private scheduleSave(enabled: boolean, delay = autoSaveDelay): void {
+        clearTimeout(this.saveTimer);
+        if (enabled && this.settings && !this.saveDisabled && !this.draftReview.size) {
+            this.saveTimer = setTimeout(() => { this.flushAutoSave(); }, delay);
+        }
+    }
+
+    flushAutoSave(): boolean {
+        return this.save(undefined, true);
     }
 
     /* ---------------------------------------------------- path previews */
@@ -608,20 +661,24 @@ export class SettingsController {
         return { compiler, output, ...(Object.keys(native).length && { native }) };
     }
 
-    save(focusId?: string): boolean {
-        if (!this.settings || this.saveDisabled) return false;
+    save(focusId?: string, automatic = false): boolean {
+        clearTimeout(this.saveTimer);
+        if (!this.settings || this.saveDisabled || (automatic && this.draftReview.size)) return false;
+        if (!automatic) this.saveRetries = 0;
         const issues = this.validate();
         if (issues.length) {
             const invalid = issues[0];
             // Jump to the offending field's tab before focusing it (the field
             // may live on a page that is not currently active).
-            this.activeTab = this.tabOfField(invalid.name);
-            this.focusRequest = { section: this.activeTab, field: invalid.name, focusTab: false };
+            if (!automatic) {
+                this.activeTab = this.tabOfField(invalid.name);
+                this.focusRequest = { section: this.activeTab, field: invalid.name, focusTab: false };
+            }
             this.result = { label: invalid.message, state: 'error' };
             this.onChange();
             return false;
         }
-        this.pending = { action: 'save', focusId, draftKey: this.draftKey() };
+        this.pending = { action: 'save', focusId, draftKey: this.draftKey(), values: { ...this.values } };
         this.post({ action: 'save', ...this.valuesForSave() });
         this.onChange();
         return true;
@@ -638,6 +695,7 @@ export class SettingsController {
 
     reload(): void {
         if (this.pending) return;
+        clearTimeout(this.saveTimer);
         this.pending = { action: 'reload', dirty: !!this.dirtyCount, draftKey: this.draftKey() };
         this.post({ action: 'reload', dirty: !!this.dirtyCount });
         this.onChange();
@@ -675,12 +733,13 @@ export class SettingsController {
             case 'projectState': {
                 if (!this.settings) return;
                 const state = data.state as ProjectState;
-                if (this.projectState !== state && (state === 'current' ||
-                    (state === 'unavailable' && this.result?.label === this.text.settingsChanged))) {
+                if (this.projectState === state) return;
+                const resumed = this.projectState === 'unavailable' && state === 'current';
+                if (state === 'current' || (state === 'unavailable' && this.result?.label === this.text.settingsChanged)) {
                     this.result = undefined;
                 }
                 this.projectState = state;
-                this.edited();
+                this.edited(resumed);
                 return;
             }
             case 'reloadCancelled':
@@ -701,11 +760,15 @@ export class SettingsController {
         if (!this.settings) return;
         if (data.success) {
             if (this.pending?.action !== 'save') return;
-            const { focusId, draftKey: savedDraftKey } = this.pending;
+            const { focusId, draftKey: savedDraftKey, values: written } = this.pending;
+            const subsequentEdits = Object.fromEntries(Object.entries(this.values).filter(([key, value]) => value !== written?.[key]));
             this.clearDraft(savedDraftKey);
-            this.load({ ...(data.settings as SettingsData), resetDraft: true });
-            if (focusId) this.focusRequest = { section: this.tabOfField(focusId), field: focusId };
+            // Publish the rebased state even if the edits made during the save netted to zero.
+            this.draftReportedDirty = undefined;
+            this.load({ ...(data.settings as SettingsData), resetDraft: true }, subsequentEdits);
+            if (focusId && this.activeTab === this.tabOfField(focusId)) this.focusRequest = { section: this.activeTab, field: focusId };
         } else {
+            const retry = this.pending?.action === 'save' && data.retry === true;
             if (data.conflict && this.projectState !== 'unavailable') this.projectState = 'changed';
             if (data.unavailable) this.projectState = 'unavailable';
             this.pending = undefined;
@@ -713,7 +776,8 @@ export class SettingsController {
                 this.activeTab = this.tabOfField(data.fieldId);
                 this.focusRequest = { section: this.activeTab, field: data.fieldId };
             }
-            this.edited();
+            this.edited(false);
+            if (retry && this.saveRetries++ < maxAutoSaveRetries) this.scheduleSave(true, 1250);
         }
         const label = data.unavailable && data.label === this.text.settingsChanged ? '' : String(data.label ?? '');
         this.result = label ? { label, state: data.success ? 'success' : 'error' } : undefined;
@@ -721,7 +785,7 @@ export class SettingsController {
     }
 
     private handlePicked(data: Record<string, unknown>): void {
-        if (!this.settings || this.pending || this.projectState === 'unavailable' || typeof data.value !== 'string') return;
+        if (!this.settings || this.pending?.action === 'reload' || this.projectState === 'unavailable' || typeof data.value !== 'string') return;
         const name = String(data.field ?? '');
         const kind = this.nativeFields.get(name)?.kind;
         if ((name === 'includePath' && this.settings.compiler) || kind === 'paths') {
@@ -730,11 +794,15 @@ export class SettingsController {
             const current = String(this.values[name] ?? '');
             this.values[name] = current && !current.endsWith('\n') ? `${current}\n${data.value}` : current + data.value;
         } else if ((name === 'directory' && this.settings.output) || kind === 'directory' || kind === 'file') {
+            if (this.values[name] === data.value) return;
             this.values[name] = data.value;
         } else {
             return;
         }
-        this.edited();
+        this.draftReview.delete(name);
+        this.saveRetries = 0;
+        this.edited(false);
+        this.flushAutoSave();
     }
 
     selectTab(tab: SettingsTab): void {
@@ -745,5 +813,6 @@ export class SettingsController {
 
     dispose(): void {
         clearTimeout(this.previewTimer);
+        clearTimeout(this.saveTimer);
     }
 }

@@ -90,10 +90,11 @@ const flashZh: Record<string, string> = {
     deviceModel: '芯片型号', deviceModelCandidates: '候选：{0}', deviceModelUnknown: '未识别', detectionProjectDevice: '工程目标',
     firmwareAndTarget: '固件', chip: '芯片', targetConfig: '目标配置', targetConfigSuggested: '建议目标配置',
     targetElf: '目标 ELF', manualElf: '手选 ELF', browseElf: '浏览 ELF…', useTargetElf: '恢复目标 ELF',
+    targetHex: '目标 HEX', noHex: '没有可用的 HEX', openHex: '打开 HEX',
     noFirmware: '没有可用的 ELF', recent: '最新', old: '较旧', unknown: '未验证来源', unavailableFirmware: '不可用', unavailableValue: '—',
     actions: '操作', ready: '已就绪', blocked: '未就绪', blockedHint: '当前配置不能执行烧录',
     running: '进行中', stop: '停止', flash: '烧录', debug: '调试',
-    debugBackend: '调试后端', debugSymbols: '调试符号', debugLaunchFile: '配置文件', configureDebug: '一键配置 Cortex-Debug',
+    debugBackend: '调试后端', debugSymbols: '调试产物来源', debugLaunchFile: '配置文件', configureDebug: '一键配置 Cortex-Debug',
     output: '烧录日志', emptyLog: '暂无烧录日志', openOutput: '打开输出',
     advancedConnection: '高级连接', flashSettings: '连接参数', toolSettings: '工具设置',
     tabBuild: '编译', compile: '编译', rebuild: '重新编译', clean: '清理', viewReport: '构建报告',
@@ -116,10 +117,11 @@ const flashEn: Record<string, string> = {
     deviceModel: 'Chip model', deviceModelCandidates: 'Candidates: {0}', deviceModelUnknown: 'Unidentified', detectionProjectDevice: 'Project device',
     firmwareAndTarget: 'Firmware', chip: 'Device', targetConfig: 'Target config', targetConfigSuggested: 'Suggested target config',
     targetElf: 'Target ELF', manualElf: 'Custom ELF', browseElf: 'Browse ELF…', useTargetElf: 'Use target ELF',
+    targetHex: 'Target HEX', noHex: 'No HEX available', openHex: 'Open HEX',
     noFirmware: 'No ELF available', recent: 'Current', old: 'Stale', unknown: 'Unverified', unavailableFirmware: 'Unavailable', unavailableValue: '—',
     actions: 'Actions', ready: 'Ready', blocked: 'Not ready', blockedHint: 'The current configuration cannot flash',
     running: 'Running', stop: 'Stop', flash: 'Flash', debug: 'Debug',
-    debugBackend: 'Debug server', debugSymbols: 'Debug symbols', debugLaunchFile: 'Configuration file', configureDebug: 'Configure Cortex-Debug',
+    debugBackend: 'Debug server', debugSymbols: 'Debug artifact source', debugLaunchFile: 'Configuration file', configureDebug: 'Configure Cortex-Debug',
     output: 'Flash log', emptyLog: 'No flash log yet', openOutput: 'Open output',
     advancedConnection: 'Advanced connection', flashSettings: 'Connection settings', toolSettings: 'Tool settings',
     tabBuild: 'Build', compile: 'Build', rebuild: 'Rebuild', clean: 'Clean', viewReport: 'Build report',
@@ -131,7 +133,7 @@ const flashEn: Record<string, string> = {
 
 const environmentZh: Record<string, string> = {
     navLabel: '页面导航',
-    title: '工具链环境', subtitle: '当前工作区解析到的 Keil、编译器与调试器工具。',
+    title: '环境与工具', subtitle: '当前工作区解析到的 Keil、编译器与调试器工具。',
     recheck: '重新检查', empty: '还没有环境检查结果。可在「工具」视图运行「检查环境」。', loading: '正在读取环境…',
     ready: '就绪', missing: '缺失', error: '错误', unchecked: '未检查',
     locate: '定位', fix: '打开设置', count: '{0}/{1} 就绪',
@@ -142,7 +144,7 @@ const environmentZh: Record<string, string> = {
 
 const environmentEn: Record<string, string> = {
     navLabel: 'Panel pages',
-    title: 'Toolchain environment', subtitle: 'Keil, compilers and debugger tools resolved for this workspace.',
+    title: 'Environment & tools', subtitle: 'Keil, compilers and debugger tools resolved for this workspace.',
     recheck: 'Check again', empty: 'No environment checks yet. Run “Check environment” from the Tools view.', loading: 'Loading environment…',
     ready: 'Ready', missing: 'Missing', error: 'Error', unchecked: 'Not checked',
     locate: 'Locate', fix: 'Open settings', count: '{0}/{1} ready',

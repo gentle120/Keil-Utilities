@@ -54,7 +54,7 @@ src/webview/
 
 Target 设置用 `flush` 内容模式：自管 `.settings-scroll` 滚动区 + 固定底部保存栏。
 2026-12-05 起设置页以「概览」为首 tab，概览中的目标信息、编译/内存/输出摘要可跳转对应页；
-保存改为显式保存，页头不再重复 footer 的未保存计数。
+字段编辑停顿后自动保存，页首显示状态；输入无效或工程文件变化时保留草稿并说明原因。
 
 ### 三面板工作台
 
@@ -62,9 +62,11 @@ Target 设置用 `flush` 内容模式：自管 `.settings-scroll` 滚动区 + �
 
   `FlashView.probe` 是烧录后端的探针列表，`FlashView.detector` 单独记录物理探针选择、枚举和读取结果。在受信任的工作区，可用 OpenOCD 和 CMSIS-DAP 或原生 ST-Link DAP，按精确序列号只读获取 SWD 标识，不依赖工程、ELF 或目标配置。枚举探针不等于识别芯片；读取结果区分部分标识与已识别芯片系列，不保证精确型号，也不写入烧录配置。
 
-  固件与烧录连接按工程目标保存在编辑器会话中，不继承或写回 µVision 的下载和调试配置。OpenOCD 只为工程目标 ELF 和已知芯片建议目标脚本（如 `STM32F103C8` 对应 `target/stm32f1x.cfg`），不覆盖显式的板级或目标脚本，也不对手选 ELF 应用建议。安装预设在所选 OpenOCD 的安装中解析，在隔离目录运行；混用显式自定义脚本时，`source [find helper.cfg]` 会先搜索安装，再搜索工程目录。依赖 `source ./helper.cfg` 等工程相对路径的配置可改用显式目标 `.cfg`，保留原有工程工作目录。「调试」独立选择 Cortex-Debug 后端，引用当前工程目标的调试输出路径生成 `launch.json`，不读取烧录或识别连接，也不直接启动调试。
+  固件与烧录连接按工程目标保存在编辑器会话中，不继承或写回 µVision 的下载和调试配置。OpenOCD 只为工程目标 ELF 和已知芯片建议目标脚本（如 `STM32F103C8` 对应 `target/stm32f1x.cfg`），不覆盖显式的板级或目标脚本，也不对手选 ELF 应用建议。安装预设在所选 OpenOCD 的安装中解析，在隔离目录运行；混用显式自定义脚本时，`source [find helper.cfg]` 会先搜索安装，再搜索工程目录。依赖 `source ./helper.cfg` 等工程相对路径的配置可改用显式目标 `.cfg`，保留原有工程工作目录。
+
+  「调试」独立选择后端，只生成 `launch.json`，不启动调试。生成项以 `目标 (后端)` 命名，末尾的 `keilUtility` 绑定块记录工作区、相对工程路径和确切目标，旧绑定格式仍可读取。用户先编译，再按 F5；VS Code 通过 Keil Utility 读取本次目标输出，直接使用原生 ELF，或从有效的 ARM AXF 准备按内容区分的 `.elf` 副本。使用 OpenOCD 时，生成项保留该 ELF 的调试符号，并由 OpenOCD 按加载段写入和校验，再复位暂停，避免 Keil 初始化数据被 GDB 的按节下载遗漏。显式 `loadFiles`、自定义启动命令及非生成项沿用用户配置；显式 `runToEntryPoint` 仍生效。生成项不支持 `preLaunchTask`，因为 VS Code 会在任务执行前解析命令变量。
 - **目标配置**：`overview` 作为首 tab，展示目标身份、编译计数、内存区域和输出摘要；
-  `compiler/paths/memory/output` 保留原结构化编辑，底部固定保存栏。
+  `compiler/paths/memory/output` 保留原结构化编辑，使用和概览相同的自动保存流程。
 - **构建报告**：`overview` 是结论条 + 12 列双列仪表盘；结论条包含结果、错误/警告、目标/编译器/
   耗时和“重新编译”主操作；内存按 region 合并为行，Top5 模块用表格，诊断可跳转诊断 tab。
 
@@ -102,5 +104,5 @@ node scripts/stage-assets.cjs          → out/webview/assets/codicon.{css,ttf}
   Playwright 冒烟，注入真实文案包与 mock VS Code API，断言导航、控件、消息协议与响应式布局。
   flash 冒烟覆盖固件切换与恢复、无工程芯片识别、两类探针的独立选择、日志进度和窄窗标签布局。
   report 冒烟断言唯一结论条、双列网格、内存 region 行、`rebuild` 消息与 360px 窄窗；
-  target settings 冒烟覆盖概览首 tab、278px/1030px 截图与显式保存栏。
+  target settings 冒烟覆盖概览首 tab、278px/1030px 布局与自动保存。
 - `npm run compile && npm run lint && npm run test:unit && npm run test:ui`。

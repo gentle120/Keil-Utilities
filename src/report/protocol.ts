@@ -206,6 +206,7 @@ export interface FlashConnectionView {
     profileRows?: { label: string; value: string }[];
     reason?: string;
     recovery?: 'probe' | 'configuration' | 'tool';
+    recoveryAction?: { action: 'openKeil' | 'configureInstallation'; label: string };
     targetConfigSuggested?: boolean;
     canConfigure: boolean;
     canProgram: boolean;
@@ -252,6 +253,7 @@ export interface FlashDetectorView extends FlashProbePanelView {
 }
 
 export interface FlashView {
+    legacy?: boolean;
     detail?: string;
     log?: string;
     language: 'zh-cn' | 'en';

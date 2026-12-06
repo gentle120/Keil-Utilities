@@ -47,6 +47,7 @@ export interface KeilTarget {
     executable?: string;
     executableDisabled?: true;
     externalFlash?: boolean;
+    legacyFlashDriver?: string;
     compilerFolder?: string;
     compilerVersion?: string;
     compilerVersionCode?: string;
@@ -91,8 +92,8 @@ export function resolveKeilPath(root: string, value: string): string {
 }
 
 export function keilOutputName(output: KeilOutput): string {
-    // uVision drops the filename when a non-empty output directory lacks a final backslash.
-    return !output.directory || output.directory.endsWith('\\') ? output.name : '';
+    // uVision drops the filename when a non-empty output directory lacks a final separator.
+    return !output.directory || /[\\/]$/.test(output.directory) ? output.name : '';
 }
 
 export function keilPathKey(file: string): string {
@@ -202,6 +203,9 @@ export async function parseKeilProject(filePath: string, text: string): Promise<
             const outputName = output ? keilOutputName(output) : '';
             const executableDisabled = value(common, 'CreateExecutable') === '0' || value(common, 'CreateLib') === '1';
             const externalFlash = value(options, 'Utilities', 'Flash1', 'UseExternalTool') === '1';
+            const legacyFlashDriver = product !== 'ARM' && !externalFlash
+                && value(options, 'Utilities', 'Flash1', 'UseTargetDll') === '1'
+                ? value(options, 'Utilities', 'Flash2')?.trim() : undefined;
             const executable = product === 'ARM' && output?.name && !executableDisabled
                 ? resolveKeilPath(resolveKeilPath(root, output.directory),
                     extname(outputName) ? outputName : `${outputName}.axf`)
@@ -218,6 +222,7 @@ export async function parseKeilProject(filePath: string, text: string): Promise<
                 name, product, groups: sourceGroups(target, root, type), executable, output,
                 ...(executableDisabled && { executableDisabled: true }),
                 ...(externalFlash && { externalFlash }),
+                ...(legacyFlashDriver && { legacyFlashDriver }),
                 device: value(common, 'Device') || undefined,
                 ...(vendor && { vendor }),
                 cpu: value(common, 'Cpu') || armCpu || undefined,

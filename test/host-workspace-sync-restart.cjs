@@ -1,0 +1,103 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const extension = require('vscode').extensions.getExtension('keil-utility-local.keil-utility');
+const vscode = createRequire(path.join(extension.extensionPath, 'package.json'))('vscode');
+
+const command = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
+const key = file => process.platform === 'win32' ? path.normalize(file).toLowerCase() : path.normalize(file);
+const explorer = () => (vscode.workspace.workspaceFolders ?? []).map(folder => key(folder.uri.fsPath));
+
+async function projectChoices() {
+    const original = vscode.window.showQuickPick;
+    let choices = [];
+    try {
+        vscode.window.showQuickPick = async items => { choices = await items; };
+        await command('useProject');
+        return choices;
+    } finally {
+        vscode.window.showQuickPick = original;
+    }
+}
+
+async function assertProjects(expected, active) {
+    const choices = await projectChoices();
+    assert.deepEqual(choices.map(choice => key(choice.path)).sort(), expected.map(key).sort(), 'visible Keil projects');
+    if (active) assert.equal(choices.find(choice => choice.detail)?.path && key(choices.find(choice => choice.detail).path), key(active),
+        'active Keil project');
+}
+
+async function run(root, scenario, state, next) {
+    const at = relative => vscode.Uri.file(path.join(root, relative)).fsPath;
+    const stm = at('stm32l496/MDK-ARM/Board.uvprojx');
+    const car = at('car/Car.uvprojx');
+    const stmRoot = key(at('stm32l496'));
+    const carRoot = key(at('car'));
+    const workspace = key(at('Projects.code-workspace'));
+    assert.equal(key(vscode.workspace.workspaceFile.fsPath), workspace, 'keeps the original named workspace');
+    await extension.activate();
+    if (scenario === 'last-root') {
+        if (state.step === 'initial') {
+            assert.deepEqual(explorer(), [stmRoot]);
+            await assertProjects([stm], stm);
+            await next('closed');
+            await command('exitProject', stm);
+            assert.deepEqual(explorer(), [], 'explicit Exit removes the final Explorer root in a named workspace');
+            // Either VS Code restarts itself on index zero, or we reload to verify persistence.
+            await vscode.commands.executeCommand('workbench.action.reloadWindow');
+        } else if (state.step === 'closed') {
+            assert.notEqual(process.pid, state.pid, 'the closed state is observed in a fresh extension host');
+            assert.deepEqual(explorer(), [], 'the final root stays removed after restart');
+            await assertProjects([]);
+            await fs.access(stm);
+            await next('restored');
+            await command('restoreProject', stm);
+            assert.deepEqual(explorer(), [stmRoot], 'Restore adds the original folder back');
+            await vscode.commands.executeCommand('workbench.action.reloadWindow');
+        } else {
+            assert.equal(state.step, 'restored');
+            assert.notEqual(process.pid, state.pid, 'the restored state is observed in a fresh extension host');
+            assert.deepEqual(explorer(), [stmRoot]);
+            await assertProjects([stm]);
+            await next('done');
+        }
+    } else if (state.step === 'initial') {
+        assert.deepEqual(explorer(), [stmRoot, carRoot]);
+        await command('import', vscode.Uri.file(at('External Membership.uvmpw')));
+        await command('useProject', stm);
+        await assertProjects([stm, car], stm);
+        await next('first-root-removed');
+        assert.equal(vscode.workspace.updateWorkspaceFolders(0, 1), true, 'Explorer accepts removal of its first folder');
+        // Removing index zero restarts VS Code's extension host. Do not manually rescan.
+    } else {
+        assert.equal(state.step, 'first-root-removed');
+        assert.notEqual(process.pid, state.pid, 'changing the first Explorer folder restarted the extension host');
+        assert.deepEqual(explorer(), [carRoot], 'startup does not reopen the removed root');
+        await assertProjects([car]);
+        await command('discover');
+        assert.deepEqual(explorer(), [carRoot]);
+        await assertProjects([car]);
+        await fs.access(stm);
+        await next('done');
+    }
+}
+
+async function drive() {
+    const { KEIL_WORKSPACE_SYNC_ROOT: root, KEIL_WORKSPACE_SYNC_SCENARIO: scenario } = process.env;
+    const stateFile = path.join(root, 'phase.json');
+    const next = step => fs.writeFile(stateFile, JSON.stringify({ step, pid: process.pid }));
+    try {
+        const state = await fs.readFile(stateFile, 'utf8').then(JSON.parse, error => {
+            if (error.code !== 'ENOENT') throw error;
+            return { step: 'initial' };
+        });
+        await run(root, scenario, state, next);
+        if ((await fs.readFile(stateFile, 'utf8').then(JSON.parse)).step !== 'done') return;
+    } catch (error) {
+        await fs.writeFile(path.join(root, 'failure.txt'), String(error.stack ?? error));
+    }
+    await vscode.commands.executeCommand('workbench.action.quit');
+}
+
+exports.activate = () => setImmediate(() => { void drive(); });

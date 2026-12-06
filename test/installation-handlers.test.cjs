@@ -32,3 +32,39 @@ test('settings opens the extension settings through the host', async () => {
     assert.equal(await table.settings({}, false), true);
     assert.deepEqual(calls, [['settings']]);
 });
+
+test('flash tool auto-detect tolerates a null path setting', async () => {
+    const Module = require('node:module');
+    const updates = [];
+    const vscodeMock = {
+        workspace: {
+            getConfiguration: () => ({
+                get: (key, fallback) => key === 'openocdPath' ? null : fallback,
+                update: async (key, value) => { updates.push([key, value]); }
+            })
+        },
+        ConfigurationTarget: { Global: 1 }
+    };
+    const modulePath = require.resolve('../out/src/features/installation');
+    delete require.cache[modulePath];
+    const original = Module._load;
+    let feature;
+    try {
+        Module._load = function (request, parent, isMain) {
+            if (request === 'vscode') return vscodeMock;
+            if (request === '../nativeFlash' || request.endsWith('/nativeFlash')) {
+                return { resolveNativeFlashExecutable: async () => undefined };
+            }
+            return original.call(this, request, parent, isMain);
+        };
+        feature = require(modulePath);
+    } finally {
+        Module._load = original;
+    }
+    const host = {
+        windows: true, output: { appendLine() {} }, extensionId: 'keil-utility', installSetting: 'installDirectory',
+        isDisposed: () => false, uv4: () => undefined, setUv4() {}, syncCpp: async () => {}, t: key => key
+    };
+    await new feature.Installation(host).autoDetectFlashTools();
+    assert.deepEqual(updates, []);
+});

@@ -48,7 +48,7 @@ export class OverviewPage extends KuLitElement {
     private buildAttributes(): TemplateResult {
         const { project, build } = this.data;
         return html`
-            <section class="ku-workbench-section ku-report-attributes" aria-labelledby="ku-report-attributes">
+            <section class="ku-workbench-section ku-report-card ku-report-attributes" aria-labelledby="ku-report-attributes">
                 <h2 id="ku-report-attributes" class="ku-workbench-section-title">${panelText('buildAttributes')}</h2>
                 <div class="ku-report-facts">
                     ${kv(panelText('project'), project.name)}
@@ -68,7 +68,7 @@ export class OverviewPage extends KuLitElement {
         const hasCounts = build.hasTotals || diagnostics.length > 0;
         const rebuilding = this.rebuilding || this.requested || build.result === 'running';
         return html`
-            <section class="ku-workbench-section ku-report-build" aria-labelledby="ku-report-build">
+            <section class="ku-workbench-section ku-report-card ku-report-build" aria-labelledby="ku-report-build">
                 <h2 id="ku-report-build" class="ku-workbench-section-title">${panelText('buildOutputs')}</h2>
                 <div class="ku-report-facts">
                     <div class="ku-conclusion">
@@ -97,7 +97,7 @@ export class OverviewPage extends KuLitElement {
     private memorySummary(): TemplateResult {
         const regions = memoryUsageRegions(this.data);
         return html`
-            <section class="ku-workbench-section ku-report-memory-summary" aria-labelledby="ku-report-memory-summary">
+            <section class="ku-workbench-section ku-report-card ku-report-memory-summary" aria-labelledby="ku-report-memory-summary">
                 <div class="ku-memory-heading">
                     <h2 id="ku-report-memory-summary" class="ku-workbench-section-title">${panelText('memory')}</h2>
                     ${regions.length ? html`<span class="ku-muted">${panelText('used')} / ${panelText('capacity')}</span>` : nothing}

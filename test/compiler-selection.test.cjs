@@ -62,6 +62,17 @@ test('AC5 and AC6 round trips only replace the selected target native compiler d
     assert.equal(selectXml(switched, ac6), switched, 'selecting the same compiler must not dirty native XML');
 });
 
+test('same numeric version code but different full version is not treated as selected', async () => {
+    const target = armTarget('Debug', '<pCCUsed>5060750::V5.06.7 (build 50)::ARMCC</pCCUsed><uAC6>0</uAC6>');
+    const parsed = await parseKeilProject(path.resolve('Board.uvprojx'), projectXml(target));
+    const selected = parsed.targets[0];
+    assert.equal(selected.compilerVersionCode, '5060750');
+    assert.equal(selected.compilerVersion, 'V5.06.7 (build 50)');
+    const update6 = { toolchain: 'AC5', compilerFolder: 'ARMCC', version: 'V5.06 update 6 (build 750)', versionCode: '5060750' };
+    assert.equal(isSelectedCompiler(selected, update6), false);
+    assert.equal(isSelectedCompiler(selected, { ...update6, version: 'V5.06.7 (build 50)' }), true);
+});
+
 test('compiler selection inserts missing fields in native order and supports registered folder names with spaces', async () => {
     for (const compiler of ['', '<uAC6>0</uAC6>', `<pCCUsed>${descriptor5}</pCCUsed>`]) {
         const switched = selectXml(projectXml(armTarget('Debug', compiler)), customAc6);

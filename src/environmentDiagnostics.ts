@@ -183,6 +183,13 @@ async function inspectPath(path: string, roots: readonly string[]): Promise<Loca
     }
 }
 
+function unquotePath(value: string): string {
+    const trimmed = value.trim();
+    return trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+        ? trimmed.slice(1, -1).trim()
+        : trimmed;
+}
+
 async function locate(tool: Tool, roots: readonly string[]): Promise<LocatedTool> {
     const value = tool.path?.trim();
     if (!value) return { status: 'missing', detail: 'No executable path was resolved.' };
@@ -200,12 +207,15 @@ async function locate(tool: Tool, roots: readonly string[]): Promise<LocatedTool
     // Never resolve a PATH entry through the project or the current working directory.
     const entries = (process.env.PATH ?? '').split(delimiter).slice(0, maxPathEntries);
     const suffix = process.platform === 'win32' && !/\.exe$/i.test(value) ? '.exe' : '';
-    for (const directory of entries) {
+    let firstError: LocatedTool | undefined;
+    for (const entry of entries) {
+        const directory = unquotePath(entry);
         if (!isAbsolute(directory) || networkPath.test(directory) || roots.some(root => within(root, directory))) continue;
         const candidate = await inspectPath(join(directory, `${value}${suffix}`), roots);
         if (candidate.status === 'ready') return candidate;
+        if (candidate.status === 'error' && !firstError) firstError = candidate;
     }
-    return { path: value, status: 'missing', detail: 'The executable was not found in the inspected local PATH entries.' };
+    return firstError ?? { path: value, status: 'missing', detail: 'The executable was not found in the inspected local PATH entries.' };
 }
 
 function versionArguments(tool: Tool, path: string): string[] | undefined {

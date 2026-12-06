@@ -73,7 +73,7 @@ const HANDLED_ACTIONS = [
     'configureInstallation', 'configureLaunch', 'copyArtifactPath', 'createFile', 'createFolder',
     'createTarget', 'debug', 'debugQuick', 'debuggerDetails', 'debuggerSettings', 'deleteSelection',
     'deleteTarget', 'detectAnyChip', 'detectChip', 'detectInstallation', 'discover',
-    'editSourceOptions', 'excludeSource', 'exitProject', 'export', 'exportAttach',
+    'draftState', 'editSourceOptions', 'excludeSource', 'exitProject', 'export', 'exportAttach',
     'exportCompilationDatabase', 'exportLaunch', 'flash', 'flashToolSettings',
     'import', 'includePaths', 'includeSource', 'inspectSourceOptions', 'installFlashTool',
     'language', 'memorySettings', 'moveFile', 'new', 'open', 'openArtifact', 'openKeil',

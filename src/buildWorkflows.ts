@@ -797,7 +797,9 @@ export interface SingleFileCompileResult {
 }
 
 export async function runSingleFileCompile(plan: CompilerInvocation, signal?: AbortSignal,
-    onOutput?: (text: string) => void, timeoutMs = 120000, beforeSpawn?: () => Promise<void>): Promise<SingleFileCompileResult> {
+    onOutput?: (text: string) => void, timeoutMs = 120000, beforeSpawn?: () => Promise<void>,
+    terminationGraceMs = 15000): Promise<SingleFileCompileResult> {
+    const grace = Number.isFinite(terminationGraceMs) && terminationGraceMs > 0 ? terminationGraceMs : 15000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         throw new Error('Single-file compile timeout must be positive and finite.');
     }
@@ -841,7 +843,16 @@ export async function runSingleFileCompile(plan: CompilerInvocation, signal?: Ab
     let cancellation: Promise<void> | undefined;
     let processError: Error | undefined;
     let timedOut = false;
-    const stop = () => { cancellation ??= terminateProcessTree(child); };
+    let settleCancelled: (() => void) | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleCancellationSettlement = () => {
+        if (!settleCancelled || graceTimer) return;
+        graceTimer = setTimeout(() => settleCancelled?.(), grace);
+    };
+    const stop = () => {
+        cancellation ??= terminateProcessTree(child);
+        scheduleCancellationSettlement();
+    };
     const emit = (line: string) => {
         const chunk = `${line}\n`;
         output.append(chunk);
@@ -866,6 +877,8 @@ export async function runSingleFileCompile(plan: CompilerInvocation, signal?: Ab
     let result: { code: number | null; signal: NodeJS.Signals | null };
     try {
         result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveResult, reject) => {
+            settleCancelled = () => resolveResult({ code: null, signal: 'SIGKILL' });
+            if (cancellation) scheduleCancellationSettlement();
             child.once('error', error => {
                 if (child.pid) {
                     processError = error;
@@ -875,6 +888,7 @@ export async function runSingleFileCompile(plan: CompilerInvocation, signal?: Ab
                 }
             });
             child.once('close', async (code, exitSignal) => {
+                if (graceTimer) clearTimeout(graceTimer);
                 consume(() => {
                     lines.write(stdoutDecoder.end());
                     stderr.write(stderrDecoder.end());
@@ -889,6 +903,7 @@ export async function runSingleFileCompile(plan: CompilerInvocation, signal?: Ab
         });
     } finally {
         clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
         signal?.removeEventListener('abort', stop);
     }
     return {

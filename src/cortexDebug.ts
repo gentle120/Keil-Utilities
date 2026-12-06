@@ -1,16 +1,21 @@
 import * as vscode from 'vscode';
-import { basename, dirname, extname, isAbsolute, relative, sep } from 'path';
+import { tmpdir } from 'os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
+import { ensureElfArtifact, fingerprintFirmware, generatedElfPath, publishFirmwareCopy, readFirmware, sameFirmware,
+    type FirmwareFile } from './artifacts';
 import { keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
 import { createDebugConfiguration, debugArtifactToCheck, debuggerExtensionId, DebugConfigurationExtras, DebugConnectionContext, DebugRequest,
     DebugSelection, effectiveDebugConfiguration, LaunchDebugProfile, ProbeServer, pyOcdExecutableForPython,
     resolveDebugSelection, SavedDebugProfile, savedDebugSelection, supportedDebugConfigurations } from './debugConfig';
 import { confirmOperation } from './projectCommands';
 import { DebugExportError, readDebugExport, writeDebugExport } from './debugExport';
+import { isCortexTarget } from './domain/commandKinds';
 import { detectRtos } from './features/rtosDetect';
 import { pyOcdTargetId } from './flashCommands';
-import { isOpenOcdConfigFile, openOcdConfigFiles, openOcdTargetCompatible, openOcdTransportSelection,
+import { assertArmElf, isOpenOcdConfigFile, openOcdConfigFiles, openOcdTargetCompatible, openOcdTransportSelection,
     quoteOpenOcdWord, suggestOpenOcdTargetConfig } from './nativeFlash';
+import { assertProjectSnapshot, ProjectConflict, readProjectSnapshot, type ProjectSnapshot } from './projectFiles';
 import { TextKey } from './strings';
 
 type Text = (key: TextKey, value?: string) => string;
@@ -106,11 +111,17 @@ function binding(project: KeilProjectDocument, target: KeilTarget, request: Debu
     const directory = dirname(project.path);
     const key = `keilUtility.debugBinding:${JSON.stringify([keilPathKey(project.path), target.name, request])}`;
     const saved = state.get<unknown>(key) ?? state.get<unknown>(`keilUtility.debug:${project.path}:${target.name}:${request}`);
+    const entries = () => launchProfiles(folder, request).filter(({ configuration }) => {
+        const effective = effectiveDebugConfiguration(configuration);
+        if (effective.executable !== debugElfVariable) return true;
+        const bound = folder && editorDebugTarget(effective, folder.uri.fsPath);
+        return bound && keilPathKey(bound.path) === keilPathKey(project.path) && bound.name === target.name;
+    });
     return {
         folder, directory, request, saved,
-        entries: () => launchProfiles(folder, request),
-        resolve: (selection: DebugSelection, entries?: readonly LaunchDebugProfile[]) => resolveDebugSelection(selection,
-            selection.kind === 'probe' ? [] : entries ?? launchProfiles(folder, request), request, target.executable, directory),
+        entries,
+        resolve: (selection: DebugSelection, profiles?: readonly LaunchDebugProfile[]) => resolveDebugSelection(selection,
+            selection.kind === 'probe' ? [] : profiles ?? entries(), request, target.executable, directory),
         save: (selection: DebugSelection) => state.update(key, selection)
     };
 }
@@ -590,14 +601,190 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
 }
 
 const debugVariableStart = '${';
+export const debugElfCommand = 'keilUtility.resolveDebugElf';
+const debugElfVariable = '${command:' + debugElfCommand + '}';
 
 function hasUnresolvedDebugText(value: string): boolean {
     return value.includes(debugVariableStart) || /[\u0000-\u001f\u007f]/.test(value);
 }
 
+// Keep ordinary names readable without letting literal project metadata become VS Code variables.
+function encodeDebugBindingText(value: string): string {
+    return value.replace(/%|\$(?=\{)|[\u0000-\u001f\u007f]/g, character => encodeURIComponent(character));
+}
+
 export function debugEditorExecutable(target: KeilTarget): string | undefined {
     const file = target.executableDisabled ? undefined : target.executable;
     return file && isAbsolute(file) && !hasUnresolvedDebugText(file) ? file : undefined;
+}
+
+function editorDebugBinding(configuration: Record<string, unknown>): Record<string, unknown> | undefined {
+    const value = configuration.keilUtility;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function editorDebugRoot(configuration: Record<string, unknown>) {
+    return editorDebugBinding(configuration)?.workspaceFolder ?? configuration.keilUtilityWorkspaceFolder;
+}
+
+function editorDebugTarget(configuration: Record<string, unknown>, root: string) {
+    try {
+        const binding = editorDebugBinding(configuration);
+        const decode = (text: unknown) => typeof text === 'string' && !hasUnresolvedDebugText(text)
+            ? decodeURIComponent(text) : undefined;
+        const value: unknown = binding
+            ? [decode(binding.project), decode(binding.target), decode(binding.device)]
+            // Existing launch.json entries use the original workspace property and encoded tuple.
+            : typeof configuration.keilUtilityTarget === 'string'
+                ? JSON.parse(decodeURIComponent(configuration.keilUtilityTarget)) : undefined;
+        if (!Array.isArray(value) || value.length !== 3) return;
+        const [file, name, device] = value;
+        if (typeof file !== 'string' || typeof name !== 'string' || !name || typeof device !== 'string' ||
+            isAbsolute(file) || /[:\u0000-\u001f\u007f]/.test(file) || !/\.uvprojx?$/i.test(file)) return;
+        const path = resolve(root, file);
+        const fromRoot = relative(root, path);
+        if (!fromRoot || isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith(`..${sep}`)) return;
+        return { path, name, device };
+    } catch {
+        return undefined;
+    }
+}
+
+const preparedEditorOpenOcdImages = new Map<string, FirmwareFile>();
+
+function openOcdDebugElfPath(storage: string, digest: string) {
+    // Some Windows OpenOCD distributions use legacy file APIs. A content hash
+    // suffices for identity; omit the project/target hash and original basename.
+    return [join(storage, 'dbg', `${digest}.elf`), join(tmpdir(), 'keil-debug-elf', `${digest}.elf`)]
+        .find(path => process.platform !== 'win32' || Buffer.byteLength(path, 'utf8') < 260);
+}
+
+function editorDebugImageKey(configuration: Record<string, unknown>, root: string, path: string) {
+    const bound = editorDebugTarget(configuration, root);
+    if (bound && typeof configuration.name === 'string') {
+        return JSON.stringify([keilPathKey(root), keilPathKey(bound.path), bound.name, bound.device,
+            configuration.name, keilPathKey(path)]);
+    }
+}
+
+export async function prepareEditorOpenOcdLaunch(configuration: vscode.DebugConfiguration,
+    folder: vscode.WorkspaceFolder | undefined, t: Text): Promise<vscode.DebugConfiguration | undefined> {
+    const { type, request, servertype, executable, loadFiles, overrideLaunchCommands } = configuration;
+    const root = editorDebugRoot(configuration);
+    if (type !== 'cortex-debug' || request !== 'launch' || servertype !== 'openocd' ||
+        loadFiles !== undefined || overrideLaunchCommands !== undefined ||
+        typeof root !== 'string' || folder?.uri.scheme !== 'file' || keilPathKey(root) !== keilPathKey(folder.uri.fsPath) ||
+        typeof executable !== 'string' || !isAbsolute(executable) || hasUnresolvedDebugText(executable)) return configuration;
+    const key = editorDebugImageKey(configuration, root, executable);
+    const prepared = key && preparedEditorOpenOcdImages.get(key);
+    if (!prepared) return configuration;
+    const current = await readFirmware(executable);
+    if (!vscode.workspace.isTrusted || !sameFirmware(prepared, current)) {
+        void vscode.window.showWarningMessage(t(vscode.workspace.isTrusted ? 'debugInvalidElf' : 'editTrust'));
+        return;
+    }
+    // OpenOCD writes ELF PT_LOAD data, including Keil initializers that GDB's section-based load can miss.
+    // Use the program helper's individual steps to avoid its second Tcl evaluation of the filename.
+    const image = quoteOpenOcdWord(executable.replace(/\\/g, '/'));
+    // A leading "-" passes raw MI to Cortex-Debug, preserving Tcl escapes inside the MI string.
+    // Send a single Tcl command so OpenOCD stops at the first error even when Cortex-Debug queues MI commands.
+    const monitor = [
+        `monitor set ku_debug_image ${image}`,
+        'if {[catch {if {![file exists $ku_debug_image]} {error {Cannot open the debug ELF}}',
+        'reset init',
+        'flash write_image erase $ku_debug_image 0 elf',
+        'verify_image $ku_debug_image 0 elf',
+        'reset halt} ku_debug_error]} {echo [format {Keil Utility: OpenOCD debug preparation failed: %s} $ku_debug_error]',
+        // Some older OpenOCD builds do not return the Tcl failure to GDB, so terminate the server on error.
+        'shutdown error}',
+        'unset ku_debug_image'
+    ].join('; ');
+    return {
+        ...configuration,
+        overrideLaunchCommands: [`-interpreter-exec console ${JSON.stringify(monitor)}`]
+    };
+}
+
+/** VS Code resolves this variable before Cortex-Debug receives the executable. */
+export async function resolveEditorDebugElf(input: unknown, storage: string, t: Text,
+    ownsImage?: (snapshot: ProjectSnapshot, target: KeilTarget, source: FirmwareFile) => boolean): Promise<string | undefined> {
+    if (!input || typeof input !== 'object') return;
+    const config = input as Record<string, unknown>;
+    const { type, request, executable, preLaunchTask } = config;
+    const root = editorDebugRoot(config);
+    if (type !== 'cortex-debug' || request !== 'launch' || executable !== debugElfVariable) return;
+    try {
+        // VS Code substitutes command variables before running preLaunchTask.
+        if (preLaunchTask) throw new DebugExportStateError('debugEditorBuildBeforeLaunch');
+        if (typeof root !== 'string' || !isAbsolute(root) || hasUnresolvedDebugText(root)) {
+            throw new DebugExportStateError('debugExportLocal');
+        }
+        const bound = editorDebugTarget(config, root);
+        if (!bound) throw new DebugExportStateError('debugProfileChanged');
+        const project = vscode.Uri.file(bound.path);
+        const checkWorkspace = () => {
+            if (!vscode.workspace.isTrusted) throw new DebugExportStateError('editTrust');
+            if (!vscode.workspace.workspaceFolders?.some(folder =>
+                folder.uri.scheme === 'file' && keilPathKey(folder.uri.fsPath) === keilPathKey(root))) {
+                throw new DebugExportStateError('debugExportLocal');
+            }
+        };
+        checkWorkspace();
+        const snapshot = await readProjectSnapshot(project.fsPath);
+        const target = snapshot.project.targets.find(entry => entry.name === bound.name);
+        if (!target || (target.device?.trim() ?? '') !== bound.device) throw new DebugExportStateError('debugProfileChanged');
+        const sourcePath = target && isCortexTarget(target) && debugEditorExecutable(target);
+        if (!sourcePath) throw new DebugExportStateError('debugEditorExecutable');
+        const checkProject = () => {
+            checkWorkspace();
+            const paths = [project.fsPath, snapshot.optionsPath].map(keilPathKey);
+            if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.scheme === 'file' &&
+                paths.includes(keilPathKey(doc.uri.fsPath)))) throw new DebugExportStateError('projectChanged');
+        };
+        checkProject();
+        const source = await readFirmware(sourcePath);
+        if (!source) throw new DebugExportStateError('missingArtifact');
+        if (snapshot.project.targets.some(entry => entry !== target && entry.executable &&
+            keilPathKey(entry.executable) === keilPathKey(sourcePath)) && !ownsImage?.(snapshot, target, source)) {
+            throw new DebugExportStateError('debugEditorSharedOutput');
+        }
+        await assertArmElf(source.path).catch(() => { throw new DebugExportStateError('debugInvalidElf'); });
+        let image = source;
+        const openocd = config.servertype === 'openocd';
+        if (openocd || /\.axf$/i.test(source.path)) {
+            const digest = await fingerprintFirmware(source);
+            if (!digest) throw new DebugExportStateError('debugInvalidElf');
+            const cache = join(storage, 'debug-launch', digest);
+            const destination = openocd ? openOcdDebugElfPath(storage, digest) : generatedElfPath(snapshot.project, target, cache);
+            if (!destination) throw new DebugExportStateError(openocd ? 'debugOpenOcdElfPathTooLong' : 'debugInvalidElf');
+            let published = await readFirmware(destination);
+            if (!published || await fingerprintFirmware(published) !== digest) {
+                const path = openocd ? await publishFirmwareCopy(source, destination)
+                    : await ensureElfArtifact(snapshot.project, target, cache, source);
+                published = await readFirmware(path);
+                if (!published || await fingerprintFirmware(published) !== digest) throw new DebugExportStateError('debugInvalidElf');
+            }
+            image = published;
+        }
+        await assertProjectSnapshot(snapshot);
+        const [latestSource, latestImage] = await Promise.all([readFirmware(source.path), readFirmware(image.path)]);
+        checkProject();
+        if (!sameFirmware(source, latestSource) || !sameFirmware(image, latestImage)) throw new DebugExportStateError('debugInvalidElf');
+        const key = config.servertype === 'openocd' && editorDebugImageKey(config, root, image.path);
+        if (key) {
+            preparedEditorOpenOcdImages.delete(key);
+            preparedEditorOpenOcdImages.set(key, image);
+            if (preparedEditorOpenOcdImages.size > 64) {
+                const oldest = preparedEditorOpenOcdImages.keys().next().value;
+                if (oldest !== undefined) preparedEditorOpenOcdImages.delete(oldest);
+            }
+        }
+        return image.path;
+    } catch (error) {
+        const key = error instanceof DebugExportStateError ? error.key : error instanceof ProjectConflict
+            ? 'projectChanged' : 'debugInvalidElf';
+        void vscode.window.showWarningMessage(t(key));
+    }
 }
 
 function debugWorkspacePath(file: string, folder: vscode.Uri): string {
@@ -648,10 +835,10 @@ async function editorDebugConfiguration(project: KeilProjectDocument, target: Ke
         void vscode.window.showWarningMessage(t('debugEditorExecutable'));
         return;
     }
-    const targetName = `${basename(project.path, extname(project.path))} / ${target.name} (${servers[server]})`
+    const targetName = `${target.name} (${servers[server]})`
         .replaceAll(debugVariableStart, '$ {').replace(/[\u0000-\u001f\u007f]/g, ' ');
     const base = { ...debugConfigurationExtras(), targetName, cwd: debugWorkspacePath(directory, folder),
-        executable: debugWorkspacePath(executable, folder) };
+        executable: debugElfVariable };
     const settings = vscode.workspace.getConfiguration('keilUtility', folder);
     const toolPath = (key: string) => {
         const value = readDebugSetting<unknown>(settings, key, '');
@@ -663,7 +850,8 @@ async function editorDebugConfiguration(project: KeilProjectDocument, target: Ke
     if (server === 'openocd') {
         const serverpath = toolPath('openocdPath');
         const options = await editorOpenOcdOptions(target, directory, folder, t);
-        return options && { ...createDebugConfiguration({ ...base, server, configFiles: options.configFiles, serverpath }), ...options };
+        return options && { ...createDebugConfiguration({ ...base, server, configFiles: options.configFiles, serverpath }),
+            ...options, name: targetName };
     }
     if (server === 'jlink') {
         const valid = (device: string) => /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$/.test(device);
@@ -673,13 +861,14 @@ async function editorDebugConfiguration(project: KeilProjectDocument, target: Ke
                 title: t('probeDevice'), validateInput: value => valid(value.trim()) ? undefined : t('flashInvalidDevice')
             }))?.trim() ?? '';
         }
-        return valid(device) ? createDebugConfiguration({ ...base, server, device, transport: 'swd' }) : undefined;
+        return valid(device) ? { ...createDebugConfiguration({ ...base, server, device, transport: 'swd' }), name: targetName } : undefined;
     }
     const targetId = pyOcdTargetId(target.device) ?? pyOcdTargetId(await vscode.window.showInputBox({
         title: t('pyocdTarget'), validateInput: value => pyOcdTargetId(value) ? undefined : t('flashInvalidChip')
     }));
     return targetId ? {
         ...createDebugConfiguration({ ...base, server, targetId, python: toolPath('pyocdPython') }),
+        name: targetName,
         serverArgs: ['--no-wait', '-O', 'auto_unlock=false'],
         overrideGDBServerStartedRegex: 'GDB server (?:started (?:at|on)|listening on) port'
     } : undefined;
@@ -702,8 +891,17 @@ export async function configureFlashEditorDebug(project: KeilProjectDocument, ta
         if (currentFolder()?.toString() !== folder.toString()) throw new DebugExportStateError('debugExportLocal');
     };
     try {
-        const configuration = await editorDebugConfiguration(project, target, folder, backend, t);
-        if (!configuration) return false;
+        const generated = await editorDebugConfiguration(project, target, folder, backend, t);
+        if (!generated) return false;
+        const configuration = {
+            ...generated,
+            keilUtility: {
+                workspaceFolder: '${workspaceFolder}',
+                project: encodeDebugBindingText(relative(folder.fsPath, project.path).split(sep).join('/')),
+                target: encodeDebugBindingText(target.name),
+                device: encodeDebugBindingText(target.device?.trim() ?? '')
+            }
+        };
         checkFolder();
         const document = await readDebugExport(folder);
         const check = async () => {
@@ -711,8 +909,10 @@ export async function configureFlashEditorDebug(project: KeilProjectDocument, ta
             await beforeWrite();
             checkFolder();
         };
+        let launchName = configuration.name;
         for (let suffix = 1; ; suffix++) {
             const name = suffix === 1 ? configuration.name : `${configuration.name} (${suffix})`;
+            launchName = name;
             const named = { ...configuration, name };
             const matches = document.configurations.filter(entry => entry.name === name);
             if (!matches.length) {
@@ -731,8 +931,9 @@ export async function configureFlashEditorDebug(project: KeilProjectDocument, ta
         try {
             await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(document.uri));
         } catch {
-            void vscode.window.showInformationMessage(t('debugExported', document.uri.fsPath));
+            // The configuration is written even if the editor can no longer reveal it.
         }
+        void vscode.window.showInformationMessage(t('debugEditorLaunchReady', launchName));
         return true;
     } catch (error) {
         reportDebugExportError(error, t);

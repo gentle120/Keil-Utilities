@@ -3,6 +3,7 @@ import { resolve } from 'path';
 import { keilPathKey, KeilProduct, KeilTarget } from './KeilProjectDocument';
 import { KeilWorkspaceMember, KeilXmlReadError, ProjectSnapshot, readKeilWorkspaceWithMembers,
     readProjectSnapshot } from './projectFiles';
+import { projectFolderContains } from './projectRoots';
 import type { KeilImport } from './workspaceProjects';
 
 interface ImportInput {
@@ -133,4 +134,22 @@ export async function prepareImport(inputs: readonly ImportInput[], product?: Ke
     const skippedArchitecture = results.some(input => input.members.some(member => member.reason === 'architecture-mismatch'));
     return { files, added, preferred, inputs: results, workspaces, hasSkips, skippedArchitecture,
         signature: importSignature(results, files, added, preferred, product) };
+}
+
+/** Import only offers a workspace switch when no project is already available. */
+export function shouldOfferWorkspaceSwitch(hasProject: boolean): boolean {
+    return !hasProject;
+}
+
+/**
+ * A folder removed in Explorer is no longer part of the workspace, so imports
+ * below it must not be rediscovered and added back by the next scan.
+ */
+export function pruneImportsForRemovedFolders(imports: readonly KeilImport[],
+    removed: readonly string[]): KeilImport[] {
+    if (!removed.length) return [...imports];
+    return imports.filter(entry => {
+        const path = typeof entry === 'string' ? entry : entry.path;
+        return !removed.some(folder => projectFolderContains(folder, path));
+    });
 }

@@ -21,7 +21,7 @@ const ACTION_ICONS: Record<string, string> = {
     stop: 'codicon-debug-stop'
 };
 
-const BACKEND_LABELS: Record<string, string> = { pyocd: 'pyOCD', openocd: 'OpenOCD', jlink: 'J-Link' };
+const BACKEND_LABELS: Record<string, string> = { pyocd: 'pyOCD', openocd: 'OpenOCD', jlink: 'J-Link', uv4: 'µVision' };
 
 export const backendLabel = (backend: string): string => BACKEND_LABELS[backend] ?? backend;
 export const probeLabel = (probe: FlashProbeView): string => probe.name === probe.id ? probe.id : `${probe.name} (${probe.id})`;

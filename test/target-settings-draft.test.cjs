@@ -4,6 +4,7 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const Module = require('node:module');
 const path = require('node:path');
 const { test } = require('node:test');
 const ts = require('typescript');
@@ -63,6 +64,70 @@ function makeController(storage = memoryStorage()) {
     return { controller, posted, storage, changes: () => changes };
 }
 
+test('an unsaved compiler path guards only its loaded target and stops guarding after reverting or closing the panel', async t => {
+    const { SettingsController } = loadController();
+    const panels = [];
+    const uri = fsPath => ({ fsPath, toString: () => fsPath });
+    const vscode = {
+        Uri: { joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
+        ViewColumn: { Active: 1 },
+        window: {
+            createWebviewPanel() {
+                const callbacks = {};
+                const controller = new SettingsController({
+                    post: message => callbacks.receive(message),
+                    onChange: () => undefined,
+                    storage: memoryStorage()
+                });
+                const disposable = { dispose() {} };
+                panels.push({ callbacks, controller });
+                t.after(() => controller.dispose());
+                return {
+                    visible: true,
+                    webview: {
+                        cspSource: 'vscode-webview:',
+                        asWebviewUri: value => value,
+                        onDidReceiveMessage: listener => { callbacks.receive = listener; return disposable; },
+                        postMessage: async message => { controller.handleMessage(message); return true; }
+                    },
+                    onDidChangeViewState: () => disposable,
+                    onDidDispose: listener => { callbacks.dispose = listener; return disposable; }
+                };
+            }
+        }
+    };
+    const filename = require.resolve('../out/src/targetSettings');
+    const load = Module._load;
+    let host;
+    try {
+        Module._load = function (request, ...args) {
+            return request === 'vscode' ? vscode : load.call(this, request, ...args);
+        };
+        delete require.cache[filename];
+        host = require(filename);
+    } finally {
+        delete require.cache[filename];
+        Module._load = load;
+    }
+    const data = settingsData();
+    const snapshot = { project: { path: data.path, name: data.project }, projectBytes: Buffer.from('fixture') };
+    const target = { name: data.name, product: 'ARM', native: data.native, controls: data.compiler, output: data.output };
+    host.showTargetSettings(uri('extension'), 'en', { loaded: () => ({ snapshot, target }) });
+    const [{ callbacks, controller }] = panels;
+    await callbacks.receive({ action: 'ready' });
+    const draft = (project, target) => host.hasUnsavedBuildSettings?.(project, target) ?? false;
+    assert.equal(draft(data.path, data.name), false);
+    controller.setValue('includePath', '../Drivers\n../CMSIS\n../bsp/inc');
+    assert.equal(draft(data.path, data.name), true, 'the host sees the unsaved search path before building');
+    assert.equal(draft(data.path, 'Release'), false);
+    assert.equal(draft('Other.uvprojx', data.name), false);
+    controller.revert('includePath');
+    assert.equal(draft(data.path, data.name), false);
+    controller.setValue('includePath', '../bsp/inc');
+    callbacks.dispose();
+    assert.equal(draft(data.path, data.name), false);
+});
+
 test('drafts use a versioned, bounded key for a normalized project and target', () => {
     const { controller, storage } = makeController();
     controller.load(settingsData());
@@ -74,6 +139,93 @@ test('drafts use a versioned, bounded key for a normalized project and target', 
     assert.deepEqual(JSON.parse(entry.identity), ['d:\\board\\demo.uvprojx', 'Debug']);
     assert.deepEqual(entry.values, { misc: '-O2' });
     assert.ok(Number.isFinite(entry.savedAt));
+});
+
+test('automatically saves after editing and does not lose values entered while a save is in flight', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, posted } = makeController();
+    t.after(() => controller.dispose());
+    const base = settingsData();
+    const saves = () => posted.filter(message => message.action === 'save');
+    controller.load(base);
+    controller.setValue('misc', '-O');
+    t.mock.timers.tick(150);
+    controller.setValue('misc', '-O2');
+    assert.equal(saves().length, 0);
+    t.mock.timers.tick(199);
+    assert.equal(saves().length, 0, 'continuous typing restarts the shorter delay');
+    t.mock.timers.tick(1);
+    assert.equal(saves().length, 1);
+    assert.equal(saves()[0].compiler.misc, '-O2');
+    controller.setValue('misc', '-O3');
+    controller.setValue('name', 'fresh');
+    t.mock.timers.tick(1000);
+    assert.equal(saves().length, 1, 'only one write is in flight');
+    controller.handleMessage({
+        type: 'result', success: true, settings: { ...base, compiler: { ...base.compiler, misc: '-O2' } }
+    });
+    assert.equal(controller.values.misc, '-O3');
+    assert.equal(controller.values.name, 'fresh');
+    t.mock.timers.tick(1000);
+    assert.equal(saves().length, 2);
+    assert.equal(saves()[1].compiler.misc, '-O3');
+    assert.equal(saves()[1].output.name, 'fresh');
+});
+
+test('choosing a folder submits the finished edit immediately', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, posted } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    controller.handleMessage({ type: 'picked', field: 'includePath', value: '../apps/inc' });
+    const saves = () => posted.filter(message => message.action === 'save');
+    assert.equal(saves().length, 1);
+    assert.equal(saves()[0].compiler.includePath, '../Drivers;../CMSIS;../apps/inc');
+    t.mock.timers.tick(1000);
+    assert.equal(saves().length, 1);
+});
+
+test('reopening resumes a matching draft but does not overwrite an externally changed field', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = makeController();
+    const settings = settingsData();
+    first.controller.load(settings);
+    first.controller.setValue('includePath', '../apps/inc');
+    first.controller.dispose();
+
+    const matching = makeController(first.storage);
+    matching.controller.load(settings);
+    t.mock.timers.tick(200);
+    assert.equal(matching.posted.find(message => message.action === 'save')?.compiler.includePath, '../apps/inc');
+    matching.controller.dispose();
+
+    const changed = makeController(first.storage);
+    const onDisk = { ...settings, compiler: { ...settings.compiler, includePath: '../FromKeil' } };
+    t.after(() => changed.controller.dispose());
+    changed.controller.load(onDisk);
+    t.mock.timers.tick(1000);
+    assert.equal(changed.controller.values.includePath, '../apps/inc', 'the user can still see the recovered edit');
+    assert(!changed.posted.some(message => message.action === 'save'));
+    changed.controller.load(onDisk);
+    t.mock.timers.tick(1000);
+    assert(!changed.posted.some(message => message.action === 'save'), 'reopening again still does not approve the old draft');
+});
+
+test('automatic save leaves invalid inputs and external conflicts editable without posting a write', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, posted } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    controller.selectTab('compiler');
+    controller.setValue('misc', 'a\u0000b');
+    t.mock.timers.tick(1000);
+    assert.equal(controller.result?.state, 'error');
+    assert.equal(controller.focusRequest, undefined, 'automatic validation does not steal focus');
+    controller.setValue('misc', '-O2');
+    controller.handleMessage({ type: 'projectState', state: 'changed' });
+    t.mock.timers.tick(2000);
+    assert.equal(posted.some(message => message.action === 'save'), false);
+    assert.equal(controller.values.misc, '-O2');
 });
 
 test('reopening a define draft does not overwrite output settings changed in Keil', t => {

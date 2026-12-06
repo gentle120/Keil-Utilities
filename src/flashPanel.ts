@@ -65,8 +65,15 @@ export class FlashPanel {
                 return;
             }
             if (message?.type === 'action') {
-                await this.receive({ action: message.action as PanelAction, revision: message.revision, value: message.value });
-                this.post();
+                try {
+                    await this.receive({ action: message.action as PanelAction, revision: message.revision, value: message.value });
+                } catch (error) {
+                    void vscode.window.showErrorMessage(zh
+                        ? `操作失败：${String(error)}`
+                        : `Action failed: ${String(error)}`);
+                } finally {
+                    this.post();
+                }
             }
         });
         panel.onDidDispose(() => {
@@ -86,6 +93,7 @@ export class FlashPanel {
         const state = this.readState();
         const { flash } = state;
         const view: FlashView = {
+            legacy: flash.legacy,
             language: state.language === 'zh-CN' ? 'zh-cn' : 'en',
             revision: state.revision,
             project: state.project,
@@ -112,11 +120,13 @@ export class FlashPanel {
                 probe: flash.probeSummary ?? flash.profile.probe,
                 chip: flash.profile.backend === 'openocd'
                     ? flash.profile.targetConfig && win32.basename(flash.profile.targetConfig)
-                    : flash.profile.target,
+                    : flash.legacy ? state.project?.device : flash.profile.target,
                 rows: flash.connectionDetails ?? [],
                 profileRows: profileRows(flash.profile, state.language),
                 reason: flash.reason ?? flash.probeReason ?? flash.firmwareReason,
                 recovery: flash.connectionRecovery,
+                recoveryAction: flash.legacy && (flash.recovery?.action === 'openKeil' ||
+                    flash.recovery?.action === 'configureInstallation') ? { action: flash.recovery.action, label: flash.recovery.label } : undefined,
                 targetConfigSuggested: flash.targetConfigSuggested,
                 canConfigure: flash.canConfigure,
                 canProgram: flash.canProgram,

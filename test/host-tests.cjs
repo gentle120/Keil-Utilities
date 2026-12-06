@@ -386,8 +386,8 @@ async function verifyCombinedOperation(project, executable) {
     let workbenchTooltip;
     let dispatch;
     let updateFirmware = false;
-    let replaceAfterConfirmation = false;
-    let passedFlashPreflight = false;
+    let replaceBeforeSpawn = false;
+    let passedFlashPreflight;
     try {
         FlashPanel.prototype.update = function () {
             operations = this.readState();
@@ -400,6 +400,7 @@ async function verifyCombinedOperation(project, executable) {
         };
         uv4.runUv4 = async (_exe, action, _file, _target, _signal, beforeSpawn) => {
             attempts.push(action);
+            if (action === 'flash' && replaceBeforeSpawn) await fs.appendFile(executable, 'replacement image');
             await beforeSpawn();
             if (action === 'flash') {
                 passedFlashPreflight = true;
@@ -411,10 +412,6 @@ async function verifyCombinedOperation(project, executable) {
         };
         commands.confirmOperation = async (...args) => {
             confirmations.push(args);
-            if (replaceAfterConfirmation) {
-                await fs.appendFile(executable, 'replacement image');
-                return true;
-            }
             return false;
         };
         await vscode.commands.executeCommand('keilUtility.refresh');
@@ -454,21 +451,20 @@ async function verifyCombinedOperation(project, executable) {
             }
         }
         assert.deepEqual(attempts, Array(5).fill('build'));
-        await vscode.commands.executeCommand('keilUtility.flash');
-        assert.equal(confirmations.length, 1);
-        assert.equal(confirmations[0][3], executable, 'the confirmed path is the native target executable');
-        assert(confirmations[0][4], 'direct Flash explicitly warns about old output');
+        assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), true);
+        assert.deepEqual(attempts.slice(-1), ['flash']);
+        assert.equal(passedFlashPreflight, true);
+        assert.equal(confirmations.length, 0, 'explicit Flash does not ask again');
         updateFirmware = true;
-        await vscode.commands.executeCommand('keilUtility.buildAndProgram');
-        assert.equal(confirmations.length, 2, 'a confirmed build with a verified image can reach the prompt');
-        assert.equal(confirmations[1][3], executable);
-        assert.equal(confirmations[1][4], undefined);
-        assert.notEqual(confirmations[0][1], confirmations[1][1], 'using old firmware has a distinct confirmation choice');
-        replaceAfterConfirmation = true;
+        assert.equal(await vscode.commands.executeCommand('keilUtility.buildAndProgram'), true);
+        assert.deepEqual(attempts.slice(-2), ['build', 'flash']);
+        assert.equal(confirmations.length, 0, 'Build and Program also does not ask again');
+        passedFlashPreflight = false;
+        replaceBeforeSpawn = true;
         assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), false);
-        assert.equal(attempts.at(-1), 'flash', 'the approved operation reached the native pre-spawn boundary');
-        assert.equal(passedFlashPreflight, false, 'native programming must reject a replaced image after confirmation');
-        replaceAfterConfirmation = false;
+        assert.equal(attempts.at(-1), 'flash', 'the operation reached the native pre-spawn boundary');
+        assert.equal(passedFlashPreflight, false, 'native programming rejects an image replaced during preparation');
+        replaceBeforeSpawn = false;
 
         const configureRequests = [];
         debuggerModule.readTargetDebugStatus = (_project, _target, request) => request === 'launch'
@@ -587,7 +583,7 @@ async function verifyCombinedOperation(project, executable) {
         debuggerModule.configureTargetDebug = originalConfigureDebug;
         debuggerModule.startTargetDebug = originalStartDebug;
     }
-    console.log('Extension Host: open-only, blocked builds and external downloaders, verified firmware, and post-confirmation checks passed.');
+    console.log('Extension Host: open-only, blocked builds, direct flash and verified firmware preflight passed.');
 }
 
 async function verifyNativeFlashReadiness(project, executable) {
@@ -2281,7 +2277,7 @@ async function run() {
     const manualRoot = boardFolder(newBoard);
     await changeWorkspaceFolders(manualRoot.index, 1);
     assert.equal(boardFolder(newBoard), undefined, 'the user can manually remove an imported root');
-    // A manual re-add must remain user-owned, even if the import is closed later.
+    // A manual re-add remains user-owned until an explicit Exit of its sole project.
     await changeWorkspaceFolders(vscode.workspace.workspaceFolders.length, 0, { uri: vscode.Uri.file(newBoard.directory) });
     assert.equal(boardFolder(newBoard)?.uri.fsPath, newBoard.directory);
     await vscode.commands.executeCommand('keilUtility.import', vscode.Uri.file(membership));
@@ -2290,7 +2286,7 @@ async function run() {
     assert.equal(boardFolder(newBoard), undefined, 'removing a user-owned root keeps its explicit import from reopening it');
     await changeWorkspaceFolders(vscode.workspace.workspaceFolders.length, 0, { uri: vscode.Uri.file(newBoard.directory) });
     await vscode.commands.executeCommand('keilUtility.exitProject', newBoard.file);
-    assert.equal(boardFolder(newBoard)?.uri.fsPath, newBoard.directory);
+    assert.equal(boardFolder(newBoard), undefined, 'an explicit exit also removes the only project in a manually re-added root');
 
     const standaloneRoot = path.join(root, '..', 'Detached Standalone');
     const standalone = path.join(standaloneRoot, 'Board [Standalone].UVPROJX');
@@ -2309,19 +2305,22 @@ async function run() {
     assert(standaloneUserFolder.index > 0, 'removing the secondary root does not restart the extension host');
     await changeWorkspaceFolders(standaloneUserFolder.index, 1);
     assert.equal(vscode.workspace.getWorkspaceFolder(standaloneUri), undefined);
+    await waitForState(async () => !await listed(), 'removing the root drops its import');
 
     await fs.writeFile(standalone, original);
-    await waitForState(listed, 'recreating a detached import refreshes discovery without a manual scan');
-    assert.equal(vscode.workspace.getWorkspaceFolder(standaloneUri), undefined,
-        'recreation preserves the user root removal made while the project was missing');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert(!await listed(), 'recreating the file alone does not rediscover a removed root');
     await vscode.commands.executeCommand('keilUtility.openProject');
     assert.equal(vscode.window.activeTextEditor.document.uri.fsPath, added, 'recreation leaves the active project unchanged');
 
+    await vscode.commands.executeCommand('keilUtility.import', standaloneUri);
+    await waitForState(listed, 'an explicit import after root removal lists the project again');
+    assert.equal(vscode.workspace.getWorkspaceFolder(standaloneUri)?.uri.fsPath, standaloneRoot);
+
     await fs.unlink(standalone);
-    await waitForState(async () => !await listed(), 'deleting the detached file refreshes discovery outside Explorer');
+    await waitForState(async () => !await listed(), 'deleting an imported standalone file refreshes discovery outside Explorer');
     await fs.writeFile(standalone, original);
-    await waitForState(listed, 'recreating the detached file continues to refresh discovery');
-    assert.equal(vscode.workspace.getWorkspaceFolder(standaloneUri), undefined);
+    await waitForState(listed, 'recreating an imported standalone file refreshes discovery');
 
     await vscode.commands.executeCommand('keilUtility.exitProject', standalone);
     assert(!await listed());
@@ -2348,10 +2347,16 @@ async function run() {
         const files = await pickableProjects();
         return files.includes(present) && !files.includes(absent);
     };
-    await waitForState(() => hasNativeMember(previousMember, replacementMember), 'only explicitly imported native members survive root removal');
+    await waitForState(async () => {
+        const files = await pickableProjects();
+        return !files.includes(previousMember) && !files.includes(replacementMember);
+    }, 'removing a native workspace root drops its imported members');
+    await vscode.commands.executeCommand('keilUtility.import', vscode.Uri.file(detachedWorkspace));
+    await waitForState(() => hasNativeMember(previousMember, replacementMember),
+        'reimporting a native workspace restores its explicit members');
     await fs.writeFile(detachedWorkspace, workspaceXml(detachedWorkspace, replacementMember));
-    await waitForState(() => hasNativeMember(replacementMember, previousMember), 'a detached native workspace still watches membership changes');
-    assert.equal(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(replacementMember)), undefined);
+    await waitForState(() => hasNativeMember(replacementMember, previousMember), 'a native workspace still watches membership changes');
+    assert.equal(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(replacementMember))?.uri.fsPath, standaloneRoot);
 
     const nested = path.join(root, 'Nested Board', 'Board.uvprojx');
     await fs.mkdir(path.dirname(nested));
@@ -2375,8 +2380,8 @@ async function run() {
     assert.equal(boardFolder(parentBoard), undefined, 'manually removing the covering root closes it');
     await vscode.commands.executeCommand('keilUtility.discover');
     assert.equal(boardFolder(childBoard), undefined, 'background reconciliation also respects the removal for covered imports');
-    await vscode.commands.executeCommand('keilUtility.useProject', childBoard.file);
-    assert.equal(boardFolder(childBoard)?.uri.fsPath, managedChild, 'explicitly opening a covered import restores just its own root');
+    await vscode.commands.executeCommand('keilUtility.import', vscode.Uri.file(childBoard.file));
+    assert.equal(boardFolder(childBoard)?.uri.fsPath, managedChild, 'explicitly importing a covered project restores just its own root');
     assert.equal(boardFolder(parentBoard), undefined);
     await vscode.commands.executeCommand('keilUtility.useProject', added);
 

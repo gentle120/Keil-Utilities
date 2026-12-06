@@ -4,7 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { keilPathKey } = require('../out/src/KeilProjectDocument');
-const { discoverFromWorkspaceRoots, planProjectFolders, forgetRemovedProjectFolders } = require('../out/src/projectRoots');
+const { exclusiveProjectFolders, discoverFromWorkspaceRoots, planProjectFolders,
+    forgetRemovedProjectFolders } = require('../out/src/projectRoots');
 const { FirmwareHistory, readFirmware, sameFirmware, targetFirmware } = require('../out/src/artifacts');
 const { parseBuildLog } = require('../out/src/buildLog');
 require('./debug-readiness-regression.cjs');
@@ -34,7 +35,7 @@ test('a native workspace membership replacement removes only its obsolete manage
 test('a replaced workspace root is not reclaimed after a manual removal and re-add', () => {
     const owned = new Set([keilPathKey(root('B'))]);
     const detached = new Set();
-    forgetRemovedProjectFolders(owned, detached, [root('B')]);
+    forgetRemovedProjectFolders(owned, detached, [root('B')], [board('B')]);
     assert.deepEqual(planProjectFolders([root('Original')], owned, [board('B')], detached), { add: [], remove: [] });
     assert.deepEqual(planProjectFolders([root('Original'), root('B')], owned, []), { add: [], remove: [] });
 });
@@ -43,6 +44,14 @@ test('an imported parent replaces a narrow managed root without removing any use
     const owned = new Set([keilPathKey(root('Board/MDK-ARM'))]);
     assert.deepEqual(planProjectFolders([root('Board/MDK-ARM'), root('Board/Other')], owned, [board('Board')]),
         { add: [root('Board')], remove: [root('Board/MDK-ARM')] });
+});
+
+test('explicit exit removes its own Explorer roots without removing a shared or unrelated folder', () => {
+    const folders = [root('Parent'), root('Parent/Board'), root('Parent/Board/MDK-ARM'), root('Notes')];
+    assert.deepEqual(exclusiveProjectFolders(folders, board('Parent/Board'), [board('Parent/Other')]),
+        folders.slice(1, 3));
+    assert.deepEqual(exclusiveProjectFolders(folders, board('Parent/Board'), [board('Parent/Board/Child')]),
+        [folders[2]], 'keep the source root covering an open child project');
 });
 
 test('build provenance is scoped to file identity, target and project settings', async t => {

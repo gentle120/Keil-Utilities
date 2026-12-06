@@ -85,21 +85,12 @@ async function cancelPickerAndReview(at) {
         'the cancelled preview identified eligible and rejected projects');
 }
 
-async function nextPhase(phaseFile, step, workspace) {
-    await fs.writeFile(phaseFile, JSON.stringify({ step, workspace: workspace.fsPath, pid: process.pid }));
-}
-
-async function expectReload(workspace) {
-    await new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(`Workspace switch to ${workspace.fsPath} did not reload VS Code.`)), 15000);
-    });
-}
-
 async function run(root) {
     const at = relative => path.join(root, relative);
     const originalWorkspace = at('Original.code-workspace');
-    const originalRoots = [at('Unrelated'), at('Notes')];
+    const originalRoots = [at('Unrelated'), at('Notes'), at('Discovered')];
     const auto = at('Unrelated/Auto.uvprojx');
+    const discovered = at('Discovered/Board.uvprojx');
     const initialRoots = [at('Product/Board'), at('Peer')];
     const project = at('Product/Board/MDK-ARM/Imported.uvprojx');
     const peer = at('Peer/Peer.uvprojx');
@@ -108,69 +99,71 @@ async function run(root) {
     const phase = await fs.readFile(phaseFile, 'utf8').then(JSON.parse, error => {
         if (error.code !== 'ENOENT') throw error;
     });
-    assert.notEqual(phase?.step, 'appending', 'a later import must not reload the extension host');
-    assert.equal(vscode.workspace.workspaceFile?.fsPath, phase?.workspace ?? originalWorkspace);
-    if (phase) assert.notEqual(process.pid, phase.pid, 'VS Code restarted the extension host');
+    assert.equal(phase, undefined, 'this import smoke test starts in the original workspace');
+    assert.equal(vscode.workspace.workspaceFile?.fsPath, originalWorkspace);
     await withDeadline(extension.activate(), 'Keil Utility did not activate.');
 
-    if (!phase) {
-        assert.deepEqual(explorer(), originalRoots);
-        await assertSelection([auto], auto, 'Debug');
-        const unexpected = await captureSwitches(async () => {
-            await cancelPickerAndReview(at);
-            assert.equal(await command('import', vscode.Uri.file(at('Invalid.uvprojx'))), false);
-        });
-        assert.deepEqual(unexpected, [], 'cancelled and invalid imports do not request a workspace switch');
-        assert.deepEqual(explorer(), originalRoots);
-        await assertSelection([auto], auto, 'Debug');
+    assert.deepEqual(explorer(), originalRoots);
+    await assertSelection([auto, discovered], auto, 'Debug');
+    const unexpected = await captureSwitches(async () => {
+        await cancelPickerAndReview(at);
+        assert.equal(await command('import', vscode.Uri.file(at('Invalid.uvprojx'))), false);
+    });
+    assert.deepEqual(unexpected, [], 'cancelled and invalid imports do not request a workspace switch');
+    assert.deepEqual(explorer(), originalRoots);
+    await assertSelection([auto, discovered], auto, 'Debug');
 
-        let nextWorkspace;
-        let openFailure;
-        const opens = await captureSwitches(() => command('import', [project, peer].map(vscode.Uri.file)),
-            async ({ name, args }, execute) => {
-                try {
-                    assert.equal(name, 'vscode.openFolder');
-                    const [workspace, options] = args;
-                    assert.equal(workspace.scheme, 'file');
-                    assert.equal(path.extname(workspace.fsPath), '.code-workspace');
-                    assert.notEqual(workspace.fsPath, originalWorkspace);
-                    const relative = path.relative(root, workspace.fsPath);
-                    assert(relative !== '..' && !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`),
-                        'open only an isolated test workspace');
-                    assert.equal(options.forceReuseWindow, true, 'the import reuses the current VS Code window');
-                    assert.notEqual(options.forceNewWindow, true);
-                    nextWorkspace = workspace;
-                    await nextPhase(phaseFile, 'imported', workspace);
-                    await execute(name, ...args);
-                } catch (error) {
-                    openFailure = error;
-                    throw error;
-                }
-            });
-        if (openFailure) throw openFailure;
-        assert.equal(opens.length, 1, 'the first explicit import opens a generated workspace even with auto-discovered projects');
-        return expectReload(nextWorkspace);
-    }
+    const opens = await captureSwitches(() => command('import', [project, peer].map(vscode.Uri.file)));
+    assert.deepEqual(opens, [], 'an existing project keeps the current workspace open');
+    assert.deepEqual(explorer(), [...originalRoots, ...initialRoots],
+        'the imported project roots are added to the current workspace');
+    await assertSelection([auto, discovered, project, peer], auto, 'Debug');
 
-    if (phase.step === 'imported') {
-        assert.deepEqual(explorer(), initialRoots, 'Explorer contains the imported roots, including the parent of MDK-ARM');
-        await assertSelection([project, peer], project, 'Release');
-        await fs.writeFile(phaseFile, JSON.stringify({ ...phase, step: 'appending' }));
-        const calls = await captureSwitches(() => command('import', vscode.Uri.file(later)));
-        assert.deepEqual(calls, [], 'later imports do not reopen or reload the VS Code window');
-        assert.equal(vscode.workspace.workspaceFile.fsPath, phase.workspace);
-        assert.deepEqual(explorer(), [...initialRoots, at('Product')], 'later imports append without collapsing the first root');
-        await assertSelection([project, peer, later], project, 'Release');
-        const original = vscode.Uri.file(originalWorkspace);
-        await nextPhase(phaseFile, 'original', original);
-        await vscode.commands.executeCommand('vscode.openFolder', original, { forceReuseWindow: true });
-        return expectReload(original);
-    }
-
-    assert.equal(phase.step, 'original');
-    assert.deepEqual(explorer(), originalRoots, 'the original workspace keeps its roots');
+    const calls = await captureSwitches(() => command('import', vscode.Uri.file(later)));
+    assert.deepEqual(calls, [], 'later imports do not reopen or reload the VS Code window');
+    assert.deepEqual(explorer(), [...originalRoots, at('Product'), at('Peer')],
+        'later imports replace the narrow project root with its parent and keep unrelated roots');
+    await assertSelection([auto, discovered, project, peer, later], auto, 'Debug');
+    assert.equal(vscode.workspace.workspaceFile.fsPath, originalWorkspace);
     assert.equal(vscode.workspace.getConfiguration('editor').inspect('tabSize').workspaceValue, 7);
-    await assertSelection([auto], auto, 'Debug');
+
+    const before = await fs.readFile(discovered);
+    await command('exitProject', discovered);
+    await assertSelection([auto, project, peer, later], auto, 'Debug');
+    assert(!explorer().includes(at('Discovered')), 'Exit removes a standalone Explorer root even if it was discovered');
+    assert.deepEqual(await fs.readFile(discovered), before, 'Exit does not delete or edit the project file');
+    await command('restoreProject', discovered);
+    await assertSelection([auto, discovered, project, peer, later], auto, 'Debug');
+    assert(explorer().includes(at('Discovered')), 'Restore adds the Explorer root back');
+
+    const bundle = at('ExternalMembers.uvmpw');
+    const nativeContent = await fs.readFile(bundle);
+    await command('import', vscode.Uri.file(bundle));
+    const nativeAdded = at('Native Added/New.uvprojx');
+    await fs.writeFile(bundle, nativeContent.toString().replace('</ProjectWorkspace>',
+        '<project><PathAndName>Native Added/New.uvprojx</PathAndName></project></ProjectWorkspace>'));
+    const deadline = Date.now() + 6000;
+    while (!explorer().includes(at('Native Added')) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 75));
+    }
+    assert(explorer().includes(at('Native Added')), 'updating a native workspace outside Explorer also adds the new member root');
+    const updatedNativeContent = await fs.readFile(bundle);
+    const changeRoots = async (index, remove, ...add) => {
+        let listener;
+        try {
+            const changed = new Promise(resolve => { listener = vscode.workspace.onDidChangeWorkspaceFolders(resolve); });
+            assert(vscode.workspace.updateWorkspaceFolders(index, remove, ...add.map(file => ({ uri: vscode.Uri.file(file) }))));
+            await withDeadline(changed, 'The Explorer folder change did not arrive.');
+        } finally {
+            listener?.dispose();
+        }
+    };
+    await changeRoots(explorer().indexOf(at('Discovered')), 1);
+    await assertSelection([auto, project, peer, later, nativeAdded], auto, 'Debug');
+    assert(!explorer().includes(at('Discovered')), 'an external uvmpw does not reopen a manually removed member');
+    await changeRoots(explorer().length, 0, at('Discovered'));
+    await assertSelection([auto, discovered, project, peer, later, nativeAdded], auto, 'Debug');
+    assert.deepEqual(await fs.readFile(bundle), updatedNativeContent, 'Explorer changes do not edit native workspace membership');
     await fs.writeFile(phaseFile, JSON.stringify({ step: 'done' }));
 }
 

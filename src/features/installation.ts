@@ -94,7 +94,8 @@ export class Installation {
     async autoDetectFlashTools(): Promise<void> {
         const config = vscode.workspace.getConfiguration('keilUtility');
         for (const [key, backend] of [['openocdPath', 'openocd'], ['jlinkPath', 'jlink']] as const) {
-            if (config.get<string>(key, '').trim()) continue;
+            const configured = config.get<unknown>(key, '');
+            if (typeof configured === 'string' && configured.trim()) continue;
             try {
                 const found = await resolveNativeFlashExecutable(backend);
                 if (found) await config.update(key, found, vscode.ConfigurationTarget.Global);

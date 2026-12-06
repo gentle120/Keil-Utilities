@@ -2,7 +2,7 @@ import { html, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { FlashToWebview, FlashView } from '../../report/protocol.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
-import { pageHeader, type NavItem } from '../shared/layout.js';
+import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
 import { panelText } from '../shared/panel-text.js';
 import { badge, emptyState } from '../shared/widgets.js';
 import { FlashPage } from './flash-page.js';
@@ -15,14 +15,15 @@ import './pages/output.js';
 import './pages/probe.js';
 
 const TABS = [
-    { id: 'workbench', label: 'flash', icon: 'codicon-zap' },
-    { id: 'probe', label: 'tabProbe', icon: 'codicon-chip' },
-    { id: 'debug', label: 'debug', icon: 'codicon-debug-alt' },
-    { id: 'output', label: 'output', icon: 'codicon-output' },
-    { id: 'build', label: 'tabBuild', icon: 'codicon-file-code' },
-    { id: 'connection', label: 'advancedConnection', icon: 'codicon-plug' }
+    { id: 'workbench', label: 'flash' },
+    { id: 'probe', label: 'tabProbe' },
+    { id: 'debug', label: 'debug' },
+    { id: 'output', label: 'output' },
+    { id: 'build', label: 'tabBuild' },
+    { id: 'connection', label: 'advancedConnection' }
 ] as const;
 type FlashTab = typeof TABS[number];
+const legacyTabs: readonly FlashTab[] = TABS.filter(tab => tab.id === 'workbench' || tab.id === 'output' || tab.id === 'build');
 
 @customElement('ku-flash-app')
 export class FlashApp extends FlashPage {
@@ -51,11 +52,12 @@ export class FlashApp extends FlashPage {
         if (message?.type !== 'data' || !message.data) return;
         this.handshake?.cancel();
         this.view = message.data;
+        if (this.view.legacy && !legacyTabs.includes(this.tab)) this.tab = TABS[0];
         this.initError = undefined;
     };
 
     private selectTab(id: string): void {
-        const tab = TABS.find(item => item.id === id);
+        const tab = (this.view?.legacy ? legacyTabs : TABS).find(item => item.id === id);
         if (!tab || tab === this.tab) return;
         this.tab = tab;
         const pane = this.querySelector('.ku-content');
@@ -100,24 +102,20 @@ export class FlashApp extends FlashPage {
         const project = view?.project;
         const identity = project && this.tab.id !== 'probe' ? `${project.name} / ${project.target}` : undefined;
         const workbench = this.tab.id === 'workbench';
-        const pages: NavItem[] = TABS.map(({ id, label, icon }) => ({ id, label: panelText(label), icon }));
+        const pages: NavItem[] = (view?.legacy ? legacyTabs : TABS).map(({ id, label }) => ({ id, label: panelText(label) }));
+        const page = view ? html`
+            ${!workbench && view.operation ? this.renderActiveOperation(view.operation) : ''}
+            ${this.renderPage(view)}
+        ` : emptyState(this.initError ?? panelText('loading'));
         const content = html`
-            ${pageHeader({ title: panelText(this.tab.label), subtitle: identity })}
-            ${view ? html`
-                ${!workbench && view.operation ? this.renderActiveOperation(view.operation) : ''}
-                ${this.renderPage(view)}
-            ` : emptyState(this.initError ?? panelText('loading'))}
+            ${pageHeader({ title: panelText('title'), subtitle: identity })}
+            <ku-page-tabs navLabel=${panelText('navLabel')} .pages=${pages} active=${this.tab.id}
+                @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectTab(event.detail.id)}
+            ></ku-page-tabs>
+            ${pagePanel(page, this.tab.id)}
         `;
         return html`
-            <ku-app-shell
-                heading=${panelText('title')}
-                navLabel=${panelText('navLabel')}
-                workbench
-                .pages=${pages}
-                active=${this.tab.id}
-                .content=${content}
-                @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectTab(event.detail.id)}
-            ></ku-app-shell>
+            <ku-app-shell inline workbench .content=${content}></ku-app-shell>
         `;
     }
 }

@@ -34,6 +34,7 @@ function control(c: SettingsController, field: SettingsField, opts: FieldOptions
     const invalid = c.issueFor(id) ? 'true' : undefined;
     const ariaLabel = opts.region ? `${opts.region} ${c.text[field.label] ?? field.label}` : undefined;
     const onInput = (event: Event): void => {
+        if (event instanceof InputEvent && event.isComposing) return;
         const target = event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
         c.setValue(id, target instanceof HTMLInputElement && target.type === 'checkbox' ? target.checked : target.value);
     };
@@ -69,18 +70,18 @@ function control(c: SettingsController, field: SettingsField, opts: FieldOptions
         return html`<textarea id=${id} name=${id} spellcheck="false" rows=${rows} wrap="off"
             aria-label=${ariaLabel ?? nothing} aria-describedby=${describedBy(c, id, field, opts) ?? nothing}
             aria-invalid=${invalid ?? nothing} ?disabled=${opts.inactive}
-            .value=${live(String(value))} @input=${onInput}></textarea>`;
+            .value=${live(String(value))} @input=${onInput} @compositionend=${onInput}></textarea>`;
     }
     if (id === 'define' || id === 'undefine' || id === 'misc') {
         return html`<textarea id=${id} name=${id} spellcheck="false" rows=${opts.rows ?? 2}
             aria-label=${ariaLabel ?? nothing} aria-describedby=${describedBy(c, id, field, opts) ?? nothing}
             aria-invalid=${invalid ?? nothing} ?disabled=${opts.inactive}
-            .value=${live(String(value))} @input=${onInput} @paste=${onPaste}></textarea>`;
+            .value=${live(String(value))} @input=${onInput} @compositionend=${onInput} @paste=${onPaste}></textarea>`;
     }
     return html`<input type="text" id=${id} name=${id} spellcheck="false"
         aria-label=${ariaLabel ?? nothing} aria-describedby=${describedBy(c, id, field, opts) ?? nothing}
         aria-invalid=${invalid ?? nothing} ?disabled=${opts.inactive} ?required=${opts.required}
-        .value=${live(String(value))} @input=${onInput}>`;
+        .value=${live(String(value))} @input=${onInput} @compositionend=${onInput}>`;
 }
 
 function pathPreview(c: SettingsController, id: string): TemplateResult {

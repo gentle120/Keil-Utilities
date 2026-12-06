@@ -10,6 +10,7 @@ const { readFirmware } = require('../out/src/artifacts');
 const { keilPathKey } = require('../out/src/KeilProjectDocument');
 const { readProjectSnapshot } = require('../out/src/projectFiles');
 const { optionsFingerprint } = require('../out/src/domain/commandKinds');
+const { clangdCompilationArguments } = require('../out/src/compileCommands');
 
 const {
     planWorkspaceBuild,
@@ -270,7 +271,6 @@ async function workspaceFixture(t) {
         async readBuildArtifacts() { return []; },
         async publishBuildArtifacts() { return new Set(); },
         async captureReportMemory() {},
-        offerReport() {},
         recordBuildHistory(attempt) { attempts.push(attempt); }
     };
     t.after(() => {
@@ -742,6 +742,32 @@ test('merges compilation databases by source file and preserves unrelated entrie
         { directory: root, file: other, arguments: ['keep'] },
         { directory: root, file: added, arguments: ['added'] }
     ]);
+});
+
+test('merges a relative stored directory against the database directory', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-database-relative-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const destination = path.join(root, 'compile_commands.json');
+    await fs.writeFile(destination, `${JSON.stringify([
+        { directory: '.', file: 'src/main.c', arguments: ['old'] }
+    ])}\n`);
+    await writeCompilationDatabase(destination, [
+        { directory: root, file: path.join(root, 'src', 'main.c'), arguments: ['new'] }
+    ]);
+    assert.deepEqual(JSON.parse(await fs.readFile(destination, 'utf8')), [
+        { directory: root, file: path.join(root, 'src', 'main.c'), arguments: ['new'] }
+    ]);
+});
+
+test('an unknown no-value clangd switch does not swallow the source path', () => {
+    assert.deepEqual(
+        clangdCompilationArguments(['armcc', '--unknown', 'src/main.c']),
+        ['armcc', 'src/main.c']
+    );
+    assert.deepEqual(
+        clangdCompilationArguments(['armcc', '--device', 'Cortex-M4', 'src/main.c']),
+        ['armcc', 'src/main.c']
+    );
 });
 
 test('replaces a malformed compilation database instead of blocking export', async t => {

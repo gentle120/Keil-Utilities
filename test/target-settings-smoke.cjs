@@ -81,11 +81,43 @@ async function main() {
         page.on('pageerror', error => failures.push(error.message));
         page.on('response', response => { if (!response.ok()) failures.push(response.url()); });
         await page.addInitScript(() => {
-            window.__KU_DISABLE_AUTOSAVE__ = true;
+            // Advance saves on demand; the preview request also waits 200 ms, so keep that timer real.
+            const set = window.setTimeout.bind(window);
+            const clear = window.clearTimeout.bind(window);
+            const saves = new Map();
+            let id = -1;
+            let now = 0;
+            window.setTimeout = (callback, delay, ...args) => {
+                if (delay !== 1250 && (delay !== 200 || String(callback).includes('previewPaths'))) {
+                    return set(callback, delay, ...args);
+                }
+                const key = id--;
+                saves.set(key, { due: now + delay, run: () => callback(...args) });
+                return key;
+            };
+            window.clearTimeout = key => { if (!saves.delete(key) && !(key < 0)) clear(key); };
+            window.advanceSaveTimers = ms => {
+                const end = now + ms;
+                for (;;) {
+                    const next = [...saves].sort(([, left], [, right]) => left.due - right.due)[0];
+                    if (!next || next[1].due > end) break;
+                    const [key, { due, run }] = next;
+                    now = due;
+                    saves.delete(key);
+                    run();
+                }
+                now = end;
+            };
+            // Legacy layout sweeps intentionally move focus while inspecting unsaved drafts.
+            window.addEventListener('focusout', event => {
+                if (window.inspectUnsavedLayout && event.target.closest?.('ku-settings-app')) event.stopPropagation();
+            }, true);
             window.messages = [];
             window.previewRequests = [];
+            window.draftMessages = [];
             window.acquireVsCodeApi = () => ({
-                postMessage: message => (message.action === 'previewPaths' ? window.previewRequests : window.messages).push(message),
+                postMessage: message => (message.action === 'previewPaths' ? window.previewRequests :
+                    message.action === 'draftState' ? window.draftMessages : window.messages).push(message),
                 getState: () => undefined,
                 setState: () => undefined
             });
@@ -124,13 +156,28 @@ async function main() {
         }), data);
         const publishSettings = data => publish({ ...data, resetDraft: true });
         const messages = () => page.evaluate(() => window.messages);
+        const advanceSaveTimers = ms => page.evaluate(delay => window.advanceSaveTimers(delay), ms);
+        const inspectUnsavedLayout = () => page.evaluate(() => { window.inspectUnsavedLayout = true; });
+        const pickForLayout = async (field, value) => {
+            const before = (await messages()).length;
+            await publish({ type: 'picked', field, value });
+            // This fixture inspects the draft produced by the pick rather than saving to disk.
+            if ((await messages()).slice(before).some(message => message.action === 'save')) await publish({ type: 'result' });
+        };
+        const noSaveBar = async () => assert.equal(await page.locator('footer, .save-controls, #save, #dirty').count(), 0);
+        const assertSaveBlocked = async message => {
+            const before = await messages();
+            await advanceSaveTimers(2000);
+            await page.keyboard.press('Control+s');
+            assert.deepEqual(await messages(), before, message);
+        };
         const noOverflow = async () => assert(await page.evaluate(() => {
             const content = document.querySelector('.settings-scroll');
             return document.documentElement.scrollWidth <= innerWidth && content.scrollWidth <= content.clientWidth;
         }));
         const checkTopNavigation = async () => {
             const nav = page.getByRole('tablist');
-            const [bar, panel] = await Promise.all([nav.boundingBox(), page.getByRole('tabpanel').boundingBox()]);
+            const [bar, panel] = await Promise.all([nav.boundingBox(), page.locator('.ku-page-panel').boundingBox()]);
             assert.ok(bar && panel && bar.y + bar.height <= panel.y + 1, 'target options tabs stay above the content');
             assert.equal(await nav.getAttribute('aria-orientation'), 'horizontal');
         };
@@ -173,15 +220,13 @@ async function main() {
             assert.deepEqual(issues, [], `controls are readable at ${page.viewportSize().width}px`);
             await noOverflow();
         };
-        const checkSaveBar = () => page.evaluate(() => {
+        const scrollToEnd = () => page.evaluate(() => {
             const content = document.querySelector('.settings-scroll');
-            const bar = document.querySelector('footer');
-            const before = bar.getBoundingClientRect();
             content.scrollTop = content.scrollHeight;
-            const after = bar.getBoundingClientRect();
-            const scroll = content.scrollTop;
+            const canReachBottom = content.scrollTop > 0 &&
+                Math.abs(content.scrollHeight - content.clientHeight - content.scrollTop) <= 1;
             content.scrollTop = 0;
-            return scroll > 0 && before.top === after.top && content.getBoundingClientRect().bottom <= after.top && after.bottom <= innerHeight;
+            return canReachBottom && Math.abs(content.getBoundingClientRect().bottom - innerHeight) <= 1;
         });
         const theme = light => page.evaluate(light => {
             const style = document.createElement('style');
@@ -218,15 +263,13 @@ async function main() {
         await theme(false);
         await page.waitForFunction(() => window.messages.length > 0);
         assert.deepEqual(await messages(), [{ action: 'ready' }]);
-        const topHeading = page.locator('.ku-topbar-heading');
+        const topHeading = page.locator('.ku-panel-header .page-title');
         const loadingTitle = await topHeading.textContent();
         assert.ok(await topHeading.isVisible(), 'target options shows its title while loading on a wide editor');
         await page.setViewportSize({ width: 278, height: 810 });
         await publishSettings(settings);
-        const save = page.locator('#save');
         await page.getByRole('heading', { name: settings.text.targetSettings }).waitFor();
-        assert.equal(await page.locator('#save').isVisible(), true);
-        assert.equal(await page.locator('#save').isDisabled(), true);
+        await noSaveBar();
         assert.equal(await page.locator('#debug-tab').count(), 0, 'debug settings live in the simulation panel');
         assert.equal(await page.locator('.ku-nav-item').count(), 4, 'the overview tab is present');
         assert.equal(await page.locator('.ku-nav-item[aria-selected="true"]').getAttribute('data-page-id'), 'overview', 'target settings opens on the overview');
@@ -235,7 +278,7 @@ async function main() {
         await checkTopNavigation();
         assert.deepEqual([loadingTitle, await topHeading.textContent()], ['目标选项', '目标选项'],
             'the localized target options navigation title remains fixed when a project loads');
-        const context = page.getByRole('tabpanel').locator('.page-subtitle');
+        const context = page.locator('.ku-panel-header .page-subtitle');
         const identityLabel = `${settings.project} / ${settings.name}`;
         assert.ok(await context.isVisible(), 'target options overview shows project context in the content');
         assert.equal(await context.textContent(), identityLabel);
@@ -257,11 +300,11 @@ async function main() {
             Math.abs(group.x - groups[0].x) <= 1 && group.y >= groups[index - 1].y + groups[index - 1].height - 1)),
         'overview sections stack in one readable column even at the wide editor size');
         await page.setViewportSize({ width: 1030, height: 720 });
-        const [overviewBounds, saveBarBounds] = await Promise.all([
-            overview.boundingBox(), page.locator('footer').boundingBox()
+        const [overviewBounds, scrollBounds] = await Promise.all([
+            overview.boundingBox(), page.locator('.settings-scroll').boundingBox()
         ]);
-        assert.ok(overviewBounds && saveBarBounds && overviewBounds.y + overviewBounds.height <= saveBarBounds.y,
-            'the full overview fits above the save bar in a shorter wide editor');
+        assert.ok(overviewBounds && scrollBounds && overviewBounds.y + overviewBounds.height <= scrollBounds.y + scrollBounds.height,
+            'the full overview fits in a shorter wide editor');
         await page.setViewportSize({ width: 1030, height: 810 });
         await fs.mkdir(output, { recursive: true });
         await page.screenshot({ path: path.join(output, 'target-overview-wide-dark.png') });
@@ -271,10 +314,77 @@ async function main() {
         await compilerSummary.getByRole('button', { name: settings.text.compilerOptions, exact: true }).press('Enter');
         await page.waitForFunction(() => document.activeElement?.id === 'define');
         const definitions = page.getByLabel('预处理宏定义', { exact: true });
+        await definitions.fill('AUTOSAVE_DRAFT');
+        await advanceSaveTimers(199);
+        assert.equal((await messages()).filter(message => message.action === 'save').length, 0, 'editing waits for the debounce');
+        await definitions.fill('AUTOSAVE_FINAL');
+        await advanceSaveTimers(199);
+        assert.equal((await messages()).filter(message => message.action === 'save').length, 0, 'another edit restarts the debounce');
+        await advanceSaveTimers(1);
+        const autosaved = { ...settings.compiler, define: 'AUTOSAVE_FINAL' };
+        assert.deepEqual((await messages()).filter(message => message.action === 'save'), [
+            { action: 'save', compiler: autosaved, output: settings.output }
+        ], '200 ms of inactivity saves the latest value without a click or key shortcut');
+        assert.equal(await definitions.evaluate(field => field === document.activeElement && !field.closest('[inert]')), true,
+            'an in-flight autosave does not steal focus or disable editing');
+        await definitions.fill('NEXT_AUTOSAVE');
+        await advanceSaveTimers(200);
+        assert.equal((await messages()).filter(message => message.action === 'save').length, 1,
+            'different edits do not start a second write while the first is in flight');
+        const acknowledge = compiler => publish({
+            type: 'result', success: true, label: settings.text.settingsSaved, settings: { ...settings, compiler }
+        });
+        await acknowledge(autosaved);
+        assert.equal(await definitions.inputValue(), 'NEXT_AUTOSAVE', 'acknowledging a save does not overwrite newer input');
+        await advanceSaveTimers(200);
+        const newest = { ...settings.compiler, define: 'NEXT_AUTOSAVE' };
+        assert.deepEqual((await messages()).filter(message => message.action === 'save').at(-1),
+            { action: 'save', compiler: newest, output: settings.output }, 'edits made during a save are sent next');
+        await acknowledge(newest);
+        await page.locator('#settings-status').getByText(settings.text.settingsSaved, { exact: true }).waitFor();
+        const saveCount = () => messages().then(items => items.filter(message => message.action === 'save').length);
+        const beforeBlur = await saveCount();
+        await definitions.fill('COMMIT_ON_BLUR');
+        assert.equal(await saveCount(), beforeBlur, 'typing alone starts the debounce');
+        await definitions.press('Tab');
+        assert.equal(await saveCount(), beforeBlur + 1, 'leaving a text field sends the save immediately');
+        const blurCompiler = { ...settings.compiler, define: 'COMMIT_ON_BLUR' };
+        assert.deepEqual((await messages()).at(-1), { action: 'save', compiler: blurCompiler, output: settings.output });
+        await acknowledge(blurCompiler);
+        await page.getByRole('tab', { name: settings.text.outputOptions, exact: true }).click();
+        await page.locator('[data-browse="directory"]').click();
+        assert.deepEqual((await messages()).at(-1), { action: 'browse', field: 'directory' });
+        const beforePick = await saveCount();
+        const picked = '.\\Picked Output\\';
+        await publish({ type: 'picked', field: 'directory', value: picked });
+        assert.equal(await saveCount(), beforePick + 1, 'a selected directory is saved without advancing the debounce');
+        const pickedOutput = { ...settings.output, directory: picked };
+        assert.deepEqual((await messages()).at(-1), { action: 'save', compiler: blurCompiler, output: pickedOutput });
+        await publish({
+            type: 'result', success: true, label: settings.text.settingsSaved,
+            settings: { ...settings, compiler: blurCompiler, output: pickedOutput }
+        });
+        const draftName = page.getByLabel(settings.text.outputName, { exact: true });
+        const beforeRevert = await saveCount();
+        for (const undo of [
+            page.locator('[data-field="name"] .field-revert'),
+            page.locator('#revert-all')
+        ]) {
+            await draftName.fill('DO_NOT_SAVE');
+            await undo.click();
+            await advanceSaveTimers(200);
+            assert.equal(await draftName.inputValue(), pickedOutput.name);
+            assert.equal(await saveCount(), beforeRevert, 'clicking Undo does not commit the field being reverted');
+        }
+
+        await inspectUnsavedLayout();
+        await publishSettings(settings);
+        await page.getByRole('tab', { name: settings.text.compilerOptions, exact: true }).click();
         await definitions.fill('PRIMARY_DRAFT');
         await page.getByRole('tab', { name: settings.text.overview, exact: true }).click();
         assert.equal(await summaryValue(compilerSummary, settings.text.defines), '1', 'the overview reflects the draft without saving');
         await page.reload();
+        await inspectUnsavedLayout();
         await page.waitForFunction(() => window.messages?.some(message => message.action === 'ready'));
         await publish(settings);
         await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
@@ -294,6 +404,7 @@ async function main() {
         await publish(settings);
         assert.equal(await definitions.inputValue(), 'STM32F429xx\nPAIR(1,2)', 'confirmed reload discards the saved draft');
         await page.reload();
+        await inspectUnsavedLayout();
         await page.waitForFunction(() => window.messages?.some(message => message.action === 'ready'));
         await publish(settings);
         await page.locator('.ku-nav-item[data-page-id="compiler"]').click();
@@ -305,7 +416,7 @@ async function main() {
         await tab(settings.text.compilerOptions).click();
         await noOverflow();
         await page.setViewportSize({ width: 278, height: 480 });
-        assert(await checkSaveBar(), 'form fields scroll above the visible save bar');
+        assert(await scrollToEnd(), 'the form scrolls to its last field and fills the editor without a footer');
         await page.getByLabel('预处理宏定义', { exact: true }).fill('STM32F429xx\nPAIR(1,2)\nDEBUG=1');
         await page.getByText('1 项未保存', { exact: true }).waitFor();
         await noOverflow();
@@ -345,7 +456,7 @@ async function main() {
         await page.getByText('1 unsaved', { exact: true }).waitFor();
         await page.getByRole('button', { name: 'Revert all', exact: true }).click();
         assert.equal(await name.inputValue(), settings.output.name);
-        assert.equal(await page.locator('#save').isVisible(), true);
+        assert.equal(await page.locator('#revert-all').count(), 0, 'a clean form does not offer Revert all');
 
         await defines.fill('');
         await defines.evaluate(field => {
@@ -362,14 +473,14 @@ async function main() {
             action: 'browse', field: 'includePath', includePaths: '../Drivers\n../CMSIS/Include'
         });
         const includes = page.getByLabel('Include paths', { exact: true });
-        await publish({ type: 'picked', field: 'includePath', value: '.\\Headers' });
+        await pickForLayout('includePath', '.\\Headers');
         await page.waitForFunction(() => document.getElementsByName('includePath')[0].value.endsWith('\\Headers'));
-        await publish({ type: 'picked', field: 'includePath', value: '.\\Headers' });
+        await pickForLayout('includePath', '.\\Headers');
         assert.equal(await includes.inputValue(), '../Drivers\n../CMSIS/Include\n.\\Headers');
         await tab(text.outputOptions).click();
         await page.getByRole('button', { name: 'Browse (Output directory)', exact: true }).click();
         assert.deepEqual((await messages()).at(-1), { action: 'browse', field: 'directory' });
-        await publish({ type: 'picked', field: 'directory', value: '.\\Build Results\\' });
+        await pickForLayout('directory', '.\\Build Results\\');
         const directory = page.getByLabel('Output directory', { exact: true });
         assert.equal(await directory.inputValue(), '.\\Build Results\\');
         await directory.fill('./Build Results');
@@ -383,12 +494,13 @@ async function main() {
             output: { directory: './Build Results', name: 'firmware-debug', hex: false }
         };
         assert.deepEqual((await messages()).slice(beforeSave), [expected]);
-        await publish({ type: 'result', label: text.settingsBusy });
-        await page.getByText(text.settingsBusy).waitFor();
-        assert.equal(await page.locator('#save').isEnabled(), true);
+        await publish({ type: 'result', label: text.settingsBusy, retry: true });
+        await page.locator('#result').getByText(text.settingsBusy).waitFor();
         assert.equal(await name.inputValue(), 'firmware-debug');
         assert.equal(await directory.inputValue(), './Build Results');
-        await name.press('Control+s');
+        await advanceSaveTimers(1249);
+        assert.deepEqual((await messages()).slice(beforeSave), [expected], 'a temporary busy response waits before retrying');
+        await advanceSaveTimers(1);
         assert.deepEqual((await messages()).slice(beforeSave), [expected, expected]);
         await publishSaved({
             ...settings, text, language: 'en', compiler: expected.compiler,
@@ -397,21 +509,19 @@ async function main() {
         await page.getByText(text.settingsSaved).waitFor();
         assert.equal(await tab(text.outputOptions).getAttribute('aria-selected'), 'true');
         assert.equal(await directory.inputValue(), '.\\Build Results\\');
-        assert.equal(await page.locator('#save').isVisible(), true);
         await noOverflow();
         await page.setViewportSize({ width: 1030, height: 810 });
         await page.screenshot({ path: path.join(output, 'target-options-en-light.png') });
         await publish({ type: 'projectState', state: 'changed' });
         await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
-        assert.equal(await save.isEnabled(), false, 'a clean form waits for an explicit reload');
+        await assertSaveBlocked('a clean changed project waits for an explicit reload');
         assert.equal((await messages()).filter(message => message.action === 'reload').length, 0,
             'a disk notification no longer starts a reload automatically');
         await publishSettings({ ...settings, text, language: 'en' });
         await name.fill('edited while Keil was open');
         const beforeDiskChange = (await messages()).length;
         await publish({ type: 'projectState', state: 'changed' });
-        assert.equal(await save.isEnabled(), false, 'a disk notification disables saving before a save attempt');
-        await name.press('Control+s');
+        await assertSaveBlocked('a disk notification cancels pending autosave and blocks the save shortcut');
         assert.equal((await messages()).length, beforeDiskChange);
         assert.equal(await name.inputValue(), 'edited while Keil was open');
         await page.getByRole('button', { name: 'Reload', exact: true }).click();
@@ -426,7 +536,7 @@ async function main() {
         await page.keyboard.press('Control+s');
         assert.equal((await messages())[preserved].compiler.define, settings.compiler.define);
         await publish({ type: 'result', label: text.settingsChanged, conflict: true });
-        assert.equal(await page.locator('#save').isVisible(), true);
+        await page.locator('#result').getByText(text.settingsChanged).waitFor();
         await publish({ type: 'projectState', state: 'changed' });
         await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
         assert.equal(await name.inputValue(), 'unrelated edit');
@@ -437,37 +547,34 @@ async function main() {
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
         await publish({ type: 'reloadCancelled' });
         assert.equal(await name.inputValue(), 'unrelated edit');
-        assert.equal(await page.locator('#save').isVisible(), true);
         await page.getByRole('button', { name: 'Reload', exact: true }).click();
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
         await publishSettings({ ...settings, output: { ...settings.output, name: 'saved-in-keil' }, text, language: 'en' });
         await page.waitForFunction(() => document.getElementsByName('name')[0].value === 'saved-in-keil');
-        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'changed' });
         assert.equal(await page.locator('form').evaluate(form => form.inert), false,
             'a changed project must not lock the form before the user confirms a reload');
-        assert.equal(await save.isEnabled(), false);
+        await assertSaveBlocked('a changed project does not write before it is reloaded');
         await page.locator('#disk-change-message').getByText('The Keil project changed on disk.', { exact: true }).waitFor();
         await publish({ type: 'result', label: text.settingsChanged, unavailable: true });
         await page.getByRole('status').getByText(text.settingsChanged).waitFor();
         const reload = page.getByRole('button', { name: 'Reload', exact: true });
         assert.equal(await reload.isVisible(), true, 'an unavailable target keeps the recovery action visible');
         await name.fill('make this change when the target returns');
-        assert.equal(await page.locator('#save').isVisible(), true);
+        await assertSaveBlocked('an unavailable target preserves unsaved values without writing');
         await publish({ type: 'projectState', state: 'current' });
         assert.equal(await name.inputValue(), 'make this change when the target returns');
-        assert.equal(await save.isEnabled(), true, 'the restored baseline accepts the existing draft');
+        await page.locator('#settings-status').getByText('1 unsaved', { exact: true }).waitFor();
         assert.equal(await reload.isVisible(), false);
         await publish({ type: 'projectState', state: 'unavailable' });
-        assert.equal(await page.locator('#save').isVisible(), true);
         await publish({ type: 'projectState', state: 'changed' });
         assert.equal(await name.inputValue(), 'make this change when the target returns');
-        assert.equal(await save.isEnabled(), false, 'a different replacement baseline still needs confirmation');
+        await assertSaveBlocked('a different replacement baseline still requires explicit reload');
         await reload.click();
         assert.deepEqual((await messages()).at(-1), { action: 'reload', dirty: true });
         await publishSettings({ ...settings, text, language: 'en' });
         await name.fill('restored target');
-        assert.equal(await page.locator('#save').isEnabled(), true);
+        await page.locator('#settings-status').getByText('1 unsaved', { exact: true }).waitFor();
         const { parseKeilProject } = require('../out/src/KeilProjectDocument');
         const armXml = await fs.readFile(path.join(root, 'res/template/ARM.uvprojx'), 'utf8');
         const { native } = (await parseKeilProject('Test.uvprojx',
@@ -493,7 +600,7 @@ async function main() {
         assert.equal(await outputPanel.getByLabel('Listing directory', { exact: true }).inputValue(), '.\\Listings\\');
         await outputPanel.getByRole('button', { name: 'Browse (Listing directory)', exact: true }).click();
         assert.deepEqual((await messages()).at(-1), { action: 'browse', field: 'listingDirectory' });
-        await publish({ type: 'picked', field: 'listingDirectory', value: '.\\Build Reports\\' });
+        await pickForLayout('listingDirectory', '.\\Build Reports\\');
         assert.equal(await listing.inputValue(), '.\\Build Reports\\');
         await checkControls(outputPanel);
         await page.screenshot({ path: path.join(output, 'target-output-en-light.png') });
@@ -524,7 +631,9 @@ async function main() {
         await resolution.click();
         assert.equal(await resolvedDriver.isVisible(), true);
         await resolution.click();
-        assert(await save.isEnabled(), 'path warnings must not block saving');
+        await advanceSaveTimers(200);
+        assert.equal((await messages()).at(-1).native?.libraryPath, '.\\Libraries', 'path warnings do not block saving');
+        await publish({ type: 'result', label: text.settingsBusy });
         await libraries.fill('.\\Other Libraries');
         await publish(preview);
         assert.equal(await libraryGroup.getByText('D:\\Board\\Libraries', { exact: true }).isVisible(), false);
@@ -573,7 +682,7 @@ async function main() {
         await paths.getByText('Linker options (no scatter file)', { exact: true }).waitFor();
         await page.locator('[data-browse="linkerFile"]').click();
         assert.deepEqual((await messages()).at(-1), { action: 'browse', field: 'linkerFile' });
-        await publish({ type: 'picked', field: 'linkerFile', value: '.\\layout.sct' });
+        await pickForLayout('linkerFile', '.\\layout.sct');
         assert.equal(await linker.inputValue(), '.\\layout.sct');
         assert.equal(await paths.getByText('.\\layout.sct', { exact: true }).isVisible(), false,
             'the active Scatter path is shown in its editable field, not repeated in the summary');
@@ -634,8 +743,7 @@ async function main() {
         assert.equal(await tab(text.memorySettings).getAttribute('aria-selected'), 'true');
         assert.equal(await flash.evaluate(field => field === document.activeElement), true);
         assert.equal(await flash.inputValue(), persisted['IROM1-size']);
-        assert.equal(await page.locator('#save').isVisible(), true);
-        assert.equal(await page.locator('#dirty').isVisible(), false);
+        assert.equal(await page.locator('#revert-all').count(), 0, 'the saved draft is clean');
         await flash.fill('0x14000');
         await memory.locator('[data-field="IROM1-size"]').getByRole('button', { name: 'Revert', exact: true }).click();
         assert.equal(await flash.inputValue(), persisted['IROM1-size']);
@@ -656,7 +764,7 @@ async function main() {
         await listing.fill('.\\Temporary Reports');
         await page.getByRole('button', { name: 'Revert all', exact: true }).click();
         assert.equal(await listing.inputValue(), persisted.listingDirectory);
-        assert.equal(await page.locator('#save').isVisible(), true);
+        assert.equal(await page.locator('#revert-all').count(), 0);
 
         await tab(text.memorySettings).click();
         await targetLayout.uncheck();

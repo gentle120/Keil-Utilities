@@ -41,7 +41,7 @@ function armElfFixture() {
 
 async function run() {
     assert.equal(process.platform, 'win32', 'probe reservation host regression requires Windows');
-    const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+    const root = vscode.workspace.workspaceFolders.find(folder => folder.name === 'Workspace').uri.fsPath;
     const project = path.join(root, 'TwoTargets.uvprojx');
     const firmware = path.join(root, 'probe-reservation.axf');
     const optionsPath = projectFiles.projectOptionsPath(project);
@@ -310,6 +310,24 @@ async function run() {
         await waitForState(() => operations.flash.canProgram, 'known project ELF can use the suggested OpenOCD cfg');
         assert.equal(operations.flash.profile.targetConfig, 'target/stm32f1x.cfg');
         assert.equal(operations.flash.targetConfigSuggested, true);
+        await fs.unlink(firmware);
+        await act('refreshArtifacts');
+        assert.equal(operations.flash.firmware?.path, generatedElf, 'the validated owned ELF remains available if the native AXF is missing');
+        assert.equal(operations.flash.firmware.provenance, 'old', 'the fallback never claims to be the current build');
+        const beforeDirectFlash = programmed;
+        const pickBeforeDirectFlash = vscode.window.showQuickPick;
+        try {
+            vscode.window.showQuickPick = () => assert.fail('an explicit Flash command must not request another confirmation');
+            assert.equal(await act('flash'), true);
+        } finally {
+            vscode.window.showQuickPick = pickBeforeDirectFlash;
+        }
+        assert.equal(programmed, beforeDirectFlash + 1);
+        flashPreparations.length = 0;
+        await fs.writeFile(firmware, armElfFixture());
+        assert.equal(await vscode.commands.executeCommand('keilUtility.build'), true);
+        assert.deepEqual(nativeActions.splice(0), ['build']);
+        await waitForState(() => operations.flash.canProgram, 'rebuild restores the normal AXF and mirror pair');
         const differentFirmware = armElfFixture();
         differentFirmware[84] = 1;
         await fs.writeFile(firmware, differentFirmware);
@@ -321,18 +339,18 @@ async function run() {
         assert.equal(await vscode.commands.executeCommand('keilUtility.build'), true);
         assert.deepEqual(nativeActions.splice(0), ['build']);
         await waitForState(() => operations.flash.canProgram, 'a confirmed build restores the project ELF');
-        const confirmProjectElf = vscode.window.showQuickPick;
+        const prepareProjectElf = flashCommands.prepareNativeFlash;
+        const beforeReplacement = programmed;
         try {
-            vscode.window.showQuickPick = async items => {
-                const picked = (await items)[1];
-                assert.equal(picked.detail, generatedElf, 'confirmation names the same project ELF the editor shows');
+            flashCommands.prepareNativeFlash = async (...args) => {
+                const prepared = await prepareProjectElf(...args);
                 await fs.writeFile(firmware, differentFirmware);
-                return picked;
+                return prepared;
             };
-            assert.equal(await act('flash'), false, 'a native image replaced during confirmation invalidates the mirror');
-            assert.equal(programmed, 0);
+            assert.equal(await act('flash'), false, 'a native image replaced during probe preparation invalidates the mirror');
+            assert.equal(programmed, beforeReplacement);
         } finally {
-            vscode.window.showQuickPick = confirmProjectElf;
+            flashCommands.prepareNativeFlash = prepareProjectElf;
         }
         flashPreparations.length = 0;
         assert.equal(await vscode.commands.executeCommand('keilUtility.build'), true);
@@ -596,26 +614,32 @@ async function run() {
         assert.deepEqual(nativeActions.slice(beforeFullBuild), ['build', 'flash'],
             'single-file success cannot authorize a stale image');
 
-        let finishPick;
-        let confirmation;
-        const showQuickPick = vscode.window.showQuickPick;
+        let releasePreparation;
+        let flashing;
+        const prepareBeforeStop = flashCommands.prepareNativeFlash;
         const preparedCount = flashPreparations.length;
         try {
-            vscode.window.showQuickPick = (_items, _options, token) => new Promise(resolve => {
-                finishPick = resolve;
-                token?.onCancellationRequested(() => resolve(undefined));
-            });
-            confirmation = act('flash');
-            await waitForState(() => finishPick && operations.flash.kind === 'confirming', 'the flash prompt is open');
+            flashCommands.prepareNativeFlash = async (...args) => {
+                const prepared = await prepareBeforeStop(...args);
+                const signal = args[4];
+                await new Promise(resolve => {
+                    releasePreparation = resolve;
+                    signal.addEventListener('abort', resolve, { once: true });
+                    if (signal.aborted) resolve();
+                });
+                return prepared;
+            };
+            flashing = act('flash');
+            await waitForState(() => releasePreparation && operations.flash.kind === 'preparing', 'the flash preparation is in progress');
             assert.equal(await vscode.commands.executeCommand('keilUtility.stop'), true);
-            await waitForState(() => operations.idle, 'Stop closes confirmation and releases the operation without another user action');
-            assert.equal(await confirmation, false);
+            await waitForState(() => operations.idle, 'Stop aborts preparation and releases the operation');
+            assert.equal(await flashing, false);
             assert.equal(flashPreparations.length, preparedCount + 1);
             assert.equal(operations.flash.kind, 'cancelled');
         } finally {
-            finishPick?.(undefined);
-            await confirmation;
-            vscode.window.showQuickPick = showQuickPick;
+            releasePreparation?.();
+            await flashing;
+            flashCommands.prepareNativeFlash = prepareBeforeStop;
         }
 
         nativeFlashResult = { code: 1, stderr: 'Error: init mode failed (unable to connect to the target)' };
@@ -781,4 +805,13 @@ async function run() {
     }
 }
 
-module.exports = { run };
+module.exports = {
+    async run() {
+        try {
+            await run();
+        } catch (error) {
+            console.error(error);
+            throw error;
+        }
+    }
+};

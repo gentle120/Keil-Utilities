@@ -196,6 +196,26 @@ test('does not read an identical ELF through a redirected mirror directory', asy
     assert.equal(await outputMirror.readMirroredElf(project, target, await readFirmware(axf)), undefined);
 });
 
+test('retains only a matching owned ELF and AXF pair when the original output was removed', async t => {
+    const { root, project, target, directory } = await fixture(t);
+    const native = path.join(root, 'Objects', 'demo.axf');
+    const axf = path.join(directory, 'demo.axf');
+    const elf = path.join(directory, 'demo.elf');
+    Object.assign(target, { product: 'ARM', executable: native });
+    await fs.writeFile(elf, 'last build');
+    assert.equal(await outputMirror.readRetainedMirrorElf(project, target), undefined, 'an unpaired ELF is not selected');
+    await fs.writeFile(axf, 'other build');
+    assert.equal(await outputMirror.readRetainedMirrorElf(project, target), undefined, 'different mirrored content is rejected');
+    await fs.copyFile(elf, axf);
+    assert.equal((await outputMirror.readRetainedMirrorElf(project, target))?.path, elf);
+    await fs.mkdir(path.dirname(native));
+    await fs.writeFile(native, '');
+    assert.equal(await outputMirror.readRetainedMirrorElf(project, target), undefined, 'an existing incomplete native output is not missing');
+    await fs.unlink(native);
+    project.targets.push({ name: 'Other', executable: axf });
+    assert.equal(await outputMirror.readRetainedMirrorElf(project, target), undefined, 'another target owns the candidate AXF');
+});
+
 test('publishes the verified AXF to the owned mirror without touching the native ELF', async t => {
     const { root, project, target, directory } = await fixture(t);
     const axf = path.join(root, 'demo.axf');
@@ -295,6 +315,38 @@ test('rejects an AXF changed after its hash while waiting for mirror validation'
     });
 
     assert.equal(await outputMirror.readMirroredElf(project, target, await readFirmware(axf)), undefined);
+});
+
+test('colliding artifact names keep one deterministic copy and report the duplicate', async t => {
+    const { root, project, target, directory } = await fixture(t);
+    const executable = path.join(root, 'Objects', 'demo.axf');
+    const listing = path.join(root, 'Listings', 'demo.map');
+    const objects = path.join(root, 'Objects', 'demo.map');
+    Object.assign(target, { product: 'ARM', executable });
+    await fs.mkdir(path.dirname(listing), { recursive: true });
+    await fs.mkdir(path.dirname(objects), { recursive: true });
+    await fs.writeFile(listing, 'listing map');
+    await fs.writeFile(objects, 'objects map');
+
+    const result = await outputMirror.mirrorArtifacts(project, target, [listing, objects]);
+    assert.deepEqual(result.copied, [path.join(directory, 'demo.map')]);
+    assert.deepEqual(result.failures, []);
+    assert.match(result.warnings?.join('\n') ?? '', /duplicate artifact/);
+    assert.equal(await fs.readFile(path.join(directory, 'demo.map'), 'utf8'), 'objects map');
+});
+
+test('successful mirroring removes artifacts from a previous output name', async t => {
+    const { root, project, target, directory } = await fixture(t);
+    const oldArtifact = path.join(root, 'app.hex');
+    const newArtifact = path.join(root, 'newapp.hex');
+    await fs.writeFile(oldArtifact, 'old output');
+    await fs.writeFile(newArtifact, 'new output');
+
+    await outputMirror.mirrorArtifacts(project, target, [oldArtifact]);
+    assert.equal(await fs.readFile(path.join(directory, 'app.hex'), 'utf8'), 'old output');
+    await outputMirror.mirrorArtifacts(project, target, [newArtifact]);
+    assert.equal(await fs.readFile(path.join(directory, 'newapp.hex'), 'utf8'), 'new output');
+    await assert.rejects(fs.stat(path.join(directory, 'app.hex')));
 });
 
 test('replacing a previously linked mirror file leaves its hard link target untouched', async t => {

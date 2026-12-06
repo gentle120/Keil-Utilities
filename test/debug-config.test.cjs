@@ -14,7 +14,7 @@ function baseOptions(overrides = {}) {
     };
 }
 
-test('createDebugConfiguration keeps the existing output when optional cortex-debug settings are absent', () => {
+test('generated launch stops at reset when no entry point is requested', () => {
     assert.deepEqual(createDebugConfiguration(baseOptions()), {
         name: 'Keil Utility: Debug',
         type: 'cortex-debug',
@@ -22,7 +22,8 @@ test('createDebugConfiguration keeps the existing output when optional cortex-de
         cwd: 'C:\\work',
         executable: 'build/app.elf',
         servertype: 'jlink',
-        device: 'STM32F103C8'
+        device: 'STM32F103C8',
+        breakAfterReset: true
     });
 });
 
@@ -41,6 +42,7 @@ test('createDebugConfiguration writes svdFile, rtos, swoConfig and runToEntryPoi
     });
     assert.notEqual(configuration.swoConfig, swoConfig);
     assert.equal(configuration.runToEntryPoint, 'main');
+    assert.equal(configuration.breakAfterReset, undefined);
 });
 
 test('createDebugConfiguration omits blank optional settings and preserves attach defaults', () => {

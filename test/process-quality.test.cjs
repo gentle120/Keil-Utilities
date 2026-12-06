@@ -186,6 +186,18 @@ test('uVision cancellation holds the operation until child close', async t => {
     assert.equal(fake.spawnCount, 1);
 });
 
+test('uVision releases the operation after the termination grace even without child close', async t => {
+    const controller = new AbortController();
+    const fake = processDouble(t);
+    const pending = runUv4('UV4.exe', 'build', 'Board.uvprojx', 'Debug', controller.signal, undefined, undefined, 40);
+    await fake.started;
+    controller.abort();
+    const result = await pending;
+    assert.equal(result.cancelled, true);
+    assert.equal(result.signal, 'SIGKILL');
+    assert.equal(fake.stopCount, 1);
+});
+
 test('uVision does not report cancellation after the child exits while final log polling continues', async t => {
     const controller = new AbortController();
     const fake = await simulatedUv4(t, undefined, controller.signal);

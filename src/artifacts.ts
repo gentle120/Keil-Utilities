@@ -30,6 +30,15 @@ export function targetFirmware(project: KeilProjectDocument, target: KeilTarget,
     if (name) return resolveKeilPath(outputDirectory(project, target), name);
 }
 
+export function legacyTargetHex(project: KeilProjectDocument, target: KeilTarget): string | undefined {
+    if (target.product === 'ARM' || target.executableDisabled || !target.output?.hex) return;
+    const name = keilOutputName(target.output);
+    if (!name) return;
+    const path = resolveKeilPath(outputDirectory(project, target), name);
+    const extension = extname(path);
+    return extension.toLowerCase() === '.hex' ? path : `${path.slice(0, path.length - extension.length)}.hex`;
+}
+
 export interface FirmwareFile { path: string; stamp: string; }
 export type FirmwareProvenance = 'recent' | 'old' | 'unknown';
 
@@ -53,11 +62,16 @@ export async function ensureElfArtifact(project: KeilProjectDocument, target: Ke
     if (!file || !elf) return;
     const before = await readFirmware(file);
     if (!before || (source && !sameFirmware(source, before))) return;
+    return publishFirmwareCopy(before, elf);
+}
+
+/** Stage a new copy without replacing the destination if the source changed. */
+export async function publishFirmwareCopy(source: FirmwareFile, elf: string): Promise<string | undefined> {
     await mkdir(dirname(elf), { recursive: true });
     const temporary = join(dirname(elf), `${randomUUID()}.tmp`);
     try {
-        await copyFile(file, temporary, constants.COPYFILE_EXCL);
-        if (!sameFirmware(before, await readFirmware(file))) return;
+        await copyFile(source.path, temporary, constants.COPYFILE_EXCL);
+        if (!sameFirmware(source, await readFirmware(source.path))) return;
         await rename(temporary, elf);
         return elf;
     } finally {

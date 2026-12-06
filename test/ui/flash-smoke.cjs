@@ -51,6 +51,32 @@ const readyView = {
     ...projectView,
     connection: { ...projectView.connection, reason: undefined, canProgram: true, canBuildAndProgram: true }
 };
+
+test('a C251 target offers the native HEX without ARM controls', async t => {
+    const hex = 'D:/legacy/Objects/SEEKFREE.hex';
+    const legacy = {
+        ...readyView, legacy: true,
+        project: { ...readyView.project, name: 'seekfree', target: 'STC32G', toolchain: 'C251' },
+        firmware: { path: hex, name: 'SEEKFREE.hex', provenance: 'recent' }, targetFirmwarePath: hex,
+        connection: { backend: 'uv4', backends: ['uv4'], rows: [], canConfigure: false, canProgram: true, canBuildAndProgram: true },
+        probe: { scanning: false, canScan: false, probes: [] }, debug: undefined
+    };
+    const { page, action } = await openFlash(t, legacy, 'en');
+    assert.match(await page.locator('.ku-flash-file').innerText(), /Target HEX/);
+    assert.equal(await page.locator('.ku-flash-path').innerText(), hex);
+    assert.equal(await page.getByText('Browse ELF…', { exact: true }).count(), 0);
+    assert.equal(await page.locator('#ku-tab-probe, #ku-tab-debug, #ku-tab-connection').count(), 0);
+    await action('flash').click();
+    await posted(page, 'flash', legacy.revision);
+    await update(page, {
+        ...legacy, revision: legacy.revision + 1,
+        connection: { ...legacy.connection, reason: 'The configured µVision downloader is unavailable.',
+            canProgram: false, canBuildAndProgram: false, recoveryAction: { action: 'openKeil', label: 'Open in µVision' } }
+    });
+    assert.equal(await action('flash').isDisabled(), true);
+    await action('openKeil').click();
+    await posted(page, 'openKeil', legacy.revision + 1);
+});
 const detector = {
     scanning: false, canScan: true, detecting: false, canDetect: false,
     probes: [
@@ -159,11 +185,10 @@ test('Flash opens on the project ELF and programs without a detector result', as
     assert.equal(await tabs.count(), 1, 'one top navigation bar');
     const navBounds = await tabs.boundingBox();
     assert.ok(navBounds.y + navBounds.height <= (await main.boundingBox()).y, 'tabs are above the content');
-    assert.equal(await main.getByRole('heading', { level: 1 }).textContent(), '烧录');
+    assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
     assert.equal(await page.locator('#ku-tab-workbench').getAttribute('aria-selected'), 'true');
-    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
-    assert.equal(await main.locator('.page-subtitle').textContent(), 'motion / Debug');
-    assert.ok(await main.locator('.page-subtitle').isVisible());
+    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug');
+    assert.ok(await page.locator('.ku-panel-header .page-subtitle').isVisible());
     assert.ok(await main.getByText(projectView.firmware.path, { exact: true }).isVisible());
     assert.ok(await main.getByText('CMSIS-DAP (E6624A8D)', { exact: true }).isVisible());
     assert.ok(await main.getByText('pyOCD', { exact: true }).isVisible());
@@ -270,7 +295,9 @@ test('Flash shows the host reason and the applicable connection recovery', async
         connection: { ...projectView.connection, reason: '请选择用于烧录的探针。', recovery: 'probe' }
     });
     await main.getByRole('button', { name: '选择探针' }).click();
-    assert.ok(await main.getByRole('heading', { level: 1, name: '高级连接' }).isVisible());
+    assert.equal(await page.locator('.ku-nav-item[data-page-id="connection"][aria-selected="true"]').count(), 1,
+        'the recovery action opens the advanced connection tab');
+    assert.ok(await main.getByRole('heading', { level: 2 }).isVisible());
     assert.ok(await tab('高级连接').evaluate(node => node === document.activeElement), 'navigation leaves keyboard focus on the new tab');
     assert.ok(await main.getByText('4000 kHz', { exact: true }).isVisible());
     const probe = main.locator('#ku-probe-select');
@@ -423,7 +450,7 @@ test('detector reports discovery and read failures separately and offers tool se
 test('detector selection stays separate from the programming connection', async t => {
     const { page, main, action, switchTo } = await openFlash(t, { ...readyView, idle: false, detector });
     await switchTo('芯片识别');
-    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
+    assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
     assert.equal(await main.locator('.page-subtitle').count(), 0);
     assert.ok(await action('scanDetectionProbes').isEnabled(), 'a broken project does not prevent standalone detection');
     await main.locator('#ku-detection-probe-select').selectOption('USB-101');
@@ -433,7 +460,7 @@ test('detector selection stays separate from the programming connection', async 
     assert.equal(await main.locator('#ku-probe-select').inputValue(), 'E6624A8D');
     assert.equal(await main.locator('#ku-backend-select').inputValue(), 'pyocd');
     await switchTo('烧录');
-    assert.equal(await page.locator('.ku-topbar-heading').textContent(), '烧录与调试');
+    assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
     assert.ok(await main.getByText('CMSIS-DAP (E6624A8D)', { exact: true }).isVisible());
 });
 
@@ -560,7 +587,8 @@ test('compact tabs stay readable and panes scroll without horizontal overflow', 
         configureBox.y + configureBox.height <= 640, 'the Cortex-Debug action fits on the first narrow screen');
     await page.screenshot({ path: join(shotDir, 'flash-cortex-debug-narrow.png'), animations: 'disabled' });
     await switchTo('Flash log');
-    const topBeforeScroll = (await tabs.boundingBox()).y;
-    assert.ok(await main.evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop > 0; }));
-    assert.equal((await tabs.boundingBox()).y, topBeforeScroll, 'top navigation stays in view while the log scrolls');
+    assert.ok(await page.locator('.ku-content').evaluate(node => { node.scrollTop = node.scrollHeight; return node.scrollTop > 0; }));
+    const tabsAfterScroll = await tabs.boundingBox();
+    assert.ok(tabsAfterScroll && tabsAfterScroll.y >= 0 && tabsAfterScroll.y + tabsAfterScroll.height <= 640,
+        'top navigation stays in view while the log scrolls');
 });

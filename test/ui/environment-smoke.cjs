@@ -75,7 +75,7 @@ const fixture = {
         });
     });
     await page.goto(`${origin}/__env__.html`, { waitUntil: 'load' });
-    const topHeading = page.locator('.ku-topbar-heading');
+    const topHeading = page.locator('.page-title');
     const loadingTitle = await topHeading.textContent();
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
     await page.waitForSelector('.ku-env-row');
@@ -90,7 +90,7 @@ const fixture = {
     // Group page filters rows and shows the group count badge.
     await page.click('.ku-nav-item[data-page-id="debugger"]');
     await page.waitForSelector('.ku-env-row');
-    assert.deepEqual([loadingTitle, await topHeading.textContent()], ['工具链环境', '工具链环境'],
+    assert.deepEqual([loadingTitle, await topHeading.textContent()], ['环境与工具', '环境与工具'],
         'the localized environment navigation title remains fixed when a tool group is selected');
     assert.equal(await page.locator('.ku-env-row').count(), 2, 'debugger group shows gdb + cortex-debug');
     const count = await page.locator('.ku-nav-item[data-page-id="debugger"] .ku-nav-count').textContent();

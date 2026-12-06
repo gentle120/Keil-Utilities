@@ -47,6 +47,8 @@ function tooltipNode(): HTMLDivElement {
 export class MemorySunburst extends KuLitElement {
     @property({ attribute: false }) roots: SunburstRoot[] = [];
     @property() selected = '';
+    /** Render one ring of top-level symbols (the Zephyr-style overview donut). */
+    @property({ type: Boolean }) flat = false;
 
     private select(key: string, toggle = false): void {
         this.dispatchEvent(new CustomEvent('arc-select', { detail: { key, toggle }, bubbles: true }));
@@ -84,6 +86,46 @@ export class MemorySunburst extends KuLitElement {
         const arcs: Arc[] = [];
         if (!total) return { arcs, total };
         let colorIndex = 0;
+        if (this.flat) {
+            let cursor = -Math.PI / 2;
+            for (const root of this.roots) {
+                const rootSize = positive(root.size);
+                if (!rootSize) continue;
+                const nextRoot = cursor + (rootSize / total) * Math.PI * 2;
+                const leaves: Array<{ node: MemoryNode; key: string }> = [];
+                const collect = (nodes: MemoryNode[], path: string): void => {
+                    for (const node of nodes) {
+                        if (!positive(node.size)) continue;
+                        const key = `${path}/${node.name}`;
+                        if (node.children?.length) collect(node.children, key);
+                        else leaves.push({ node, key });
+                    }
+                };
+                collect(root.children ?? [], `/${root.region}`);
+                if (!leaves.length) {
+                    leaves.push({ node: { name: root.name, size: root.size }, key: `/${root.region}/${root.name}` });
+                }
+                leaves.sort((a, b) => b.node.size - a.node.size);
+                const size = Math.max(rootSize, leaves.reduce((sum, leaf) => sum + leaf.node.size, 0));
+                let leafCursor = cursor;
+                for (const leaf of leaves) {
+                    const next = Math.min(nextRoot, leafCursor + (leaf.node.size / size) * (nextRoot - cursor));
+                    if (next > leafCursor) {
+                        arcs.push({
+                            node: leaf.node,
+                            key: leaf.key,
+                            depth: 1,
+                            start: leafCursor,
+                            end: next,
+                            color: PALETTE[colorIndex++ % PALETTE.length]
+                        });
+                    }
+                    leafCursor = next;
+                }
+                cursor = nextRoot;
+            }
+            return { arcs, total };
+        }
         const walk = (nodes: MemoryNode[], parentKey: string, parentSize: number,
             depth: number, start: number, end: number, parentColor = ''): void => {
             if (depth > 4 || end <= start) return;
@@ -140,8 +182,9 @@ export class MemorySunburst extends KuLitElement {
                 role="group" aria-label="${panelText('memory-title')}: ${format.bytes(total)}. ${panelText('sunburstKeyboardHint')}"
                 tabindex="0" @keydown=${(event: KeyboardEvent) => this.onKeydown(event)}>
                 ${arcs.map(arc => {
-                    const inner = CENTER_RADIUS + (arc.depth - 1) * RING_WIDTH;
-                    const outer = inner + RING_WIDTH;
+                    const ringWidth = this.flat ? 72 : RING_WIDTH;
+                    const inner = CENTER_RADIUS + (arc.depth - 1) * ringWidth;
+                    const outer = inner + ringWidth;
                     const isSelected = selected === arc.key;
                     const dimmed = selected && !isSelected && !arc.key.startsWith(`${selected}/`);
                     return svg`

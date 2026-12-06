@@ -13,7 +13,7 @@ export class SettingsCompilerPage extends KuLitElement {
         const c = this.controller;
         const field = (id: string, label: string) => ({ id, label, kind: 'text' as const, value: c.values[id] });
         return html`
-            <section id="compiler" class="ku-workbench-section" aria-label=${c.text.compilerOptions}>
+            <section id="compiler" class="ku-workbench-section settings-page-card" aria-label=${c.text.compilerOptions}>
                 <div class="fields">
                     ${renderField(c, field('define', 'defines'), { hint: 'definesHint', rows: 3 })}
                     ${renderField(c, field('undefine', 'undefines'), { hint: 'definesHint', rows: 3 })}
