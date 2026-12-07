@@ -8,6 +8,7 @@ export interface EditorEnvironment {
     compilerExecutable?: string;
     compilerDefines?: string[];
     armclang?: string;
+    ac5EditorProbe?: string;
     legacyHeader?: string;
     armccHeader?: string;
     cmsis?: {
@@ -301,8 +302,16 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
         }
         for (const [name, value] of config.options) armOptions.set(name, value);
     }
-    const compilerArgs = env.armclang && target.toolchain === 'AC6'
-        ? armCompilerArguments(target, armOptions, undefinedNames) : undefined;
+    const ac5Clang = target.product === 'ARM' && target.toolchain === 'AC5';
+    // C/C++ can misparse Cortex-M headers with no compiler probe. Use ArmClang
+    // for editor built-ins only, and keep the original ARMCC runtime headers.
+    const probe = ac5Clang && env.toolchainInclude ? env.ac5EditorProbe : target.toolchain === 'AC6' ? env.armclang : undefined;
+    let compilerArgs = probe ? armCompilerArguments(target, armOptions, undefinedNames) : undefined;
+    if (ac5Clang && compilerArgs) {
+        compilerArgs = compilerArgs.some(arg => arg.startsWith('-mcpu=cortex-m'))
+            ? [...compilerArgs, ...(armOptions.has('instructionSet') ? [] : ['-mthumb']), '-U__CC_ARM', '-U__ARMCC_VERSION']
+            : undefined;
+    }
     const forcedInclude = target.product !== 'ARM' ? env.legacyHeader
         : target.toolchain === 'AC5' && env.toolchainInclude ? env.armccHeader : undefined;
     const cmsisIncludes = env.cmsis?.includePath ?? [];
@@ -312,7 +321,6 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
     });
     const clangArmTarget = target.product === 'ARM' &&
         (target.toolchain === 'AC5' || target.toolchain === 'AC6');
-    const ac5Clang = target.product === 'ARM' && target.toolchain === 'AC5';
     // __CC_ARM selects ARMCC5 code under Clang; AC6 still needs __ARMCC_VERSION for ArmClang branches.
     const defines = [...definitions.values(), ...cmsisDefines].filter(value => {
         const name = macroName.exec(value)?.[0];
@@ -333,7 +341,7 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
                 ...systemIncludes(root, target, env)
             ]),
             defines,
-            compilerPath: compilerArgs ? env.armclang : '',
+            compilerPath: compilerArgs ? probe : '',
             ...(compilerArgs && { compilerArgs }),
             intelliSenseMode: target.product !== 'ARM' ? 'gcc-x86'
                 : armOptions.get('target')?.startsWith('aarch64') ? 'clang-arm64' : 'clang-arm',

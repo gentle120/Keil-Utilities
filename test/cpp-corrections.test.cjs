@@ -521,6 +521,32 @@ test('AC5 clang IntelliSense does not invent ARMCC identity macros when compiler
     assert.deepEqual(config.defines, ['BOARD=1']);
 });
 
+test('AC5 can query an installed ArmClang for editor defaults without changing its runtime headers', async () => {
+    const file = board('AC5');
+    const folder = path.dirname(file);
+    const armclang = path.join(root, 'Keil', 'ARMCLANG', 'bin', 'armclang.exe');
+    const toolchainInclude = path.join(root, 'Keil', 'ARMCC', 'include');
+    const armccHeader = path.join(root, 'Extension', 'keil-armcc-intellisense.h');
+    const [target] = (await project(file, 'STM32L496',
+        '<TargetCommonOption><Cpu>CPUTYPE("Cortex-M4")</Cpu></TargetCommonOption>' +
+        armOptions('<Define>USE_HAL_DRIVER,STM32L496xx</Define>'), '', false)).targets;
+    const header = path.join(folder, 'stm32l4xx_hal.h');
+    const config = sourceConfiguration(folder, target, header, {
+        ac5EditorProbe: armclang, armccHeader, toolchainInclude,
+        compilerExecutable: path.join(root, 'Keil', 'ARMCC', 'bin', 'armcc.exe')
+    });
+    assert.equal(config.compilerPath, armclang);
+    assert.deepEqual(config.compilerArgs, [
+        '--target=arm-arm-none-eabi', '-mcpu=cortex-m4', '-mthumb', '-U__CC_ARM', '-U__ARMCC_VERSION'
+    ]);
+    assert.deepEqual(config.includePath, [folder, toolchainInclude]);
+    assert.deepEqual(config.forcedInclude, [armccHeader]);
+    assert.deepEqual(config.defines, ['USE_HAL_DRIVER', 'STM32L496xx']);
+    assert.equal(sourceConfiguration(folder, { ...target, cpu: undefined, armCpu: undefined }, header, {
+        ac5EditorProbe: armclang, armccHeader, toolchainInclude
+    }).compilerPath, '', 'do not query using a guessed CPU');
+});
+
 test('AC6 keeps its local includes without probing an unknown CPU as ARM7TDMI', async () => {
     const folder = path.dirname(board('A'));
     const env = { armclang: path.join(root, 'armclang.exe'), toolchainInclude: path.join(root, 'include') };

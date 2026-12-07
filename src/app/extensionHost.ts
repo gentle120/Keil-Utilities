@@ -1038,10 +1038,12 @@ export class ExtensionHost {
                 return [{ project: loaded.project, target, snapshot: loaded, configure: entry.imported }];
             }));
             const tools = await installation;
+            const ac5EditorProbe = tools && vscode.workspace.isTrusted ?
+                toolchainEnvironment(tools, { product: 'ARM', toolchain: 'AC6' }).armclang : undefined;
             const baseToolsForTarget = (target: KeilTarget) => {
                 if (!tools) return {};
                 const environment = toolchainEnvironment(tools, target);
-                return target.toolchain === 'AC5' ? { ...environment, armccHeader } : environment;
+                return target.toolchain === 'AC5' ? { ...environment, armccHeader, ac5EditorProbe } : environment;
             };
             const configuredPackRoots = vscode.workspace.getConfiguration('keilUtility').get<unknown>('cmsisPackRoots', []);
             const rows = [...(selected && snapshot ? [{ ...selected, snapshot, configure: true }] : []), ...others.flat()];

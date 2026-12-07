@@ -477,6 +477,7 @@ export class KeilCppProvider {
         return {
             ...tools,
             armclang: vscode.workspace.isTrusted ? tools.armclang : undefined,
+            ac5EditorProbe: vscode.workspace.isTrusted ? tools.ac5EditorProbe : undefined,
             legacyHeader: this.legacyHeader
         };
     }
@@ -485,8 +486,12 @@ export class KeilCppProvider {
         const root = dirname(current.project.path);
         const env = this.environment(current, target);
         const projected = legacy ? oldProjection(target) : target;
+        // The AC5 probe is file specific. Keep it out of the static fallback
+        // profile, where C/C++ can query it without a source's Cortex-M flags.
+        const profileEnvironment = { ...env, ac5EditorProbe: undefined };
         return {
-            ...targetConfiguration(root, projected, legacy ? { ...env, armclang: undefined, armccHeader: undefined } : env),
+            ...targetConfiguration(root, projected, legacy
+                ? { ...profileEnvironment, armclang: undefined, armccHeader: undefined } : profileEnvironment),
             ...(legacy && env.armclang && { compilerPath: env.armclang, compilerArgs: ['--target=arm-arm-none-eabi'] }),
             cStandard: target.product === 'ARM' ? 'c11' : 'c89', cppStandard: 'c++17',
             browse: { path: browsePaths(root, projected, env), limitSymbolsToIncludedHeaders: true }
