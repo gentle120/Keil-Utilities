@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <sub>C51 · C251 · ARM ｜ Windows ｜ VS Code 1.89+ ｜ 0.1.0</sub>
+  <sub>C51 · C251 · ARM ｜ Windows ｜ VS Code 1.89+ ｜ 0.0.1</sub>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/platform-Windows-4493F8?style=flat-square" alt="Windows">
   <img src="https://img.shields.io/badge/Keil-C51%20%7C%20C251%20%7C%20ARM-2EA44F?style=flat-square" alt="C51, C251, ARM">
   <img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square" alt="MIT License">
-  <img src="https://img.shields.io/badge/version-0.1.0-8957E5?style=flat-square" alt="0.1.0">
+  <img src="https://img.shields.io/badge/version-0.0.1-8957E5?style=flat-square" alt="0.0.1">
 </p>
 
 ## 简介
@@ -47,7 +47,7 @@ Keil Utility 是面向 Windows 的 VS Code 扩展，支持 C51、C251 与 ARM。
 
 ## 安装
 
-当前版本 0.1.0，未上架 Marketplace。
+当前版本 0.0.1，未上架 Marketplace。
 
 ```sh
 git clone https://github.com/gentle120/Keil-Utility.git
