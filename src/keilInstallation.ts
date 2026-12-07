@@ -1,7 +1,7 @@
 import { execFile } from 'child_process';
-import { readFileSync, statSync } from 'fs';
+import { readFileSync, realpathSync, statSync } from 'fs';
 import { readFile, stat } from 'fs/promises';
-import { basename, dirname, isAbsolute, join, normalize, win32 } from 'path';
+import { basename, dirname, isAbsolute, join, normalize, relative, sep, win32 } from 'path';
 import { keilPathKey, KeilProduct, KeilTarget, resolveKeilPath } from './KeilProjectDocument';
 import { compilerVersionKey, isCompilerFolder, KeilCompilerSelection, nativeArmCompilerVersion } from './compilerSelection';
 import type { EditorEnvironment } from './intellisense';
@@ -149,6 +149,22 @@ function directoryExists(path: string) {
     return toolchainStat(path)?.isDirectory() ?? false;
 }
 
+function legacyDeviceInclude(root: string | undefined, registerFilePath: string | undefined) {
+    if (!root || !registerFilePath) return;
+    // Some shipped C251 projects prefix their installation-relative path with U+00FF.
+    const parts = registerFilePath.replace(/^\u00ff/, '').replace(/[\\/]+$/, '').split(/[\\/]/);
+    if (parts[0] === '.') parts.shift();
+    if (!parts.length || parts.some(part => !part || /[:*?"<>|$%\u0000-\u001f\u007f]|[. ]$/.test(part))) return;
+    const directory = join(root, ...parts);
+    if (!directoryExists(directory)) return;
+    try {
+        const child = relative(realpathSync(root), realpathSync(directory));
+        if (child && !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`)) return directory;
+    } catch {
+        // The registered directory is optional; fall back to the vendor include.
+    }
+}
+
 function toolchainBasePaths(installation: KeilInstallation, product: KeilProduct) {
     const { root, iniDirectory, sections } = installation;
     const toolSections = product === 'ARM' ? ['ARMADS', 'ARM'] : [product];
@@ -292,11 +308,12 @@ export function findObservedArmCompiler(installation: KeilInstallation,
 }
 
 export function toolchainEnvironment(installation: KeilInstallation,
-    target: Pick<KeilTarget, 'product' | 'toolchain' | 'compilerFolder' | 'compilerVersionCode' | 'vendor'>): EditorEnvironment {
+    target: Pick<KeilTarget, 'product' | 'toolchain' | 'compilerFolder' | 'compilerVersionCode' | 'vendor' | 'registerFilePath'>): EditorEnvironment {
     const { product, toolchain, compilerFolder, compilerVersionCode } = target;
     const basePaths = toolchainBasePaths(installation, product);
     if (product !== 'ARM') {
         const toolchainInclude = basePaths.map(path => join(path, 'INC')).find(directoryExists);
+        const deviceInclude = legacyDeviceInclude(toolchainInclude, target.registerFilePath);
         const compilerExecutable = basePaths.map(path => join(path, 'BIN', `${product}.exe`))
             .find(path => toolchainStat(path)?.isFile());
         const vendor = target.vendor;
@@ -304,7 +321,7 @@ export function toolchainEnvironment(installation: KeilInstallation,
             ? join(toolchainInclude, vendor) : undefined;
         const vendorInclude = vendorDirectory && directoryExists(vendorDirectory) ? vendorDirectory : undefined;
         return {
-            ...(toolchainInclude && { toolchainInclude }), ...(vendorInclude && { vendorInclude }),
+            ...(toolchainInclude && { toolchainInclude }), ...(deviceInclude && { deviceInclude }), ...(vendorInclude && { vendorInclude }),
             ...(compilerExecutable && { compilerExecutable })
         };
     }

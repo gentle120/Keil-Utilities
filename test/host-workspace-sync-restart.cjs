@@ -28,6 +28,93 @@ async function assertProjects(expected, active) {
         'active Keil project');
 }
 
+async function changeFolder(index, remove, folder) {
+    let subscription;
+    let timer;
+    try {
+        const changed = new Promise((resolve, reject) => {
+            subscription = vscode.workspace.onDidChangeWorkspaceFolders(resolve);
+            timer = setTimeout(() => reject(new Error('Explorer did not finish changing the workspace folders.')), 6000);
+        });
+        const additions = folder ? [{ uri: vscode.Uri.file(folder) }] : [];
+        assert(vscode.workspace.updateWorkspaceFolders(index, remove, ...additions), 'Explorer accepted the folder change');
+        await changed;
+    } finally {
+        subscription?.dispose();
+        clearTimeout(timer);
+    }
+}
+
+async function reloadWindow() {
+    await vscode.commands.executeCommand('workbench.action.reloadWindow').catch(error => {
+        if (error.name !== 'Canceled') throw error;
+    });
+}
+
+async function nativeFolderRoundTrip(at, state, next, stm) {
+    const nativeFolder = at('Manifest');
+    const bundle = at('Manifest/Members.uvmpw');
+    const member = at('Members/Arm.uvprojx');
+    const closed = at('Members/Closed.uvprojx');
+    if (state.step === 'initial') {
+        assert(explorer().includes(key(nativeFolder)));
+        await command('importARM', vscode.Uri.file(bundle));
+        await assertProjects([stm, member, closed], stm);
+        await command('exitProject', closed);
+        await assertProjects([stm, member], stm);
+
+        const index = explorer().indexOf(key(nativeFolder));
+        assert(index > 0, 'removing the manifest leaves the first Explorer folder open');
+        await changeFolder(index, 1);
+        await assertProjects([stm], stm);
+        assert(!explorer().includes(key(at('Members'))), 'the obsolete managed member folder closes');
+        await next('native-folder-removed');
+        await reloadWindow();
+    } else {
+        assert.equal(state.step, 'native-folder-removed');
+        assert.notEqual(process.pid, state.pid, 'the suspended native import survived an extension host restart');
+        await assertProjects([stm], stm);
+        await changeFolder(explorer().length, 0, nativeFolder);
+        await assertProjects([stm, member], stm);
+        assert(explorer().includes(key(at('Members'))), 'restoring the import also restores its managed member folder');
+
+        await changeFolder(explorer().indexOf(key(nativeFolder)), 1);
+        await assertProjects([stm], stm);
+        await command('importC51', vscode.Uri.file(bundle));
+        await assertProjects([stm, at('Members/Legacy.uvproj')], stm);
+        await next('done');
+    }
+}
+
+async function metadataFolderRoundTrip(at, next, stm) {
+    const boardFolder = at('Board');
+    const metadataFolder = at('Board/MDK-ARM');
+    const member = at('Board/MDK-ARM/Arm.uvprojx');
+    const sibling = at('Board/Other.uvprojx');
+    await command('import', vscode.Uri.file(sibling));
+    await assertProjects([stm, member, sibling], stm);
+
+    await changeFolder(explorer().indexOf(key(boardFolder)), 1);
+    await assertProjects([stm], stm);
+    await changeFolder(explorer().length, 0, metadataFolder);
+    await assertProjects([stm, member], stm);
+    await command('useProject', member);
+    await assertProjects([stm, member], member);
+    assert(!explorer().includes(key(boardFolder)), 'opening the metadata folder does not reopen its parent');
+
+    await command('revealProjectFolder');
+    await command('discover');
+    assert(!explorer().includes(key(boardFolder)), 'revealing the restored project does not reopen its detached parent');
+    await assertProjects([stm, member], member);
+
+    await command('useProject', stm);
+    await changeFolder(explorer().indexOf(key(metadataFolder)), 1);
+    await assertProjects([stm], stm);
+    await changeFolder(explorer().length, 0, metadataFolder);
+    await assertProjects([stm, member], stm);
+    await next('done');
+}
+
 async function run(root, scenario, state, next) {
     const at = relative => vscode.Uri.file(path.join(root, relative)).fsPath;
     const stm = at('stm32l496/MDK-ARM/Board.uvprojx');
@@ -37,7 +124,11 @@ async function run(root, scenario, state, next) {
     const workspace = key(at('Projects.code-workspace'));
     assert.equal(key(vscode.workspace.workspaceFile.fsPath), workspace, 'keeps the original named workspace');
     await extension.activate();
-    if (scenario === 'last-root') {
+    if (scenario === 'native-folder-round-trip') {
+        await nativeFolderRoundTrip(at, state, next, stm);
+    } else if (scenario === 'metadata-folder-round-trip') {
+        await metadataFolderRoundTrip(at, next, stm);
+    } else if (scenario === 'last-root') {
         if (state.step === 'initial') {
             assert.deepEqual(explorer(), [stmRoot]);
             await assertProjects([stm], stm);
@@ -45,7 +136,7 @@ async function run(root, scenario, state, next) {
             await command('exitProject', stm);
             assert.deepEqual(explorer(), [], 'explicit Exit removes the final Explorer root in a named workspace');
             // Either VS Code restarts itself on index zero, or we reload to verify persistence.
-            await vscode.commands.executeCommand('workbench.action.reloadWindow');
+            await reloadWindow();
         } else if (state.step === 'closed') {
             assert.notEqual(process.pid, state.pid, 'the closed state is observed in a fresh extension host');
             assert.deepEqual(explorer(), [], 'the final root stays removed after restart');
@@ -54,7 +145,7 @@ async function run(root, scenario, state, next) {
             await next('restored');
             await command('restoreProject', stm);
             assert.deepEqual(explorer(), [stmRoot], 'Restore adds the original folder back');
-            await vscode.commands.executeCommand('workbench.action.reloadWindow');
+            await reloadWindow();
         } else {
             assert.equal(state.step, 'restored');
             assert.notEqual(process.pid, state.pid, 'the restored state is observed in a fresh extension host');

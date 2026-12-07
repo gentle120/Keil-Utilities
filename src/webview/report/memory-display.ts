@@ -11,8 +11,12 @@ export function memoryUsageRegions({ memory, size, capacity }: ReportData): Memo
         ...region, chip: region.id === 'rom' ? capacity?.flash : capacity?.ram
     }));
     if (size?.kind === 'arm') return [
-        { label: 'Flash', used: size.flash, total: memory?.linkerLimits?.flash, chip: capacity?.flash, segments: [] },
-        { label: 'RAM', used: size.ram, total: memory?.linkerLimits?.ram, chip: capacity?.ram, segments: [] }
+        { label: 'Flash', used: size.flash, total: memory?.linkerLimits?.flash, chip: capacity?.flash, segments: [
+            { label: 'Code', size: size.code }, { label: 'RO data', size: size.ro }, { label: 'RW data', size: size.rw }
+        ] },
+        { label: 'RAM', used: size.ram, total: memory?.linkerLimits?.ram, chip: capacity?.ram, segments: [
+            { label: 'RW data', size: size.rw }, { label: 'ZI data', size: size.zi }
+        ] }
     ];
     if (size?.kind === '8051') return [
         { label: 'CODE', used: size.code, segments: [] },

@@ -12,15 +12,28 @@ async function check(executable, root, scenario, project) {
         await fs.writeFile(at(relative), content);
     };
     const settings = { 'editor.tabSize': 7 };
-    const folders = scenario === 'last-root' ? ['stm32l496'] : ['stm32l496', 'car'];
+    const folders = ['stm32l496'];
+    if (scenario === 'native-folder-round-trip') folders.push('Manifest');
+    else if (scenario === 'metadata-folder-round-trip') folders.push('Board');
+    else if (scenario !== 'last-root') folders.push('car');
     const workspace = 'Projects.code-workspace';
     const nativeMembers = 'External Membership.uvmpw';
     const nativeXml = '<ProjectWorkspace><project><PathAndName>stm32l496/MDK-ARM/Board.uvprojx</PathAndName></project>' +
         '<project><PathAndName>car/Car.uvprojx</PathAndName></project></ProjectWorkspace>';
+    const manifest = '<ProjectWorkspace>' + ['Arm.uvprojx', 'Closed.uvprojx', 'Legacy.uvproj'].map(name =>
+        `<project><PathAndName>../Members/${name}</PathAndName></project>`).join('') + '</ProjectWorkspace>';
     await Promise.all([
         write(workspace, JSON.stringify({ folders: folders.map(folder => ({ path: folder })), settings })),
         write('stm32l496/MDK-ARM/Board.uvprojx', project),
         ...(folders.includes('car') ? [write('car/Car.uvprojx', project), write(nativeMembers, nativeXml)] : []),
+        ...(folders.includes('Manifest') ? [
+            write('Manifest/Members.uvmpw', manifest),
+            write('Members/Arm.uvprojx', project),
+            write('Members/Closed.uvprojx', project),
+            write('Members/Legacy.uvproj', '<Project><Targets><Target><TargetName>Legacy</TargetName>' +
+                '<TargetOption><Target51/></TargetOption></Target></Targets></Project>')
+        ] : []),
+        ...(folders.includes('Board') ? [write('Board/MDK-ARM/Arm.uvprojx', project), write('Board/Other.uvprojx', project)] : []),
         write('profile/User/settings.json', JSON.stringify({ 'chat.disableAIFeatures': true })),
         write('driver/package.json', JSON.stringify({
             publisher: 'keil-utility-local', name: 'workspace-sync-test-driver', version: '0.0.1',
@@ -58,6 +71,7 @@ async function check(executable, root, scenario, project) {
     assert.deepEqual(parse(await fs.readFile(at(workspace), 'utf8')).settings, settings);
     assert.deepEqual(await fs.readFile(at('stm32l496/MDK-ARM/Board.uvprojx')), project);
     if (folders.includes('car')) assert.equal(await fs.readFile(at(nativeMembers), 'utf8'), nativeXml);
+    if (folders.includes('Manifest')) assert.equal(await fs.readFile(at('Manifest/Members.uvmpw'), 'utf8'), manifest);
     console.log(`Extension Host: ${scenario} passed.`);
 }
 
@@ -68,7 +82,10 @@ async function main() {
         const executable = process.env.VSCODE_EXECUTABLE || await downloadAndUnzipVSCode();
         const project = await fs.readFile(path.join(__dirname, 'fixtures', 'TwoTargets.uvprojx'));
         const failures = [];
-        for (const scenario of ['last-root', 'first-root']) {
+        const scenarios = ['last-root', 'first-root', 'native-folder-round-trip', 'metadata-folder-round-trip'];
+        const selected = process.argv.slice(2);
+        for (const scenario of selected) assert(scenarios.includes(scenario), `Unknown workspace sync scenario: ${scenario}`);
+        for (const scenario of selected.length ? selected : scenarios) {
             await check(executable, path.join(temp, scenario), scenario, project).catch(error => failures.push(error));
         }
         if (failures.length) throw new AggregateError(failures, 'Workspace synchronization regressions');

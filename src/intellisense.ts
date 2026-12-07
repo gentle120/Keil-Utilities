@@ -1,9 +1,10 @@
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path';
-import { KeilControls, KeilTarget, keilPathKey, resolveKeilPath } from './KeilProjectDocument';
+import { KeilControls, KeilTarget, keilPathKey, resolveKeilPath, targetSourceEntry } from './KeilProjectDocument';
 import { includeDirectoryLines } from './settingsPaths';
 
 export interface EditorEnvironment {
     toolchainInclude?: string;
+    deviceInclude?: string;
     vendorInclude?: string;
     compilerExecutable?: string;
     compilerDefines?: string[];
@@ -233,6 +234,7 @@ function systemIncludes(root: string, target: KeilTarget, env: EditorEnvironment
     return [
         ...includePaths(root, configuredPaths(target.projectIncludePath)),
         ...(env.toolchainInclude ? [env.toolchainInclude] : []),
+        ...(env.deviceInclude ? [env.deviceInclude] : []),
         ...(env.vendorInclude ? [env.vendorInclude] : [])
     ];
 }
@@ -359,10 +361,8 @@ export function targetConfiguration(root: string, target: KeilTarget, env: Edito
 function projectSource(root: string, target: KeilTarget, uri: string, env: EditorEnvironment,
     explicitOnly: boolean, fallbackRoot?: string): NativeSourceProjection | undefined {
     const key = keilPathKey(uri);
-    const groupIndex = target.groups.findIndex(group => group.files.some(file => keilPathKey(file.path) === key));
-    const group = target.groups[groupIndex];
-    const fileIndex = group?.files.findIndex(file => keilPathKey(file.path) === key) ?? -1;
-    const source = group?.files[fileIndex];
+    const entry = targetSourceEntry(target, uri);
+    const source = entry?.file;
     const rte = target.rte?.find(file => keilPathKey(file.path) === key);
     const extension = extname(uri).toLowerCase();
     const header = ['.h', '.hpp', '.hxx', '.hh', '.inl', '.inc'].includes(extension);
@@ -371,11 +371,11 @@ function projectSource(root: string, target: KeilTarget, uri: string, env: Edito
         const child = relative(folder, resolve(uri));
         return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
     }))) return;
-    const { configuration: config, undefinedNames } = configuration(root, target, env, [group?.controls, source?.controls]);
+    const { configuration: config, undefinedNames } = configuration(root, target, env, [entry?.group.controls, source?.controls]);
     return {
         undefinedNames,
         configuration: target.product === 'ARM' ? config : { ...config, standard: 'c89' },
-        ...(group && { group: { index: groupIndex, name: group.name, fileIndex } })
+        ...(entry && { group: { index: entry.groupIndex, name: entry.group.name, fileIndex: entry.fileIndex } })
     };
 }
 

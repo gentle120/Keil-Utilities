@@ -301,6 +301,28 @@ test('edits ARM memory and linker paths in the selected native target only', asy
     assert.equal(fs.readFileSync(file, 'utf8'), xml);
 });
 
+test('enabling MAP output enables the native listing and detail options for only the selected ARM target', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const template = fs.readFileSync(path.join(__dirname, '../res/template/ARM.uvprojx'), 'utf8')
+        .replace('<AdsLLst>1</AdsLLst>', '<AdsLLst>0</AdsLLst>')
+        .replace('<AdsLszi>1</AdsLszi>', '<AdsLszi>0</AdsLszi>');
+    const release = /<Target>[\s\S]*?<\/Target>/.exec(template)[0].replace('Target 1', 'Release');
+    fs.writeFileSync(file, template.replace('</Targets>', `${release}</Targets>`));
+    const initial = await readProjectSnapshot(file);
+    const mapOption = snapshot => snapshot.project.targets[0].native.paths.find(field => field.id === 'generateMap')?.value;
+    assert.equal(mapOption(initial), false);
+    const saved = await editProject(initial, 'Target 1', { kind: 'settings', native: { generateMap: true } });
+    assert.equal(mapOption(saved), true);
+    const xml = saved.projectBytes.toString('utf8');
+    const debug = /<Target>[\s\S]*?<\/Target>/.exec(xml)[0];
+    for (const tag of ['AdsLLst', 'AdsLmap', 'AdsLszi']) assert(debug.includes(`<${tag}>1</${tag}>`), tag);
+    assert(xml.includes(release), 'other targets retain their original XML');
+    const disabled = await editProject(saved, 'Target 1', { kind: 'settings', native: { generateMap: false } });
+    assert.equal(mapOption(disabled), false);
+    assert.match(disabled.projectBytes.toString('utf8'), /<AdsLLst>0<\/AdsLLst>\s*<AdsLmap>1<\/AdsLmap>/);
+});
+
 const implicitArmMemory = () => fs.readFileSync(path.join(__dirname, 'fixtures', 'ARM-implicit-memory.uvprojx'), 'utf8');
 
 function armMemoryRegions(project) {
@@ -1413,7 +1435,7 @@ test('links ARMCC, ArmClang and C51 diagnostics to the right source positions', 
 test('reports Flash and RAM sizes for ARM without interpreting C51 bit addresses as decimals', () => {
     const { parseBuildLog } = require('../out/src/buildLog');
     assert.deepEqual(parseBuildLog('.', 'Program Size: Code=232 RO-data=18 RW-data=6 ZI-data=512\r\n').size,
-        { kind: 'arm', flash: 256, ram: 518 });
+        { kind: 'arm', code: 232, ro: 18, rw: 6, zi: 512, flash: 256, ram: 518 });
     assert.deepEqual(parseBuildLog('.', 'Program Size: data=12.3 xdata=256 code=384').size,
         { kind: '8051', data: '12.3', xdata: 256, code: 384 });
     assert.deepEqual(parseBuildLog('.', 'Program Size: data=8.0 edata+hdata=414 xdata=0 const=377 code=7093').size,

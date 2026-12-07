@@ -5,12 +5,12 @@ import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { isOutputMirrorDirectory, mirrorArtifacts, mirrorDirectory, mirroredElfPath, outputMirrorEnabled,
     readMirroredElf, readRetainedMirrorElf, type MirrorResult } from '../outputMirror';
-import { buildArtifacts, ensureElfArtifact, fingerprintFirmware, FirmwareFile, FirmwareHistory, FirmwareProvenance,
-    generatedElfPath, legacyTargetHex, outputDirectory, readFirmware, sameFirmware, targetFirmware } from '../artifacts';
+import { buildArtifacts, compilerProgramPath, ensureElfArtifact, fingerprintFirmware, FirmwareFile, FirmwareHistory, FirmwareProvenance,
+    generatedElfPath, legacyTargetHex, linkerListingLocations, outputDirectory, readFirmware, sameFirmware, targetFirmware, targetHexPath } from '../artifacts';
 import { detectChip } from '../chipDetect';
 import type { BuildFlashMessage, BuildFlashState } from '../flashState';
 import { registerBuildTasks, TaskExecution } from '../buildTasks';
-import { BuildReport, nativeCompilationSignature, parseBuildLog } from '../buildLog';
+import { BuildReport, isUnchangedNativeBuild, nativeCompilationSignature, parseBuildLog } from '../buildLog';
 import { captureReportMemory, collectReportData } from '../buildReportData';
 import { BuildReportPanel } from '../reportPanel';
 import { EnvironmentPanel, environmentRows } from '../environmentPanel';
@@ -62,14 +62,15 @@ import { decodeKeilXml } from '../keilXml';
 import { assertArmElf, classifyOpenOcdFlashFailure, isNativeProbeSerial, nativeFlashConfigurationIssue,
     NativeFlashError, NativeFlashExecutionError, openOcdConfigFiles, openOcdFlashCompleted, suggestOpenOcdTargetConfig } from '../nativeFlash';
 import type { OpenOcdFlashFailure } from '../nativeFlash';
-import { keilPathKey, KeilProduct, KeilTarget } from '../KeilProjectDocument';
+import { keilPathKey, KeilProduct, KeilProjectDocument, KeilTarget, parseKeilProject } from '../KeilProjectDocument';
 import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImportPreview, confirmOperation,
     importSkipDetails, pickSourceFiles, pickSourceFolder, promptProjectEdit, promptSourcePath,
     promptTargetName, chooseTargetCopySource, chooseTargetToDelete, chooseMoveTargetGroup, promptSourceControls,
     sourceGroupStartDirectory } from '../projectCommands';
 import { assertProjectSnapshot, disableBuildSound, editProject, ProjectConflict, ProjectSnapshot, readProjectSnapshot,
     createProjectTarget, deleteProjectTarget, selectProjectTarget, watchProject } from '../projectFiles';
-import { exclusiveProjectFolders, forgetRemovedProjectFolders, planProjectFolders, projectFolderContains, projectSourceRoot } from '../projectRoots';
+import { discoverFromWorkspaceRoots, exclusiveProjectFolders, forgetRemovedProjectFolders, planProjectFolders,
+    projectFolderContains, projectSourceRoot } from '../projectRoots';
 import { createGroupSourceFile, createSourceGroupDirectory, SourceCreationError, sourceDirectoryEdit, sourceFilesEdit,
     sourceGroupChoices, unregisteredSourceFiles } from '../sourceFileCreation';
 import { inspectSourceOptions } from '../sourceOptions';
@@ -85,7 +86,7 @@ import { OperationBusyError, OperationCoordinator } from '../services/OperationC
 import { registerProjectCommands } from '../controllers/commandRegistry';
 import { CommandRouter } from '../controllers/commandRouter';
 import { createNavigationHandlers } from '../handlers/navigationHandlers';
-import { BuildOperations, type WorkspaceBuildImages } from '../features/buildOperations';
+import { BuildOperations, type WorkspaceBuildImages, type WorkspaceBuildPublication } from '../features/buildOperations';
 import { Installation } from '../features/installation';
 import type { Action, BuildAttempt, Status } from '../domain/status';
 import { closedProjects, directoryActions, editActions, isCortexTarget, isDebug, isRun,
@@ -120,11 +121,10 @@ interface EditorFlashOperation {
     image: FirmwareFile;
 }
 
-interface PublishedFirmware {
+interface PublishedFirmware extends WorkspaceBuildPublication {
     raw?: FirmwareFile;
     elf?: FirmwareFile;
     hex?: FirmwareFile;
-    paths: ReadonlySet<string>;
 }
 
 interface BuildPublication {
@@ -240,6 +240,7 @@ export class ExtensionHost {
     let projectRefreshTimer: NodeJS.Timeout | undefined;
     let projects: string[] = [];
     let imports = store.get('imports') ?? [];
+    let detachedImports = new Set(store.get('detachedImports') ?? []);
     let membership = store.get('membership');
     let closed = closedProjects(store.get('closedProjects') ?? []);
     let addedFolders = new Set(store.get('addedFolders') ?? []);
@@ -820,12 +821,30 @@ export class ExtensionHost {
             : legacyDownloaderReason(target, legacyDownloaderInstallation.installation);
     }
 
-    function legacyOutputShared(project: ProjectSnapshot['project'], target: KeilTarget,
-        hex: FirmwareFile, program: FirmwareFile): boolean {
+    function legacyOutputShared(project: KeilProjectDocument, target: KeilTarget, hex: FirmwareFile, program: FirmwareFile,
+        peers: readonly (KeilProjectDocument | undefined)[]): boolean {
         const paths = new Set([keilPathKey(hex.path), keilPathKey(program.path)]);
-        return project.targets.some(other => other !== target &&
-            [legacyTargetHex(project, other), other.executable ?? targetFirmware(project, other)]
-                .some(file => !!file && paths.has(keilPathKey(file))));
+        return [project, ...peers].some(peer => peer?.targets.some(other => (peer !== project || other !== target) &&
+            [targetHexPath(peer, other), compilerProgramPath(peer, other)].some(file => !!file && paths.has(keilPathKey(file)))));
+    }
+
+    function legacyOutputPeers(project: KeilProjectDocument) {
+        const key = keilPathKey(project.path);
+        return projects.filter(path => keilPathKey(path) !== key)
+            .map(path => ({ path, cached: projectIndex.get(keilPathKey(path))?.snapshot }));
+    }
+
+    async function readOutputPeers(project: KeilProjectDocument, requireCurrent = false) {
+        // A peer can change while inactive. Consult its project file directly at launch;
+        // the peer's options file and selected target do not affect potential output collisions.
+        return Promise.all(legacyOutputPeers(project).map(async ({ path, cached }) => {
+            try {
+                const bytes = await fs.promises.readFile(path);
+                return cached?.projectBytes.equals(bytes) ? cached.project : await parseKeilProject(path, decodeKeilXml(bytes).text);
+            } catch {
+                return requireCurrent ? undefined : cached?.project;
+            }
+        }));
     }
 
     function buildFlashState(editor = false): BuildFlashState {
@@ -898,8 +917,9 @@ export class ExtensionHost {
             keilPathKey(legacyProgramPath) === keilPathKey(legacyCompilerImage.path) ? legacyCompilerImage : undefined;
         const legacyOwner = selected && snapshot ? firmwareOwner(snapshot, selected.target) : undefined;
         const legacyShared = legacy && selected && image && legacyProgram && legacyOwner &&
-            legacyOutputShared(selected.project, selected.target, image, legacyProgram)
-            && [image, legacyProgram].some(file => firmwareHistory.provenance(legacyOwner, file) !== 'recent');
+            [image, legacyProgram].some(file => firmwareHistory.provenance(legacyOwner, file) !== 'recent') &&
+            legacyOutputShared(selected.project, selected.target, image, legacyProgram,
+                legacyOutputPeers(selected.project).map(peer => peer.cached?.project));
         const legacyFirmwareIssue = legacy && image
             ? !legacyProgram ? t('flashLegacyProgramMissing') : legacyShared ? t('flashLegacySharedOutput') : undefined
             : undefined;
@@ -1126,8 +1146,12 @@ export class ExtensionHost {
         refreshReportPanel();
     }
 
+    function activeImports() {
+        return imports.filter(entry => !detachedImports.has(keilPathKey(importPath(entry))));
+    }
+
     async function scanProjects(preparedWorkspaces?: readonly PreparedWorkspace[]) {
-        const result = await discoverKeilProjects(imports, logError, addedFolders, discoveryCache, membership, preparedWorkspaces);
+        const result = await discoverKeilProjects(activeImports(), logError, addedFolders, discoveryCache, membership, preparedWorkspaces);
         for (const { path, cached, error } of result.workspaceReadFailures) {
             output.appendLine(`${t(cached ? 'workspaceReadCachedDetail' : 'workspaceReadFailedDetail', path)}: ${String(error)}`);
         }
@@ -1141,8 +1165,10 @@ export class ExtensionHost {
                 const seen = folderRevision;
                 const result = await scanProjects(preparedWorkspaces);
                 if (!disposed && seen !== folderRevision) continue;
+                const roots = explorerFolders();
                 const visible = result.projects.filter(path => !closed.has(keilPathKey(path)) &&
-                    !detachedFolders.has(keilPathKey(projectSourceRoot(path))));
+                    (!detachedFolders.has(keilPathKey(projectSourceRoot(path))) ||
+                        discoverFromWorkspaceRoots(path, roots, addedFolders)));
                 const activeKey = result.active && keilPathKey(result.active);
                 const active = visible.find(path => keilPathKey(path) === activeKey);
                 const discovered = { ...result, projects: visible, active, folderRevision: seen };
@@ -1279,6 +1305,13 @@ export class ExtensionHost {
         if (workspace) listeners.push(imported.onDidChange(changed));
         watchedImports.set(key, { explorerRoot, disposable: vscode.Disposable.from(imported, ...listeners) });
     }
+    function refreshImportWatchers() {
+        for (const key of detachedImports) {
+            watchedImports.get(key)?.disposable.dispose();
+            watchedImports.delete(key);
+        }
+        activeImports().forEach(entry => watchImportedFile(importPath(entry)));
+    }
     context.subscriptions.push(output, diagnostics, cpp, views, workspaceWatcher,
         workspaceWatcher.onDidCreate(rescan), workspaceWatcher.onDidDelete(rescan),
         workspaceWatcher.onDidChange(uri => { if (isKeilWorkspace(uri.fsPath)) rescan(); }),
@@ -1293,16 +1326,15 @@ export class ExtensionHost {
                 change.added.forEach(key => addedFolders.add(key));
                 change.finish(true);
                 void syncCpp();
-                imports.forEach(entry => watchImportedFile(importPath(entry)));
             } else {
                 folderRevision++;
                 recordRemovedProjectFolders(removed);
                 void restoreAddedProjectFolders(added).catch(logError);
-                void forgetRemovedImports(removed);
+                updateDetachedImports(removed, added);
                 void persistFolderOwnership().catch(logError);
                 rescan();
             }
-            imports.forEach(entry => watchImportedFile(importPath(entry)));
+            refreshImportWatchers();
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration(`keilUtility.${installSetting}`)) {
@@ -1522,6 +1554,7 @@ export class ExtensionHost {
         await Promise.all([
             store.update('addedFolders', [...addedFolders]),
             store.update('detachedFolders', [...detachedFolders]),
+            store.update('detachedImports', [...detachedImports]),
             store.update('explorerFolders', explorerFolders())
         ]);
     }
@@ -1583,7 +1616,8 @@ export class ExtensionHost {
             added.forEach(key => nextOwned.add(key));
             handoff = store.handoffKey(next, generated ?? existingWorkspace);
             await store.writeHandoff(handoff, {
-                imports, membership, preparedWorkspaces, closed: [...closed.values()], addedFolders: [...nextOwned],
+                imports, detachedImports: [...detachedImports], membership, preparedWorkspaces,
+                closed: [...closed.values()], addedFolders: [...nextOwned],
                 detachedFolders: [...detachedFolders], selection,
                 targets: [...remembered], focus, expires: Date.now() + 300_000
             } satisfies WorkspaceHandoff);
@@ -1650,18 +1684,18 @@ export class ExtensionHost {
         await store.update('closedProjects', [...closed.values()]);
     }
 
-    async function forgetRemovedImports(removed: readonly string[]) {
-        if (!removed.length) return;
+    function updateDetachedImports(removed: readonly string[], added: readonly string[]) {
+        if (!removed.length && !added.length) return;
         const roots = explorerFolders();
-        const native = imports.filter(entry => isKeilWorkspace(importPath(entry)));
-        const removedNative = new Set(native.filter(entry =>
-            !roots.some(root => projectFolderContains(root, importPath(entry))) &&
-            !pruneImportsForRemovedFolders([entry], removed).length));
-        // Keep standalone import identities so Explorer re-add can show the same project again.
-        const kept = imports.filter(entry => !removedNative.has(entry));
-        if (kept.length === imports.length) return;
-        imports = kept;
-        await store.update('imports', imports).then(undefined, logError);
+        for (const entry of imports) {
+            const file = importPath(entry);
+            if (!isKeilWorkspace(file)) continue;
+            const key = keilPathKey(file);
+            // Pause the import while its folder is closed, preserving the original architecture filter.
+            if (added.some(root => projectFolderContains(root, file))) detachedImports.delete(key);
+            else if (!roots.some(root => projectFolderContains(root, file)) &&
+                !pruneImportsForRemovedFolders([entry], removed).length) detachedImports.add(key);
+        }
     }
 
     async function reconcileProjectFolders(files: readonly string[] = [], focus?: string, seen = folderRevision,
@@ -1732,8 +1766,9 @@ export class ExtensionHost {
         }
         const { files, added, preferred } = prepared;
         if (!preferred) throw new UserError(prepared.skippedArchitecture ? 'importArchitectureMismatch' : 'importFailed');
-        const firstImport = imports.length === 0;
-        const merged = mergeProjectImports([...added], imports);
+        const firstImport = activeImports().length === 0;
+        const resumed = new Set(added.map(entry => keilPathKey(importPath(entry))).filter(key => detachedImports.has(key)));
+        const merged = mergeProjectImports([...added], imports.filter(entry => !resumed.has(keilPathKey(importPath(entry)))));
         const paths = [...files.values()].map(file => file.project.path);
         const targets = firstImport ? new Map([...remembered].filter(([key]) => files.has(key))) : remembered;
         let targetsChanged = false;
@@ -1779,11 +1814,13 @@ export class ExtensionHost {
         await store.update('closedProjects', [...closed.values()]);
         if (targetsChanged) await store.update('rememberedTargets', [...remembered]);
         imports = merged;
+        resumed.forEach(key => detachedImports.delete(key));
         if (!snapshot && (selection !== null || !hasProject)) {
             await loadProject(vscode.Uri.file(preferred), preferredTarget, preferredEntry);
         }
         added.forEach(entry => watchImportedFile(importPath(entry)));
         await store.update('imports', imports);
+        if (resumed.size) await store.update('detachedImports', [...detachedImports]);
         await allowProjectFolders(paths);
         views.showProjectStatus('projectsImported', String(files.size), prepared.hasSkips ? t('projectScanSeeOutput') : undefined);
         // Apply the approved native membership, not another disk read after the state writes.
@@ -1984,8 +2021,35 @@ export class ExtensionHost {
         if (sourceDigest && sourceDigest === copyDigest) return copy;
     }
 
+    async function existingReportListings(project: KeilProjectDocument, target: KeilTarget, candidates: readonly FirmwareFile[],
+        image: FirmwareFile, owner: string): Promise<ReadonlyMap<string, FirmwareFile> | undefined> {
+        if (!candidates.length || target.nativeArmOptions?.AdsLLst === '0' ||
+            firmwareHistory.provenance(owner, image) === 'old') return;
+        const peers = await readOutputPeers(project, true);
+        if (peers.some(peer => !peer)) return;
+        const pathKey = async (path: string) => keilPathKey(await fs.promises.realpath(path).catch(() => path));
+        const competing = [project, ...peers].flatMap(peer => peer ? peer.targets
+            .filter(other => peer !== project || other !== target).map(other => ({ peer, other })) : []);
+        const outputs = new Set(await Promise.all(competing.flatMap(({ peer, other }) => {
+            const image = compilerProgramPath(peer, other);
+            const location = linkerListingLocations(peer, other);
+            return [...(image ? [pathKey(image)] : []),
+                ...(location?.folders.map(folder => pathKey(join(folder, `${location.stem}.map`))) ?? [])];
+        })));
+        if (outputs.has(await pathKey(image.path))) return;
+        const listings = (await Promise.all(candidates.map(async file =>
+            !outputs.has(await pathKey(file.path)) && firmwareHistory.provenance(owner, file) !== 'old' &&
+            sameFirmware(file, await readFirmware(file.path)) ? file : undefined)))
+            .filter((file): file is FirmwareFile => !!file);
+        if (sameFirmware(image, await readFirmware(image.path))) return new Map(listings.map(file => [keilPathKey(file.path), file]));
+    }
+
+    function captureBuildMemory(project: KeilProjectDocument, target: KeilTarget, published: WorkspaceBuildPublication, unchanged: boolean) {
+        return captureReportMemory(project, target, unchanged ? undefined : storage, published.paths, published.existingListings);
+    }
+
     async function publishBuildArtifacts(selected: ProjectSnapshot, target: KeilTarget,
-        { before, after, beforeArtifacts, confirmed }: WorkspaceBuildImages): Promise<PublishedFirmware> {
+        { before, after, beforeArtifacts, confirmed, unchanged }: WorkspaceBuildImages): Promise<PublishedFirmware> {
         const project = selected.project;
         const owner = firmwareOwner(selected, target);
         const elfPath = generatedElfPath(project, target, storage.fsPath);
@@ -2001,7 +2065,8 @@ export class ExtensionHost {
         }
         const rawPath = target.executable ?? targetFirmware(project, target);
         const currentRaw = await readFirmware(rawPath);
-        const rawConfirmed = confirmed && sameFirmware(after, currentRaw);
+        const rawConfirmed = confirmed && sameFirmware(after, currentRaw) && (!unchanged || sameFirmware(before, currentRaw));
+        const unchangedRaw = unchanged && rawConfirmed && sameFirmware(before, currentRaw) ? currentRaw : undefined;
         firmwareHistory.recordBuild(owner, before, currentRaw ?? after, rawConfirmed);
         const raw = rawConfirmed && currentRaw && firmwareHistory.provenance(owner, currentRaw) === 'recent'
             ? currentRaw : undefined;
@@ -2017,12 +2082,17 @@ export class ExtensionHost {
         if (raw) add(raw);
         const previous = new Map(beforeArtifacts?.map(file => [keilPathKey(file.path), file]));
         const artifactsAfterBuild = await readBuildArtifacts(project, target).catch(error => { logError(error); return undefined; });
+        const unchangedListings: FirmwareFile[] = [];
         for (const file of artifactsAfterBuild ?? []) {
             const key = keilPathKey(file.path);
             if (rawPath && key === keilPathKey(rawPath)) continue;
-            firmwareHistory.recordBuild(owner, previous.get(key), file, confirmed && !!beforeArtifacts);
-            if (confirmed && firmwareHistory.provenance(owner, file) === 'recent') add(file);
+            const attributable = confirmed && !!beforeArtifacts && (!unchanged || sameFirmware(previous.get(key), file));
+            firmwareHistory.recordBuild(owner, previous.get(key), file, attributable);
+            if (attributable && firmwareHistory.provenance(owner, file) === 'recent') add(file);
+            else if (unchangedRaw && /\.map$/i.test(file.path) && sameFirmware(previous.get(key), file)) unchangedListings.push(file);
         }
+        const existingListings = unchangedRaw &&
+            await existingReportListings(project, target, unchangedListings, unchangedRaw, owner);
 
         // This only reuses publication work after uVision has checked the project.
         const cached = confirmed && beforeArtifacts && artifactsAfterBuild && buildPublications.get(target);
@@ -2035,7 +2105,7 @@ export class ExtensionHost {
                 (!raw || !mirrorPath || elf?.path !== mirrorPath ||
                     sameFirmware(elf, await readMirroredElf(project, target, raw)))) {
                 views.refreshOutput();
-                return cached.images;
+                return { ...cached.images, existingListings };
             }
         }
 
@@ -2057,7 +2127,11 @@ export class ExtensionHost {
             }
             views.refreshOutput();
         }
-        if (mirrorPath) firmwareHistory.recordBuild(owner, oldMirror, editorElf ?? await readFirmware(mirrorPath), !!editorElf);
+        // A successful no-op did not replace the mirror. Validate its bytes on read as usual,
+        // and retain its existing provenance instead of recording a failed publication.
+        if (mirrorPath && (!unchangedRaw || editorElf)) {
+            firmwareHistory.recordBuild(owner, oldMirror, editorElf ?? await readFirmware(mirrorPath), !!editorElf);
+        }
 
         // Keep the private report artifact independent of the project-owned Flash image.
         let reportElf: FirmwareFile | undefined;
@@ -2088,7 +2162,7 @@ export class ExtensionHost {
                 buildPublications.set(target, { owner, mirror, sources: files, copies, images });
             }
         }
-        return images;
+        return { ...images, existingListings };
     }
 
     function assertRunSelection(selected: ProjectSnapshot, target: KeilTarget) {
@@ -2167,6 +2241,7 @@ export class ExtensionHost {
         let before: FirmwareFile | undefined;
         let beforeArtifacts: FirmwareFile[] | undefined;
         let confirmedBuild = false;
+        let unchangedBuild = false;
         let nativeBuild: NativeBuildObservation | undefined;
         let cleaning = false;
         let cleaned = false;
@@ -2222,6 +2297,7 @@ export class ExtensionHost {
             let nativeImage: { file: FirmwareFile; digest: string } | undefined;
             let legacyDriver: string | undefined;
             let legacyProgram: { file: FirmwareFile; digest: string } | undefined;
+            let unverifiedLegacyProgram: FirmwareFile | undefined;
             if (action === 'flash') {
                 if (!externalFlash && target.externalFlash) throw new UserError('flashExternalTool');
                 if (externalFlash && !isPyOcdImage(imagePath)) throw new UserError('flashUnsupportedImage');
@@ -2255,9 +2331,9 @@ export class ExtensionHost {
                     // normally distinct from the optional HEX exported by the linker.
                     const file = await readFirmware(targetFirmware(project, target));
                     if (!file) throw new UserError('flashLegacyProgramMissing');
-                    if ((verifiedImage || legacyOutputShared(project, target, image, file)) &&
-                        [image, file].some(artifact => firmwareHistory.provenance(firmwareOwner(selected, target), artifact) !== 'recent')) {
-                        throw new UserError(verifiedImage ? 'flashBuildImageUnverified' : 'flashLegacySharedOutput');
+                    if ([image, file].some(artifact => firmwareHistory.provenance(firmwareOwner(selected, target), artifact) !== 'recent')) {
+                        if (verifiedImage) throw new UserError('flashBuildImageUnverified');
+                        unverifiedLegacyProgram = file;
                     }
                     if (!sameFirmware(file, image)) {
                         const digest = await fingerprintFirmware(file);
@@ -2358,6 +2434,10 @@ export class ExtensionHost {
                 if (legacyDriver && !(await fs.promises.stat(legacyDriver).catch(() => undefined))?.isFile()) {
                     throw new FlashGuidance(t('flashLegacyDriverMissing', target.legacyFlashDriver));
                 }
+                if (nativeImage && unverifiedLegacyProgram && legacyOutputShared(project, target, nativeImage.file,
+                    unverifiedLegacyProgram, await readOutputPeers(project))) {
+                    throw new UserError('flashLegacySharedOutput');
+                }
                 await checkRun(settled);
                 if (nativeImage && !sameFirmware(nativeImage.file, await readFirmware(nativeImage.file.path))) {
                     throw new UserError('flashImageChanged');
@@ -2409,6 +2489,8 @@ export class ExtensionHost {
             if (incomplete) write(t('flashBuildUnconfirmed'));
             const failed = incomplete || !uv4Succeeded(action, result) || !!parsed?.errors;
             confirmedBuild = building && !failed && hasCompleteTotals;
+            unchangedBuild = confirmedBuild && result.code === 0 && action === 'build' && target.product === 'ARM' &&
+                !!compilerImagePath && isUnchangedNativeBuild(result.output, dirname(project.path), target.name, compilerImagePath);
             if (onNativeBuild && confirmedBuild && !signal?.aborted &&
                 target.product === 'ARM' && !target.compilerFolder && parsed?.compiler?.path) {
                 const units = nativeCompilationSignature(result.output, target.name);
@@ -2453,10 +2535,10 @@ export class ExtensionHost {
                 attempt.elapsed = performance.now() - clock;
                 const after = await readFirmware(compilerImagePath);
                 const confirmed = confirmedBuild && !signal?.aborted;
-                const published = await publishBuildArtifacts(settled, target, { before, after, confirmed, beforeArtifacts })
+                const published = await publishBuildArtifacts(settled, target, { before, after, confirmed, beforeArtifacts, unchanged: unchangedBuild })
                     .catch(error => { logError(error); return undefined; });
                 if (confirmed && published) {
-                    attempt.capturedMemory = await captureReportMemory(project, target, storage, published.paths)
+                    attempt.capturedMemory = await captureBuildMemory(project, target, published, unchangedBuild)
                         .catch(error => { logError(error); return undefined; });
                     onLinked?.(settled, published);
                 }
@@ -3116,7 +3198,7 @@ export class ExtensionHost {
                     if (!entry || keilPathKey(path) !== keilPathKey(entry.project.path)) {
                         await loadProject(vscode.Uri.file(path));
                     }
-                    await allowProjectFolders([path]);
+                    if (!discoverFromWorkspaceRoots(path, explorerFolders(), addedFolders)) await allowProjectFolders([path]);
                     if (!await reconcileProjectFolders([path])) await syncCpp();
                 }
             } else if (action === 'exitProject') {
@@ -3268,7 +3350,10 @@ export class ExtensionHost {
                     output.appendLine(message);
                     void vscode.window.showInformationMessage(message);
                 } else if (action === 'revealProjectFolder') {
-                    await showProjectFolders([entry.project.path], entry.project.path);
+                    const path = entry.project.path;
+                    if (detachedFolders.has(keilPathKey(projectSourceRoot(path))) &&
+                        discoverFromWorkspaceRoots(path, explorerFolders(), addedFolders)) await revealProject(path);
+                    else await showProjectFolders([path], path);
                 } else if (action === 'refreshArtifacts') {
                     await updateArtifacts();
                 } else if (action === 'openOutputFolder') {
@@ -3624,7 +3709,8 @@ export class ExtensionHost {
 
     registerProjectCommands({ context, receive, selectedItem: () => views.selectedItem() });
     function refreshReportPanel(): void {
-        const next = [snapshot, targetName, revision, broken, buildAttempt, buildAttempt?.status, buildAttempt?.elapsed, report, rawBuildLog];
+        const next = [snapshot, targetName, revision, broken, buildAttempt, buildAttempt?.status, buildAttempt?.elapsed,
+            buildAttempt?.capturedMemory, report, rawBuildLog];
         if (next.every((value, index) => value === reportVersion[index])) return;
         reportVersion = next;
         void reportPanel.refresh();
@@ -3676,8 +3762,8 @@ export class ExtensionHost {
         },
         publishWorkspaceDiagnostics: entries => publishBuildDiagnostics(diagnostics, entries),
         readBuildArtifacts,
-        publishBuildArtifacts: async (...args) => (await publishBuildArtifacts(...args)).paths,
-        captureReportMemory: (project, target, paths) => captureReportMemory(project, target, storage, paths),
+        publishBuildArtifacts,
+        captureReportMemory: captureBuildMemory,
         recordBuildHistory
     });
     const environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
@@ -3820,6 +3906,7 @@ export class ExtensionHost {
         const restoring = handoff && handoff.expires > Date.now() ? handoff : undefined;
         if (restoring) {
             imports = restoring.imports;
+            if (restoring.detachedImports) detachedImports = new Set(restoring.detachedImports);
             membership = restoring.membership ?? membership;
             closed = restoring.closed ? closedProjects(restoring.closed) : closed;
             addedFolders = new Set(restoring.addedFolders ?? addedFolders);
@@ -3841,11 +3928,12 @@ export class ExtensionHost {
         } else {
             const known = new Set([...previousExplorerFolders.map(keilPathKey), ...addedFolders]);
             const removedFolders = [...known].filter(folder => !present.has(folder));
+            const addedInExplorer = folders.filter(folder => !known.has(keilPathKey(folder)));
             recordRemovedProjectFolders(removedFolders, selection?.path ? [selection.path] : []);
-            await restoreAddedProjectFolders(folders.filter(folder => !known.has(keilPathKey(folder))));
-            await forgetRemovedImports(removedFolders);
+            await restoreAddedProjectFolders(addedInExplorer);
+            updateDetachedImports(removedFolders, addedInExplorer);
         }
-        imports.forEach(entry => watchImportedFile(importPath(entry)));
+        refreshImportWatchers();
         const discovered = await updateProjects(false, undefined, restoring?.preparedWorkspaces);
         await persistFolderOwnership();
         if (handoff) await store.clearHandoff(key);

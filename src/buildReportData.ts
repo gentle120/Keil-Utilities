@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
-import { basename, dirname, extname, join, relative, resolve } from 'path';
+import { basename, dirname, extname, join, relative } from 'path';
 import type { Uri } from 'vscode';
-import { buildArtifacts, outputDirectory, targetFirmware } from './artifacts';
+import { buildArtifacts, linkerListingLocations, outputDirectory, readFirmware, sameFirmware, targetFirmware, type FirmwareFile } from './artifacts';
 import type { BuildReport } from './buildLog';
 import { parseBuildTranscript } from './buildPhases';
 import type { KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
@@ -60,13 +60,13 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
     const capture = input.capturedMemory?.owner === baselineOwner(project, target) ? input.capturedMemory : undefined;
     const [artifacts, memory, capacity] = await Promise.all([
         readArtifacts(project, target, output, storage?.fsPath),
-        capture ? structuredClone(capture.map) : readMemory(project, target, output, listing),
+        capture ? structuredClone(capture.map) : readMemory(project, target),
         readCapacity(project, target, input.projectBytes)
     ]);
     if (memory) {
         if (options.memoryDelta !== false) applySnapshot(memory, capture?.previous);
     } else {
-        notes.push('no linker listing found: enable "Linker Listing" in the target options to get the memory view');
+        notes.push('no linker listing available for this target');
     }
     const size = buildSize(input.report, memory);
     const status = input.build?.status;
@@ -126,10 +126,7 @@ function relativeDisplay(root: string, file: string): string {
 
 function buildSize(report: BuildReport | undefined, memory: MapReport | undefined): ReportData['size'] {
     const parsed = report?.size;
-    if (parsed?.kind === 'arm') {
-        const totals = memory ? mapTotals(memory) : { code: 0, ro: 0, rw: 0, zi: 0 };
-        return { kind: 'arm', ...totals, flash: parsed.flash, ram: parsed.ram };
-    }
+    if (parsed?.kind === 'arm') return parsed;
     if (parsed?.kind === '8051') {
         return {
             kind: '8051', code: parsed.code, data: Number(parsed.data) || 0, xdata: parsed.xdata,
@@ -192,29 +189,36 @@ function artifactKind(file: string): ArtifactKind {
     }
 }
 
-async function readMemory(project: KeilProjectDocument, target: KeilTarget, output: string, listing: string,
-    allowListing?: ReadonlySet<string>): Promise<MapReport | undefined> {
-    const image = targetFirmware(project, target) ?? target.executable ?? (target.output && keilOutputName(target.output));
-    if (!image || allowListing?.size === 0) return;
-    const stem = basename(image, extname(image)).toLowerCase();
+async function readMemory(project: KeilProjectDocument, target: KeilTarget, allowListing?: ReadonlySet<string>,
+    existingListings?: ReadonlyMap<string, FirmwareFile>): Promise<MapReport | undefined> {
+    if (allowListing?.size === 0 && !existingListings?.size) return;
+    const location = linkerListingLocations(project, target);
+    if (!location) return;
+    const stem = location.stem.toLowerCase();
     const extensions = target.product === 'C251' ? ['.m251', '.map', '.m51']
         : target.product === 'C51' ? ['.m51', '.map'] : ['.map'];
-    let unreadable: MapReport | undefined;
-    const folders = [...new Set([resolve(listing), resolve(output)])];
-    const listings = await Promise.all(folders.map(async directory => {
+    let partial: MapReport | undefined;
+    const score = (map: MapReport) => map.format === 'unknown' ? 0 : map.regions.length ? 2 : 1;
+    const listings = await Promise.all(location.folders.map(async directory => {
         const names = await readdir(directory, { withFileTypes: true }).catch(() => []);
         return new Map(names.filter(entry => entry.isFile()).map(entry => [entry.name.toLowerCase(), join(directory, entry.name)]));
     }));
     for (const extension of extensions) {
         for (const entries of listings) {
             const candidate = entries.get(`${stem}${extension}`);
-            if (!candidate || (allowListing && !allowListing.has(keilPathKey(candidate)))) continue;
+            if (!candidate) continue;
+            const key = keilPathKey(candidate);
+            const existing = existingListings?.get(key);
+            if (allowListing && !allowListing.has(key) && !existing) continue;
+            if (existing && !sameFirmware(existing, await readFirmware(candidate))) continue;
             const report = await readMapReport(candidate);
-            if (report && report.format !== 'unknown') return report;
-            if (report) unreadable ??= report;
+            if (existing && !sameFirmware(existing, await readFirmware(candidate))) continue;
+            if (!report) continue;
+            if (report.modules.length || ((report.format === 'm51' || report.format === 'm251') && report.regions.length)) return report;
+            if (!partial || score(report) > score(partial)) partial = report;
         }
     }
-    return unreadable;
+    return partial;
 }
 
 export function memoryCapacity(text: string, targetName: string): ReportData['capacity'] {
@@ -259,10 +263,9 @@ async function readCapacity(project: KeilProjectDocument, target: KeilTarget, pr
 
 /** Call once while the completed full build still owns its linker output. */
 export async function captureReportMemory(project: KeilProjectDocument, target: KeilTarget,
-    storage: Uri | undefined, allowListing?: ReadonlySet<string>): Promise<CapturedReportMemory> {
-    const output = outputDirectory(project, target);
-    const listing = target.listing ? resolveKeilPath(dirname(project.path), target.listing) : output;
-    const map = await readMemory(project, target, output, listing, allowListing);
+    storage: Uri | undefined, allowListing?: ReadonlySet<string>,
+    existingListings?: ReadonlyMap<string, FirmwareFile>): Promise<CapturedReportMemory> {
+    const map = await readMemory(project, target, allowListing, existingListings);
     const owner = baselineOwner(project, target);
     if (!map?.regions.length || !storage) return { owner, map };
     const directory = join(storage.fsPath, 'builds');

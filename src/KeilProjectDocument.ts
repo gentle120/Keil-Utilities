@@ -42,6 +42,7 @@ export interface KeilTarget {
     groups: KeilSourceGroup[];
     device?: string;
     vendor?: string;
+    registerFilePath?: string;
     cpu?: string;
     armCpu?: string;
     executable?: string;
@@ -99,6 +100,22 @@ export function keilOutputName(output: KeilOutput): string {
 export function keilPathKey(file: string): string {
     const absolute = resolve(file);
     return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+}
+
+/** Multiple groups can refer to the same file; use the entry Keil builds. */
+export function targetSourceEntry(target: KeilTarget, path: string) {
+    const key = keilPathKey(path);
+    type Entry = { group: KeilSourceGroup; file: KeilSourceFile; groupIndex: number; fileIndex: number };
+    let excluded: Entry | undefined;
+    for (const [groupIndex, group] of target.groups.entries()) {
+        for (const [fileIndex, file] of group.files.entries()) {
+            if (keilPathKey(file.path) !== key) continue;
+            const entry = { group, file, groupIndex, fileIndex };
+            if (!file.excluded) return entry;
+            excluded ??= entry;
+        }
+    }
+    return excluded;
 }
 
 function sourceGroups(target: XmlNode, root: string, tags: typeof keilCompilerElements[number]): KeilSourceGroup[] {
@@ -213,6 +230,7 @@ export async function parseKeilProject(filePath: string, text: string): Promise<
             const listing = value(common, 'ListingPath');
             const projectIncludePath = value(common, 'IncludePath');
             const vendor = value(common, 'Vendor');
+            const registerFilePath = product === 'ARM' ? undefined : value(common, 'RegisterFilePath');
             const armCpu = value(options, 'TargetArmAds', 'ArmAdsMisc', 'AdsCpuType');
             const armOptions = element(options, 'TargetArmAds', 'ArmAdsMisc');
             const nativeArmOptions = armOptions && Object.fromEntries(armOptions.children
@@ -225,6 +243,7 @@ export async function parseKeilProject(filePath: string, text: string): Promise<
                 ...(legacyFlashDriver && { legacyFlashDriver }),
                 device: value(common, 'Device') || undefined,
                 ...(vendor && { vendor }),
+                ...(registerFilePath && { registerFilePath }),
                 cpu: value(common, 'Cpu') || armCpu || undefined,
                 ...(armCpu && { armCpu }),
                 ...(selectedCompiler && { compilerFolder }),

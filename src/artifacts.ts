@@ -9,6 +9,20 @@ export function outputDirectory(project: KeilProjectDocument, target: KeilTarget
     return resolveKeilPath(dirname(project.path), target.output?.directory || '.');
 }
 
+/** The report reader and artifact publisher must agree on eligible listings. */
+export function linkerListingLocations(project: KeilProjectDocument, target: KeilTarget) {
+    const output = outputDirectory(project, target);
+    const name = target.output && keilOutputName(target.output);
+    const image = name ? resolveKeilPath(output, name) : target.executable;
+    if (!image) return;
+    const listing = target.listing ? resolveKeilPath(dirname(project.path), target.listing) : output;
+    const folders = [listing, output, dirname(image)];
+    return {
+        stem: basename(image, extname(image)),
+        folders: folders.filter((folder, i) => folders.findIndex(value => keilPathKey(value) === keilPathKey(folder)) === i)
+    };
+}
+
 export function generatedElfPath(project: KeilProjectDocument, target: KeilTarget, storageRoot: string): string | undefined {
     const executable = target.executable;
     if (target.product !== 'ARM' || target.executableDisabled || !executable || !/\.axf$/i.test(executable)) return;
@@ -25,18 +39,26 @@ export function targetFirmware(project: KeilProjectDocument, target: KeilTarget,
         const elf = backend !== 'uv4' && storageRoot ? generatedElfPath(project, target, storageRoot) : undefined;
         return elf && existsSync(elf) ? elf : target.executable;
     }
-    if (backend !== 'uv4' || !target.output) return;
-    const name = keilOutputName(target.output);
+    if (backend === 'uv4') return compilerProgramPath(project, target);
+}
+
+export function compilerProgramPath(project: KeilProjectDocument, target: KeilTarget): string | undefined {
+    if (target.executableDisabled) return;
+    if (target.product === 'ARM') return target.executable;
+    const name = target.output && keilOutputName(target.output);
     if (name) return resolveKeilPath(outputDirectory(project, target), name);
 }
 
-export function legacyTargetHex(project: KeilProjectDocument, target: KeilTarget): string | undefined {
-    if (target.product === 'ARM' || target.executableDisabled || !target.output?.hex) return;
-    const name = keilOutputName(target.output);
-    if (!name) return;
-    const path = resolveKeilPath(outputDirectory(project, target), name);
+export function targetHexPath(project: KeilProjectDocument, target: KeilTarget): string | undefined {
+    if (!target.output?.hex || !keilOutputName(target.output)) return;
+    const path = compilerProgramPath(project, target);
+    if (!path) return;
     const extension = extname(path);
     return extension.toLowerCase() === '.hex' ? path : `${path.slice(0, path.length - extension.length)}.hex`;
+}
+
+export function legacyTargetHex(project: KeilProjectDocument, target: KeilTarget): string | undefined {
+    if (target.product !== 'ARM') return targetHexPath(project, target);
 }
 
 export interface FirmwareFile { path: string; stamp: string; }
@@ -131,10 +153,11 @@ export async function buildArtifacts(project: KeilProjectDocument, target: KeilT
         for (const folder of new Set([directory, dirname(namedOutput)])) {
             include(folder, ['.hex', '.bin', '.lib'].map(suffix => stem + suffix));
         }
-        // Some legacy linkers write listings beside their executables rather than in ListingPath.
-        for (const folder of new Set([target.listing ?? directory, directory, dirname(namedOutput)])) {
-            include(folder, ['.map', '.m51', '.m251', '.lst'].map(suffix => stem + suffix));
-        }
+    }
+    const listing = linkerListingLocations(project, target);
+    if (listing) {
+        const names = ['.map', '.m51', '.m251', '.lst'].map(suffix => listing.stem + suffix);
+        for (const folder of listing.folders) include(folder, names);
     }
     for (const { path: folder, names } of folders.values()) {
         const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {

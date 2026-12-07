@@ -73,7 +73,7 @@ const COMPILER_NAMES = ['includePath', 'define', 'undefine', 'misc'] as const;
 const OUTPUT_NAMES = ['directory', 'name', 'hex'] as const;
 const MACROS = ['define', 'undefine'] as const;
 const PATH_GROUPS: Record<string, string> = {
-    assemblerIncludePath: 'search-paths', libraryPath: 'search-paths', listingDirectory: 'output-paths'
+    assemblerIncludePath: 'search-paths', libraryPath: 'search-paths', listingDirectory: 'output-paths', generateMap: 'output-paths'
 };
 const MEMORY_SECTIONS = ['internalRom', 'internalRam', 'externalRom', 'externalRam', 'internalMemory', 'externalMemory'];
 

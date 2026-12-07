@@ -24,7 +24,7 @@ const fixture = {
     listingDirectory: 'D:\\demo\\motion\\Listings',
     build: { action: 'build', started: Date.now() - 4200, elapsedMs: 4200, result: 'success', errors: 1, warnings: 2, compiler: 'ARMCC', hasTotals: true },
     capacity: { flash: 1048576, ram: 196608 },
-    size: { kind: 'arm', flash: 41234, ram: 18902 },
+    size: { kind: 'arm', code: 30000, ro: 11000, rw: 234, zi: 18668, flash: 41234, ram: 18902 },
     diagnostics: [
         { severity: 'error', file: 'D:\\demo\\motion\\src\\motor.c', displayFile: 'src/motor.c', line: 42, column: 9, code: '#20', message: "identifier \"speed\" is undefined" },
         { severity: 'warning', file: 'D:\\demo\\motion\\src\\loop.c', displayFile: 'src/loop.c', line: 12, column: 3, code: '#1295', message: 'deprecated declaration' }
@@ -366,7 +366,8 @@ function overviewMemory(page) {
         await page.getByText('Flash', { exact: true }).first().waitFor();
         const [buildSizeOnly] = await overviewMemory(page);
         if (!buildSizeOnly?.text.includes('Flash 40.3 KB / 1.00 MB 3.9%') ||
-            buildSizeOnly.occupied == null || Math.abs(buildSizeOnly.occupied - 0.0393) > 0.003) {
+            buildSizeOnly.occupied == null || Math.abs(buildSizeOnly.occupied - 0.0393) > 0.003 ||
+            !buildSizeOnly.text.includes('Code 29.3 KB') || !buildSizeOnly.text.includes('RW data 234 B')) {
             failures.push(`capacity should also work with the build size when there is no map: ${JSON.stringify(buildSizeOnly)}`);
         }
         await page.evaluate(postReport, {

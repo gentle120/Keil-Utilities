@@ -140,24 +140,27 @@ async function run(root) {
     const nativeContent = await fs.readFile(bundle);
     await command('import', vscode.Uri.file(bundle));
     const nativeAdded = at('Native Added/New.uvprojx');
-    await fs.writeFile(bundle, nativeContent.toString().replace('</ProjectWorkspace>',
-        '<project><PathAndName>Native Added/New.uvprojx</PathAndName></project></ProjectWorkspace>'));
-    const deadline = Date.now() + 6000;
-    while (!explorer().includes(at('Native Added')) && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 75));
-    }
-    assert(explorer().includes(at('Native Added')), 'updating a native workspace outside Explorer also adds the new member root');
-    const updatedNativeContent = await fs.readFile(bundle);
-    const changeRoots = async (index, remove, ...add) => {
+    const expectFolderChange = async (matches, action, description) => {
         let listener;
         try {
-            const changed = new Promise(resolve => { listener = vscode.workspace.onDidChangeWorkspaceFolders(resolve); });
-            assert(vscode.workspace.updateWorkspaceFolders(index, remove, ...add.map(file => ({ uri: vscode.Uri.file(file) }))));
-            await withDeadline(changed, 'The Explorer folder change did not arrive.');
+            const changed = new Promise(resolve => {
+                listener = vscode.workspace.onDidChangeWorkspaceFolders(event => { if (matches(event)) resolve(); });
+            });
+            await action();
+            await withDeadline(changed, description);
         } finally {
             listener?.dispose();
         }
     };
+    await expectFolderChange(event => event.added.some(folder => folder.uri.fsPath === at('Native Added')), () =>
+        fs.writeFile(bundle, nativeContent.toString().replace('</ProjectWorkspace>',
+            '<project><PathAndName>Native Added/New.uvprojx</PathAndName></project></ProjectWorkspace>')),
+    'Updating a native workspace outside Explorer should add its new member root.');
+    assert(explorer().includes(at('Native Added')));
+    const updatedNativeContent = await fs.readFile(bundle);
+    const changeRoots = (index, remove, ...add) => expectFolderChange(() => true, () => {
+        assert(vscode.workspace.updateWorkspaceFolders(index, remove, ...add.map(file => ({ uri: vscode.Uri.file(file) }))));
+    }, 'The Explorer folder change did not arrive.');
     await changeRoots(explorer().indexOf(at('Discovered')), 1);
     await assertSelection([auto, project, peer, later, nativeAdded], auto, 'Debug');
     assert(!explorer().includes(at('Discovered')), 'an external uvmpw does not reopen a manually removed member');

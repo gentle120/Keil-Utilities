@@ -93,6 +93,18 @@ test('a region-only ARM listing preserves limits without hiding Program Size or 
     await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
 });
 
+test('reports the actual ARM program sizes when a successful build has no listing', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    const log = 'Program Size: Code=232 RO-data=18 RW-data=6 ZI-data=512\n"demo.axf" - 0 Error(s), 0 Warning(s).';
+    const capturedMemory = await captureReportMemory(input.project, input.target, storage, new Set());
+    const result = await collectReportData({
+        ...input, log, capturedMemory, report: parseBuildLog(root, log)
+    }, storage);
+    assert.equal(result.build.result, 'success');
+    assert.equal(result.memory, undefined);
+    assert.deepEqual(result.size, { kind: 'arm', code: 232, ro: 18, rw: 6, zi: 512, flash: 256, ram: 518 });
+});
+
 function armRows(flash) {
     const code = flash - 2;
     return [
@@ -216,6 +228,42 @@ test('a build without ownership of a shared listing does not capture it or write
     assert.equal(firstBuild.map.regions.find(region => region.id === 'rom').used, 120);
     assert.equal(firstBuild.previous, undefined);
 });
+
+test('captures the verified listing beside a nested target image', async t => {
+    const { root, input, storage } = await reportFixture(t);
+    const imageDirectory = path.join(root, 'Objects', 'Nested');
+    const listingDirectory = path.join(root, 'Listings');
+    await Promise.all([fs.mkdir(imageDirectory, { recursive: true }), fs.mkdir(listingDirectory)]);
+    input.target = {
+        ...input.target, executable: path.join(imageDirectory, 'firmware.axf'), listing: listingDirectory,
+        output: { name: 'Nested\\firmware', directory: 'Objects\\' }
+    };
+    const map = path.join(imageDirectory, 'firmware.map');
+    await fs.writeFile(map, armRows(120));
+    const capturedMemory = await captureReportMemory(input.project, input.target, storage, new Set([keilPathKey(map)]));
+    const result = await collectReportData({ ...input, capturedMemory }, storage);
+    assert(result.artifacts.some(file => file.path === map));
+    assert.equal(result.memory?.source, map);
+    assert.equal(result.memory?.regions.find(region => region.id === 'rom')?.used, 120);
+});
+
+for (const [detail, text] of [
+    ['linker limits only', 'Load Region LR_APP (Base: 0x08000000, Size: 0x00000064, Max: 0x00000080, ABSOLUTE)'],
+    ['grand totals only', '98 2 2 0 0 2087 Grand Totals']
+]) {
+    test(`a listing with ${detail} does not hide object details in a second listing`, async t => {
+        const { root, input } = await reportFixture(t);
+        const listingDirectory = path.join(root, 'Listings');
+        await fs.mkdir(listingDirectory);
+        input.target.listing = listingDirectory;
+        const complete = path.join(root, 'demo.map');
+        await fs.writeFile(path.join(listingDirectory, 'demo.map'), text);
+        await fs.writeFile(complete, armRows(120));
+        const result = await collectReportData(input, undefined);
+        assert.equal(result.memory?.source, complete);
+        assert.equal(result.memory?.regions.find(region => region.id === 'rom')?.used, 120);
+    });
+}
 
 test('captures one immutable delta per build and keeps exact target names separate', async t => {
     const { root, input, storage } = await reportFixture(t);

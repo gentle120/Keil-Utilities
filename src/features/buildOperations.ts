@@ -2,7 +2,7 @@ import { basename, dirname } from 'path';
 import * as vscode from 'vscode';
 import { outputDirectory, readFirmware, targetFirmware, type FirmwareFile } from '../artifacts';
 import type { BuildDiagnostic, BuildReport } from '../buildLog';
-import { parseBuildLog } from '../buildLog';
+import { isUnchangedNativeBuild, parseBuildLog } from '../buildLog';
 import type { CapturedReportMemory } from '../buildReportData';
 import type { TaskExecution } from '../buildTasks';
 import type { CppTarget } from '../cppProvider';
@@ -20,6 +20,12 @@ export interface WorkspaceBuildImages {
     after?: FirmwareFile;
     confirmed: boolean;
     beforeArtifacts?: readonly FirmwareFile[];
+    unchanged?: boolean;
+}
+
+export interface WorkspaceBuildPublication {
+    paths: ReadonlySet<string>;
+    existingListings?: ReadonlyMap<string, FirmwareFile>;
 }
 
 /**
@@ -55,8 +61,8 @@ export interface BuildOperationsHost {
     publishReport(report: BuildReport, log: string): void;
     publishWorkspaceDiagnostics(diagnostics: BuildDiagnostic[]): void;
     readBuildArtifacts(project: KeilProjectDocument, target: KeilTarget): Promise<FirmwareFile[]>;
-    publishBuildArtifacts(selected: ProjectSnapshot, target: KeilTarget, images: WorkspaceBuildImages): Promise<ReadonlySet<string>>;
-    captureReportMemory(project: KeilProjectDocument, target: KeilTarget, publishedPaths: ReadonlySet<string>):
+    publishBuildArtifacts(selected: ProjectSnapshot, target: KeilTarget, images: WorkspaceBuildImages): Promise<WorkspaceBuildPublication>;
+    captureReportMemory(project: KeilProjectDocument, target: KeilTarget, published: WorkspaceBuildPublication, unchanged: boolean):
         Promise<CapturedReportMemory | undefined>;
     recordBuildHistory?(attempt: BuildAttempt, report?: BuildReport): void;
 }
@@ -202,6 +208,7 @@ export class BuildOperations {
                         const image = target.executable ?? targetFirmware(quiet.project, target);
                         let baseline: Pick<WorkspaceBuildImages, 'before' | 'beforeArtifacts'> | undefined;
                         let confirmed = false;
+                        let unchanged = false;
                         try {
                             const compiled = await runUv4(tool, runAction, projectPath, targetName, runSignal, async () => {
                                 await host.preflight(quiet, runAction);
@@ -222,15 +229,18 @@ export class BuildOperations {
                             attempt.status = { kind: compiled.cancelled ? 'cancelled' : !success ? 'failed'
                                 : parsed.warnings || compiled.code === 1 ? 'warnings' : 'success', action };
                             confirmed = success && parsed.hasTotals && !compiled.outputTruncated;
+                            unchanged = confirmed && compiled.code === 0 && runAction === 'build' && target.product === 'ARM' &&
+                                !!image && isUnchangedNativeBuild(compiled.output, dirname(projectPath), targetName, image);
                             reports.set(key, { project: quiet.project, attempt, report: parsed, log: compiled.output });
                             return compiled;
                         } finally {
                             const after = baseline && await readFirmware(image);
                             const publishConfirmed = !!baseline && confirmed && !runSignal?.aborted;
-                            const published = await host.publishBuildArtifacts(quiet, target, { ...baseline, after, confirmed: publishConfirmed })
+                            const published = await host.publishBuildArtifacts(quiet, target,
+                                { ...baseline, after, confirmed: publishConfirmed, ...(unchanged && { unchanged }) })
                                 .catch(error => { write(String(error)); return undefined; });
                             if (publishConfirmed && !runSignal?.aborted && published) {
-                                attempt.capturedMemory = await host.captureReportMemory(quiet.project, target, published)
+                                attempt.capturedMemory = await host.captureReportMemory(quiet.project, target, published, unchanged)
                                     .catch(error => { write(String(error)); return undefined; });
                             }
                         }

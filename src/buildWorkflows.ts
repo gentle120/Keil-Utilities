@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'pat
 import { spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { StringDecoder } from 'string_decoder';
-import { KeilSourceFile, KeilTarget, keilPathKey } from './KeilProjectDocument';
+import { KeilSourceFile, KeilTarget, keilPathKey, targetSourceEntry } from './KeilProjectDocument';
 import { EditorEnvironment, nativeSourceProjection, sourceProjection } from './intellisense';
 import {
     clangdCompilationArguments, compilationDatabaseMode, mergeCompilationCommands,
@@ -346,10 +346,9 @@ function shellArguments(input: string): string[] {
 
 function sourceCompilerOptions(target: KeilTarget, sourcePath: string) {
     const key = keilPathKey(sourcePath);
-    const group = target.groups.find(entry => entry.files.some(file => keilPathKey(file.path) === key));
-    const file = group?.files.find(entry => keilPathKey(entry.path) === key);
+    const entry = targetSourceEntry(target, sourcePath);
     const rte = target.rte?.find(entry => keilPathKey(entry.path) === key);
-    return { group, file, rte };
+    return { group: entry?.group, file: entry?.file, rte };
 }
 
 function nativeCompilerArguments(target: KeilTarget, group: KeilTarget['groups'][number], file: KeilSourceFile) {

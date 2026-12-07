@@ -24,6 +24,7 @@ const { KeilCppProvider } = require('../out/src/cppProvider');
 const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
 const { verifyEnvironmentDiagnostics } = require('./host-environment-regression.cjs');
 const { verifyPostCleanRefresh } = require('./host-refresh-regression.cjs');
+const { verifySharedLegacyOutput } = require('./host-legacy-output-regression.cjs');
 
 const providerId = 'keil-utility-local.keil-utility';
 const managedCpp = configurations => configurations.find(entry =>
@@ -1865,6 +1866,10 @@ async function run() {
         await verifyWorkspaceBuild(root);
         return;
     }
+    if (process.env.KEIL_HOST_ONLY === 'legacy-output') {
+        await verifySharedLegacyOutput(root);
+        return;
+    }
     if (process.env.KEIL_HOST_ONLY === 'target-settings') {
         await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
         await verifyTargetOptionsAndBuildTask(root, undefined, true);
@@ -2222,6 +2227,7 @@ async function run() {
     console.log('Extension Host: empty-view discovery, project-node safety, native workspace import and refresh, project switch, task registration, target selection, external reload and dirty-buffer protection passed.');
     await verifyCmsisWithoutRteFiles(root, added);
     await verifyTargetOptionsAndBuildTask(root, added);
+    await verifySharedLegacyOutput(root, added);
 
     const nativeBoards = await Promise.all(['Removed Board', 'New Board'].map(async name => {
         const directory = path.join(root, '..', name);

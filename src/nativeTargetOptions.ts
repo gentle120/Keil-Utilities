@@ -28,6 +28,7 @@ interface Binding {
     field: NativeField;
     node: XmlNode;
     tag: string;
+    enableAlso?: readonly string[];
     inherited?: boolean;
 }
 
@@ -67,6 +68,16 @@ function bind(node: XmlNode | undefined, tag: string, id: string, label: TextKey
     return [{ node, tag, field: { id, label, kind, value: initial, ...(choices && { choices }) } }];
 }
 
+function mapBinding(misc: XmlNode | undefined): Binding[] {
+    if (!misc) return [];
+    const enableAlso = ['AdsLmap', 'AdsLszi'];
+    return [{
+        node: misc, tag: 'AdsLLst', enableAlso,
+        field: { id: 'generateMap', label: 'generateMap', kind: 'boolean',
+            value: ['AdsLLst', ...enableAlso].every(tag => value(misc, tag) === '1') }
+    }];
+}
+
 function region(node: XmlNode, id: string, bank?: ArmCpuBank) {
     const fields = [
         ...bind(node, 'StartAddress', `${id}-start`, 'memoryStart', 'address'),
@@ -92,6 +103,7 @@ function bindings(settings: XmlNode | undefined, architecture: Architecture) {
     const paths = [
         ...bind(element(own, assembler, 'VariousControls'), 'IncludePath', 'assemblerIncludePath', 'assemblerIncludePath', 'paths'),
         ...bind(element(settings, 'TargetCommonOption'), 'ListingPath', 'listingDirectory', 'listingDirectory', 'directory'),
+        ...(arm ? mapBinding(misc) : []),
         ...bind(linker, arm ? 'Misc' : 'MiscControls', 'linkerArguments', 'linkerArguments', 'text'),
         ...bind(linker, arm ? 'ScatterFile' : 'LinkerCmdFile', 'linkerFile', arm ? 'scatterFile' : 'linkerCommandFile', 'file'),
         ...(arm ? bind(linker, 'IncludeLibsPath', 'libraryPath', 'libraryPath', 'paths')
@@ -203,6 +215,9 @@ export function nativeTargetChanges(settings: XmlNode, architecture: Architectur
         }
         const fields = result.get(node) ?? {};
         fields[tag] = raw;
+        if (next === true) {
+            for (const related of binding.enableAlso ?? []) fields[related] = '1';
+        }
         result.set(node, fields);
     }
     // Once a bank has an explicit geometry edit, keep its other coordinate rather than leaving half a placeholder.

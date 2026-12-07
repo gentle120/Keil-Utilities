@@ -618,6 +618,54 @@ test('C51 and C251 add existing vendor headers after project includes without ac
     }
 });
 
+test('C51 and C251 find device headers through the native register-file directory', async t => {
+    const installation = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-register-headers-'));
+    t.after(() => fs.rm(installation, { recursive: true, force: true }));
+    const tools = await readKeilInstallation(path.join(installation, 'UV4', 'UV4.exe'));
+    const file = path.join(path.dirname(board('A')), 'board.uvproj');
+    const folder = path.dirname(file);
+    for (const [product, vendor, registerPath, header, parts, vendorFallback] of [
+        ['C51', 'Silicon Laboratories, Inc.', 'Cygnal\\', 'C8051F000.H', ['Cygnal']],
+        ['C251', 'Atmel', 'ÿATMELWM\\', 'REG251G1.H', ['ATMELWM']],
+        ['C51', 'SiLABS', '.\\SiLABS\\EFM8BB1\\inc\\', 'SI_EFM8BB1_Register_Enums.h', ['SiLABS', 'EFM8BB1', 'inc'], 'SiLABS']
+    ]) {
+        const include = path.join(installation, product, 'INC');
+        const deviceInclude = path.join(include, ...parts);
+        await fs.mkdir(deviceInclude, { recursive: true });
+        await fs.writeFile(path.join(deviceInclude, header), '');
+        const [target] = (await project(file, product, `<TargetCommonOption><Vendor>${vendor}</Vendor>
+            <RegisterFile>${header}</RegisterFile><RegisterFilePath>${registerPath}</RegisterFilePath>
+            <IncludePath>Project Headers</IncludePath></TargetCommonOption><Target${product.slice(1)}/>`,
+            group(source('main.c')), false)).targets;
+        const env = toolchainEnvironment(tools, target);
+        const expected = [folder, path.join(folder, 'Project Headers'), include, deviceInclude,
+            ...(vendorFallback ? [path.join(include, vendorFallback)] : [])];
+        assert.deepEqual(sourceConfiguration(folder, target, path.join(folder, 'main.c'), env).includePath, expected, header);
+        assert.deepEqual(browsePaths(folder, target, env), expected, header);
+    }
+});
+
+test('a legacy native register-file path cannot add an include directory outside the compiler include root', async t => {
+    const installation = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-register-root-'));
+    t.after(() => fs.rm(installation, { recursive: true, force: true }));
+    const include = path.join(installation, 'C251', 'INC');
+    const outside = path.join(installation, 'C251', 'Outside');
+    await fs.mkdir(include, { recursive: true });
+    await fs.mkdir(outside);
+    await fs.symlink(outside, path.join(include, 'Linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    const tools = await readKeilInstallation(path.join(installation, 'UV4', 'UV4.exe'));
+    const file = board('A');
+    const folder = path.dirname(file);
+    for (const registerPath of [outside, '../Outside', 'ÿ..\\Outside', '\\Outside', '.. \\Outside', 'Linked', 'Missing']) {
+        const [target] = (await project(file, 'C251', `<TargetCommonOption>
+            <RegisterFilePath>${registerPath}</RegisterFilePath></TargetCommonOption><Target251/>`,
+            group(source('main.c')), false)).targets;
+        const env = toolchainEnvironment(tools, target);
+        assert.deepEqual(sourceConfiguration(folder, target, path.join(folder, 'main.c'), env).includePath,
+            [folder, include], registerPath);
+    }
+});
+
 test('C51 and C251 project native DEFINE and INCDIR directives through target, group and file options', async () => {
     const file = board('A');
     const folder = path.dirname(file);

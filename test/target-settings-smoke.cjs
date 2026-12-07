@@ -786,6 +786,18 @@ async function main() {
         }
         await checkControls(memory);
 
+        const disabledMapTarget = (await parseKeilProject('Test.uvprojx',
+            armXml.replace('<AdsLLst>1</AdsLLst>', '<AdsLLst>0</AdsLLst>'))).targets[0];
+        await publishSettings({ ...armSettings, native: disabledMapTarget.native });
+        await tab(text.outputOptions).click();
+        const generateMap = outputPanel.getByRole('checkbox', { name: 'Generate full MAP', exact: true });
+        assert.equal(await generateMap.isChecked(), false);
+        const beforeMap = await saveCount();
+        await generateMap.check();
+        await advanceSaveTimers(200);
+        assert.equal(await saveCount(), beforeMap + 1);
+        assert.deepEqual((await messages()).at(-1).native, { generateMap: true });
+
         const c251Xml = `<Project><Targets><Target><TargetName>C251</TargetName><TargetOption><Target251>
             <Target251Misc><OnChipMemories>
                 <IRO><StartAddress>0x0</StartAddress><Size>0x800</Size></IRO>
@@ -795,6 +807,8 @@ async function main() {
         for (const [product, xml] of [['C51', c51Xml], ['C251', c251Xml]]) {
             const { native } = (await parseKeilProject('Test.uvproj', xml)).targets[0];
             await publishSettings({ ...settings, product, text, language: 'en', native });
+            assert.equal(await generateMap.count(), 0);
+            await tab(text.memorySettings).click();
             const values = product === 'C51'
                 ? [['IROM Size (bytes)', '0x2000'], ['CODE 1 Start address', '0x0']]
                 : [['IROM Size (bytes)', '0x800'], ['Ocm1 Region type', '1']];

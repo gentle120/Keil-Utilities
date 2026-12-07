@@ -13,6 +13,7 @@ export interface SavedSelection { path: string; target: string; }
 export type RememberedTarget = string | { target: string; optionsFingerprint: string | null };
 export interface WorkspaceHandoff {
     imports: KeilImport[];
+    detachedImports?: string[];
     membership?: KeilImportMembership;
     preparedWorkspaces?: readonly PreparedWorkspace[];
     closed?: string[];
@@ -27,6 +28,7 @@ export interface WorkspaceHandoff {
 export interface StateValues {
     selection: SavedSelection | null;
     imports: KeilImport[];
+    detachedImports: string[];
     membership: KeilImportMembership;
     closedProjects: string[];
     addedFolders: string[];
@@ -40,6 +42,7 @@ const KEY_PREFIX = 'keilUtility.';
 const workspaceKeys: { [K in keyof StateValues]: string } = {
     selection: `${KEY_PREFIX}projectSelection`,
     imports: `${KEY_PREFIX}projectImports`,
+    detachedImports: `${KEY_PREFIX}detachedImports`,
     membership: `${KEY_PREFIX}importMembership`,
     closedProjects: `${KEY_PREFIX}closedProjects`,
     addedFolders: `${KEY_PREFIX}addedFolders`,

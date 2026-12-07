@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { resolveKeilPath } from './KeilProjectDocument';
+import { keilPathKey, resolveKeilPath } from './KeilProjectDocument';
 
 type Severity = 'error' | 'warning' | 'information';
 
@@ -12,7 +12,7 @@ export interface BuildDiagnostic {
     message: string;
 }
 
-export type BuildSize = { kind: 'arm'; flash: number; ram: number }
+export type BuildSize = { kind: 'arm'; code: number; ro: number; rw: number; zi: number; flash: number; ram: number }
     | { kind: '8051'; data: string; xdata: number; code: number; extendedData?: number; constant?: number };
 
 export interface BuildReport {
@@ -51,6 +51,17 @@ function nativeCompiler(line: string): BuildReport['compiler'] {
     }
     const legacy = /^(?:C51|C251)\s+COMPILER\s+(V?\d+(?:\.\d+){1,3})\b/i.exec(line);
     return legacy ? { version: legacy[1] } : undefined;
+}
+
+/** Recognize µVision's successful check that did not compile or link the selected image. */
+export function isUnchangedNativeBuild(log: string, root: string, target: string, image: string): boolean {
+    const lines = log.split(/\r\n|\r|\n/).map(line => line.trim()).filter(Boolean);
+    if (lines.length === 4 && nativeCompiler(lines[0])?.path) lines.shift();
+    if (lines.length !== 3) return false;
+    const header = /^Build target (['"])(.+)\1$/i.exec(lines[0]);
+    const summary = /^"([^"]+)"\s+-\s+0\s+Error\(s\),\s*0\s+Warning\(s\)\.?$/i.exec(lines[1]);
+    return header?.[2] === target && !!summary && /^Build Time Elapsed:\s+\d+:\d{2}:\d{2}$/i.test(lines[2])
+        && keilPathKey(resolveKeilPath(root, summary[1])) === keilPathKey(image);
 }
 
 export function nativeCompilationSignature(log: string, target: string): string | undefined {
@@ -141,7 +152,7 @@ export function parseBuildLog(root: string, log: string): BuildReport {
         const legacy = /^Program Size:\s*data=(\d+(?:\.\d+)?)(?:\s+edata\+hdata=(\d+))?\s+xdata=(\d+)(?:\s+const=(\d+))?\s+code=(\d+)/i.exec(line);
         if (arm) {
             const [, code, ro, rw, zi] = arm.map(Number);
-            size = { kind: 'arm', flash: code + ro + rw, ram: rw + zi };
+            size = { kind: 'arm', code, ro, rw, zi, flash: code + ro + rw, ram: rw + zi };
         } else if (legacy) {
             const [, data, extendedData, xdata, constant, code] = legacy;
             size = { kind: '8051', data, xdata: Number(xdata), code: Number(code) };

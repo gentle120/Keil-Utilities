@@ -62,6 +62,72 @@ test('resolved Debug and Attach bindings only report readiness for an observed e
     }, 'VS Code still resolves the variable on Attach');
 });
 
+async function manuallyConfiguredOpenOcd(settings) {
+    const directory = path.join(os.tmpdir(), 'keil-debug-openocd-settings');
+    const project = { path: path.join(directory, 'Board.uvprojx') };
+    const target = { name: 'Debug', executable: path.join(directory, 'Board.axf') };
+    const configFiles = ['interface.cfg', 'target.cfg'].map(file => path.join(directory, file));
+    const uri = fsPath => ({ fsPath, scheme: 'file' });
+    const choices = ['newDebug', 'useArtifact', 'OpenOCD'];
+    const vscode = {
+        Uri: { file: uri },
+        extensions: { getExtension: id => id === 'marus25.cortex-debug' ? {} : undefined },
+        workspace: {
+            getWorkspaceFolder: () => undefined,
+            getConfiguration: section => section === 'launch'
+                ? { inspect: () => undefined }
+                : { get: (key, fallback) => Object.hasOwn(settings, key) ? settings[key] : fallback }
+        },
+        window: {
+            showQuickPick: async items => {
+                const label = choices.shift();
+                return items.find(item => item.label === label);
+            },
+            showOpenDialog: async () => configFiles.map(uri)
+        }
+    };
+    const { configureTargetDebug, readTargetDebugConfiguration } = loadDebug(vscode);
+    const saved = new Map();
+    const state = { get: key => saved.get(key), update: async (key, value) => { saved.set(key, value); } };
+    await configureTargetDebug(project, target, 'launch', state, key => key, async () => {});
+
+    const config = readTargetDebugConfiguration(project, target, 'launch', state);
+    assert.deepEqual(config?.configFiles, configFiles);
+    return config;
+}
+
+test('a manually configured OpenOCD profile keeps the configured launch and SWO settings', async () => {
+    const config = await manuallyConfiguredOpenOcd({
+        'debug.runToEntryPoint': 'board_main',
+        'debug.swo.enabled': true,
+        'debug.swo.cpuFrequency': 48000000,
+        'debug.swo.swoFrequency': 2000000,
+        'debug.swo.source': 'probe'
+    });
+    assert.deepEqual({
+        runToEntryPoint: config.runToEntryPoint,
+        breakAfterReset: config.breakAfterReset,
+        swoConfig: config.swoConfig
+    }, {
+        runToEntryPoint: 'board_main',
+        breakAfterReset: undefined,
+        swoConfig: { enabled: true, cpuFrequency: 48000000, swoFrequency: 2000000, source: 'probe' }
+    });
+});
+
+test('non-string debug extras do not block manual OpenOCD configuration', async () => {
+    const config = await manuallyConfiguredOpenOcd({
+        'debug.runToEntryPoint': false,
+        'debug.swo.enabled': true,
+        'debug.swo.cpuFrequency': 48000000,
+        'debug.swo.swoFrequency': 2000000,
+        'debug.swo.source': null
+    });
+    assert.equal(config.breakAfterReset, true);
+    assert.equal(config.runToEntryPoint, undefined);
+    assert.equal(config.swoConfig, undefined);
+});
+
 async function editorFixture(t) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-debug-editor-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));

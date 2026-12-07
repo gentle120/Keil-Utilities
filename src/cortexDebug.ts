@@ -50,15 +50,17 @@ function readDebugSetting<T>(configuration: unknown, key: string, fallback: T): 
 
 function debugConfigurationExtras(): DebugConfigurationExtras {
     const configuration = vscode.workspace.getConfiguration('keilUtility');
-    const runToEntryPoint = readDebugSetting<string>(configuration, 'debug.runToEntryPoint', '').trim();
-    const enabled = readDebugSetting<boolean>(configuration, 'debug.swo.enabled', false);
-    const cpuFrequency = readDebugSetting<number>(configuration, 'debug.swo.cpuFrequency', 0);
-    const swoFrequency = readDebugSetting<number>(configuration, 'debug.swo.swoFrequency', 0);
-    const source = readDebugSetting<string>(configuration, 'debug.swo.source', 'probe').trim();
+    const entry = readDebugSetting<unknown>(configuration, 'debug.runToEntryPoint', '');
+    const runToEntryPoint = typeof entry === 'string' ? entry.trim() : '';
+    const enabled = readDebugSetting<unknown>(configuration, 'debug.swo.enabled', false) === true;
+    const cpuFrequency = readDebugSetting<unknown>(configuration, 'debug.swo.cpuFrequency', 0);
+    const swoFrequency = readDebugSetting<unknown>(configuration, 'debug.swo.swoFrequency', 0);
+    const source = readDebugSetting<unknown>(configuration, 'debug.swo.source', 'probe');
+    const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
     return {
         ...(runToEntryPoint && { runToEntryPoint }),
-        ...(enabled && cpuFrequency > 0 && swoFrequency > 0 && {
-            swoConfig: { enabled: true, cpuFrequency, swoFrequency, source: source || 'probe' }
+        ...(enabled && positive(cpuFrequency) && positive(swoFrequency) && typeof source === 'string' && {
+            swoConfig: { enabled: true, cpuFrequency, swoFrequency, source: source.trim() || 'probe' }
         })
     };
 }
@@ -272,7 +274,7 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         if (signal?.aborted) return;
         if (files?.length && files.every(file => file.scheme === 'file')) {
             return profile(createDebugConfiguration({ ...base, server: 'openocd', configFiles: files.map(file => file.fsPath),
-                ...(svdFile && { svdFile }), ...(rtos && { rtos }) }));
+                ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras() }));
         }
     }
 }

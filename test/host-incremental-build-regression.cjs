@@ -5,18 +5,25 @@ const { setTimeout: delay } = require('node:timers/promises');
 const vscode = require('vscode');
 const uv4 = require('../out/src/uv4');
 const { WorkbenchViews } = require('../out/src/workbenchViews');
+const { BuildReportPanel } = require('../out/src/reportPanel');
+const { FlashPanel } = require('../out/src/flashPanel');
+const { mirrorArtifacts, mirroredElfPath } = require('../out/src/outputMirror');
+const { readFirmware } = require('../out/src/artifacts');
+const { readProjectSnapshot } = require('../out/src/projectFiles');
 
 const acceptAction = 'Keep This Compiler';
 const compilerFolder = 'Observed Compiler 6.22';
 const descriptor = '<pCCUsed>6220000::V6.22::Observed Compiler 6.22</pCCUsed><uAC6>1</uAC6>';
-const targetXml = (name, source) =>
+const targetXml = (name, source, { directory = '.\\Objects\\', output = name, listing } = {}) =>
     `<Target><TargetName>${name}</TargetName><ToolsetNumber>0x4</ToolsetNumber><ToolsetName>ARM-ADS</ToolsetName>` +
-    `<TargetOption><TargetCommonOption><OutputDirectory>.\\Objects\\</OutputDirectory><OutputName>${name}</OutputName>` +
+    `<TargetOption><TargetCommonOption><OutputDirectory>${directory}</OutputDirectory><OutputName>${output}</OutputName>` +
+    (listing ? `<ListingPath>${listing}</ListingPath>` : '') +
     `<CreateExecutable>1</CreateExecutable></TargetCommonOption><TargetArmAds/></TargetOption>` +
     `<Groups><Group><GroupName>App</GroupName><Files><File><FileName>${source}</FileName>` +
     `<FileType>1</FileType><FilePath>.\\${source}</FilePath></File></Files></Group></Groups></Target>`;
-const projectXml = '<?xml version="1.0" encoding="UTF-8"?>\r\n<Project><!-- keep this comment --><Targets>\r\n' +
-    targetXml('Debug', 'debug.c') + '\r\n' + targetXml('Release', 'release.c') + '\r\n</Targets></Project>\r\n';
+const projectWithTargets = (...targets) => '<?xml version="1.0" encoding="UTF-8"?>\r\n<Project><!-- keep this comment --><Targets>\r\n' +
+    targets.join('\r\n') + '\r\n</Targets></Project>\r\n';
+const projectXml = projectWithTargets(targetXml('Debug', 'debug.c'), targetXml('Release', 'release.c'));
 const localOptionsXml = '<ProjectOpt><Target><TargetName>Debug</TargetName><TargetOption>' +
     '<OPTTT><BeepAtEnd>0</BeepAtEnd></OPTTT></TargetOption></Target></ProjectOpt>\r\n';
 const optionsXml = localOptionsXml.replace('<OPTTT>', '<OPTFL><IsCurrentTarget>1</IsCurrentTarget></OPTFL><OPTTT>');
@@ -55,6 +62,30 @@ async function run() {
         await fs.writeFile(project, projectXml);
         await fs.writeFile(options, name === 'Stale Target' ? localOptionsXml : optionsXml);
     }
+    for (const [name, shared] of [['Existing Report', false], ['Shared Report', true]]) {
+        const project = path.join(workspace, `${name}.uvprojx`);
+        const directory = `Objects\\${name}\\`;
+        const options = path.join(workspace, `${name}.uvoptx`);
+        const image = path.join(workspace, directory, 'Debug.axf');
+        const listing = path.join(workspace, directory, 'Debug.map');
+        const release = shared ? { directory: 'Objects\\Release\\', output: 'Debug', listing: directory } : { directory };
+        const xml = projectWithTargets(targetXml('Debug', 'debug.c', { directory }), targetXml('Release', 'release.c', release));
+        await fs.mkdir(path.dirname(image), { recursive: true });
+        await fs.writeFile(project, xml);
+        await fs.writeFile(options, optionsXml);
+        const elf = Buffer.alloc(88);
+        elf.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]);
+        elf.writeUInt16LE(2, 16);
+        elf.writeUInt16LE(40, 18);
+        elf.writeUInt32LE(1, 20);
+        await fs.writeFile(image, elf);
+        await fs.writeFile(listing, 'Image component sizes\n  90 0 10 4 12 0 main.o\n  90 0 10 4 12 0 Grand Totals\n');
+        const snapshot = await readProjectSnapshot(project);
+        const target = snapshot.project.targets[0];
+        assert.deepEqual((await mirrorArtifacts(snapshot.project, target, [image, listing], await readFirmware(image))).failures, []);
+        fixtures.set(name, { name, project, options, listing, image, output: directory + 'Debug.axf',
+            elf: mirroredElfPath(snapshot.project, target) });
+    }
     for (const file of [executable, path.join(compilerBin, 'armclang.exe'),
         path.join(installation, 'ARM', 'Decoy Compiler 6.22', 'bin', 'armclang.exe')]) {
         await fs.mkdir(path.dirname(file), { recursive: true });
@@ -69,6 +100,7 @@ async function run() {
 
     const originalRun = uv4.runUv4;
     const originalUpdate = WorkbenchViews.prototype.update;
+    const originalFlashUpdate = FlashPanel.prototype.update;
     const notifications = ['showInformationMessage', 'showWarningMessage']
         .map(key => [key, vscode.window[key]]);
     const trustDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'isTrusted');
@@ -78,6 +110,7 @@ async function run() {
     let trusted = true;
     let workbench;
     let expected;
+    let flashState;
     const state = () => workbench?.state();
     const commands = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
     const select = async name => {
@@ -87,9 +120,9 @@ async function run() {
             !state().busy, `${name} should be the active, idle project`);
         return fixture;
     };
-    const build = async (fixture, action = 'build', noOp = false) => {
+    const build = async (fixture, action = 'build', noOp = false, duringBuild) => {
         const flag = action === 'rebuild' ? '-r' : '-b';
-        expected = { fixture, action, noOp, flag };
+        expected = { fixture, action, noOp, flag, duringBuild };
         const start = invocations.length;
         assert.equal(await complete(commands(action), `${action} should complete before the advisory is answered`), true);
         assert.deepEqual(invocations.slice(start), [[executable, action, fixture.project, 'Debug', flag]],
@@ -147,6 +180,10 @@ async function run() {
             workbench = this;
             return originalUpdate.apply(this, args);
         };
+        FlashPanel.prototype.update = function (...args) {
+            flashState = this.readState();
+            return originalFlashUpdate.apply(this, args);
+        };
         for (const [key, original] of notifications) {
             vscode.window[key] = (message, ...actions) => {
                 if (!actions.includes(acceptAction)) return original.call(vscode.window, message, ...actions);
@@ -160,6 +197,7 @@ async function run() {
                 [executable, expected.action, expected.fixture.project, 'Debug', expected.flag]);
             await beforeSpawn();
             signal.throwIfAborted();
+            await expected.duringBuild?.();
             if (expected.fixture.name === 'Native Options Rewrite') {
                 await fs.writeFile(expected.fixture.options, rewrittenOptionsXml(++nativeOptionsSaves));
             }
@@ -167,7 +205,7 @@ async function run() {
                 `*** Using Compiler 'V6.22', folder: '${compilerBin}'`,
                 `Build target '${target}'`,
                 ...(expected.noOp ? [] : ['compiling debug.c...', 'linking...']),
-                '".\\Objects\\Debug.axf" - 0 Error(s), 0 Warning(s).',
+                `"${expected.fixture.output ?? '.\\Objects\\Debug.axf'}" - 0 Error(s), 0 Warning(s).`,
                 'Build Time Elapsed:  00:00:01'
             ].join('\r\n') + '\r\n';
             onOutput?.(output);
@@ -180,6 +218,37 @@ async function run() {
         await commands('discover');
         await commands('detectInstallation');
         await waitFor(() => state()?.installation === executable, 'the fixture UV4 installation should be selected');
+        const reportAfterBuild = async () => {
+            const show = BuildReportPanel.prototype.show;
+            let report;
+            try {
+                BuildReportPanel.prototype.show = async function () { report = (await this.provider()).data; };
+                await commands('buildReport');
+            } finally {
+                BuildReportPanel.prototype.show = show;
+            }
+            return report;
+        };
+        const existing = await select('Existing Report');
+        await commands('flashDebug');
+        const before = await readFirmware(existing.elf);
+        assert(before);
+        await build(existing, 'build', true);
+        const previousLink = await reportAfterBuild();
+        assert.equal(previousLink.memory?.source, existing.listing, 'an unchanged native MAP remains available in a fresh host');
+        assert.deepEqual(previousLink.memory.regions.map(({ used }) => used), [104, 16]);
+        assert.equal(previousLink.memory.regions[0].delta, undefined, 'the no-op does not record a new link comparison');
+        assert.equal(flashState.flash.firmware?.path, existing.elf);
+        assert.equal(flashState.flash.firmware.provenance, 'unknown', 'a matching ELF remains available without claiming a new build');
+        assert.deepEqual(await readFirmware(existing.elf), before, 'the no-op does not rewrite an existing ELF');
+        await build(existing);
+        assert.equal((await reportAfterBuild()).memory, undefined, 'a reported link cannot borrow an unchanged MAP');
+        const shared = await select('Shared Report');
+        await build(shared, 'build', true);
+        assert.equal((await reportAfterBuild()).memory, undefined, 'an unverified MAP shared with another target stays hidden');
+        await select('Existing Report');
+        await build(existing, 'build', true, () => fs.appendFile(existing.listing, '\nExternal update'));
+        assert.equal((await reportAfterBuild()).memory, undefined, 'a MAP rewritten during a no-op was not produced by this build');
 
         await accept('Accept');
         await accept('Native Options Rewrite', rewrittenOptionsXml(2));
@@ -256,6 +325,7 @@ async function run() {
         for (const [key, original] of notifications) vscode.window[key] = original;
         uv4.runUv4 = originalRun;
         WorkbenchViews.prototype.update = originalUpdate;
+        FlashPanel.prototype.update = originalFlashUpdate;
         if (trustDescriptor) Object.defineProperty(vscode.workspace, 'isTrusted', trustDescriptor);
         else delete vscode.workspace.isTrusted;
     }

@@ -269,7 +269,7 @@ async function workspaceFixture(t) {
         publishReport() {},
         publishWorkspaceDiagnostics(entries) { diagnostics.push(...entries); },
         async readBuildArtifacts() { return []; },
-        async publishBuildArtifacts() { return new Set(); },
+        async publishBuildArtifacts() { return { paths: new Set() }; },
         async captureReportMemory() {},
         recordBuildHistory(attempt) { attempts.push(attempt); }
     };
@@ -396,7 +396,7 @@ test('workspace builds publish each project artifacts before shared native outpu
         assert.equal(images.confirmed, true);
         assert.equal(images.after.path, output);
         published.push([path.basename(snapshot.project.path), await fs.readFile(output, 'utf8')]);
-        return new Set([keilPathKey(output)]);
+        return { paths: new Set([keilPathKey(output)]) };
     };
 
     assert.equal(await operations.buildWorkspace('build'), true);
@@ -425,9 +425,9 @@ test('workspace builds compare spawn-time artifacts and capture only verified li
     host.readBuildArtifacts = async () => Promise.all([readFirmware(output), readFirmware(map)]);
     host.publishBuildArtifacts = async (_snapshot, _target, images) => {
         actualBaseline = [images.before, images.beforeArtifacts];
-        return verified;
+        return { paths: verified };
     };
-    host.captureReportMemory = async (_project, _target, paths) => paths === verified ? memory : undefined;
+    host.captureReportMemory = async (_project, _target, { paths }) => paths === verified ? memory : undefined;
 
     assert.equal(await operations.buildWorkspace('build'), true);
     assert.deepEqual(actualBaseline, [expectedBaseline[0], expectedBaseline]);
@@ -451,7 +451,7 @@ test('workspace build does not publish a confirmed image after an abort', async 
     const published = [];
     host.publishBuildArtifacts = async (_snapshot, _target, images) => {
         published.push(images.confirmed);
-        return new Set();
+        return { paths: new Set() };
     };
 
     await operations.buildWorkspace('build');
@@ -869,6 +869,27 @@ test('a file explicitly included in an excluded group remains compilable and exp
     assert.equal(input.target.groups[0].files[0].excluded, undefined);
     assert.equal(planSingleFileCompile(input).supported, true);
     assert.deepEqual(compileCommandsForTarget(input).map(record => record.file), [input.sourcePath]);
+});
+
+test('an earlier excluded source entry does not shadow the included entry in editor and build settings', async () => {
+    const { parseKeilProject } = require('../out/src/KeilProjectDocument');
+    const { sourceProjection } = require('../out/src/intellisense');
+    const input = armInput();
+    const group = (name, included, macro) => `<Group><GroupName>${name}</GroupName><GroupOption>
+      <CommonProperty><IncludeInBuild>${included}</IncludeInBuild></CommonProperty>
+      <GroupArmAds><Cads><VariousControls><Define>${macro}</Define></VariousControls></Cads></GroupArmAds>
+      </GroupOption><Files><File><FilePath>main.c</FilePath></File></Files></Group>`;
+    input.target = (await parseKeilProject(input.projectPath, `<Project><Targets><Target><TargetName>Debug</TargetName><uAC6>1</uAC6>
+      <TargetOption><TargetArmAds><ArmAdsMisc><AdsCpuType>Cortex-M4</AdsCpuType></ArmAdsMisc></TargetArmAds></TargetOption>
+      <Groups>${group('Unused', 0, 'WRONG')}${group('Active', 1, 'RIGHT')}</Groups></Target></Targets></Project>`)).targets[0];
+    const projection = sourceProjection(path.dirname(input.projectPath), input.target, input.sourcePath);
+    assert.equal(projection.group.name, 'Active');
+    assert(projection.configuration.defines.includes('RIGHT'));
+    assert(!projection.configuration.defines.includes('WRONG'));
+    const commands = compileCommandsForTarget(input);
+    assert.deepEqual(commands.map(command => command.file), [input.sourcePath]);
+    assert(commands[0].arguments.includes('-DRIGHT'));
+    assert(!commands[0].arguments.includes('-DWRONG'));
 });
 
 test('maps native AC6 compiler switches with group and file inheritance', async () => {
