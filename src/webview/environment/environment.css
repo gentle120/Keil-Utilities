@@ -60,3 +60,8 @@ body.ku-environment { margin: 0; padding: 0; color: var(--vscode-foreground); ba
 .ku-env-source { margin-top: 1px; font-size: 11px; color: var(--vscode-descriptionForeground); opacity: .8; }
 .ku-env-actions { display: flex; gap: 6px; }
 .ku-env-actions .codicon { font-size: 12px; }
+
+@media (max-width: 580px) {
+    .ku-env-row { grid-template-columns: 14px minmax(0, 1fr); }
+    .ku-env-actions { grid-column: 2; flex-wrap: wrap; }
+}

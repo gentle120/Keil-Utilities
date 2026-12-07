@@ -71,6 +71,12 @@ npm install
 Keil 输出为 `.axf` 时，插件从其 ELF 内容准备独立副本。默认在复位后暂停，
 也可通过 `keilUtility.debug.runToEntryPoint` 指定启动后运行到的函数。
 
+「环境与工具」会检查 µVision、OpenOCD、pyOCD 和 J-Link Commander。
+缺少烧录工具时，可从该面板或烧录页安装 OpenOCD（Windows x64），
+或用已有的 Python 3.9+ 在插件专用环境中安装 pyOCD。
+J-Link 打开 SEGGER 官方安装包页面，由用户接受条款并运行安装器。
+已有工具可继续手动指定路径。安装工具不会自动烧录。
+
 ## 命令与快捷键
 
 | 操作 | 快捷键 |

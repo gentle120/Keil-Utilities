@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
+import { flashToolInstallLabel } from '../../shared/flash-tool-text.js';
 import { panelText } from '../../shared/panel-text.js';
 import { kv } from '../../shared/widgets.js';
 import { backendLabel, FlashPage } from '../flash-page.js';
@@ -11,6 +12,7 @@ export class FlashConnectionOptions extends FlashPage {
         const view = this.view;
         if (!view) return html``;
         const { connection, probe } = view;
+        const install = connection.toolInstall;
         const backends = connection.backends ?? [];
         const details = [...connection.rows, ...(connection.profileRows ?? [])];
         if (connection.targetConfigSuggested && connection.chip) {
@@ -40,14 +42,17 @@ export class FlashConnectionOptions extends FlashPage {
                         ${probe.scanning ? panelText('probeScanning') : probe.error}
                     </p>
                 ` : nothing}
+                ${this.usbProbeHint(probe, true)}
             </section>
             <div class="ku-workbench-section">
                 ${[...rows.values()].map(({ label, value }) => kv(label, value))}
                 <div class="ku-actions">
+                    ${this.installFlashToolButton()}
                     ${this.button(panelText('flashSettings'), 'configureFlash', false,
                         !this.canEdit, view.operation?.label ?? connection.reason)}
                     ${this.button(panelText('toolSettings'), 'flashToolSettings')}
                 </div>
+                ${install?.installing ? this.progress(flashToolInstallLabel(install.backend, true)) : nothing}
             </div>
         `;
     }

@@ -74,3 +74,76 @@ test('the inventory resolves and queries J-Link Commander on PATH without a conf
         { id: '123456789', name: 'J-Link', backend: 'jlink' }
     ]);
 });
+
+test('passive USB inventory groups composite interfaces under their physical probe', () => {
+    const { parseUsbProbePresence } = require('../out/src/features/usbProbePresence');
+    const dap = 'USB\\VID_CAFE&PID_0001\\DAP_A01';
+    const dapInterface = 'USB\\VID_CAFE&PID_0001&MI_00\\7&ABCDE&0&0000';
+    assert.deepEqual(parseUsbProbePresence(JSON.stringify([
+        { instanceId: dap, capabilities: 16, name: 'USB Composite Device' },
+        { instanceId: dapInterface, parent: dap, name: 'CMSIS-DAP v2' },
+        { instanceId: 'HID\\VID_CAFE&PID_0001&MI_00\\7&ABCDE&0&0000', parent: dapInterface, name: 'CMSIS-DAP v2' },
+        { instanceId: 'USB\\VID_0483&PID_374B\\002500074741500420383733', capabilities: 16 },
+        { instanceId: 'USB\\VID_1366&PID_0101\\00059400001', capabilities: 16 },
+        { instanceId: 'USB\\VID_0483&PID_DF11\\000000000000', name: 'STM32 BOOTLOADER' },
+        { instanceId: 'USB\\VID_0483&PID_374D\\DFU', name: 'ST-LINK V3 DFU' },
+        { instanceId: 'ROOT\\VIRTUAL\\0001', name: 'CMSIS-DAP' }
+    ])), [
+        { adapter: 'cmsis-dap', name: 'CMSIS-DAP v2', serial: 'DAP_A01' },
+        { adapter: 'stlink', name: 'ST-Link', serial: '002500074741500420383733' },
+        { adapter: 'jlink', name: 'J-Link', serial: '59400001' }
+    ]);
+});
+
+test('passive USB inventory does not offer a location ID, interface ID, or legacy encoded ST-Link serial', () => {
+    const { parseUsbProbePresence } = require('../out/src/features/usbProbePresence');
+    assert.deepEqual(parseUsbProbePresence(JSON.stringify([
+        { instanceId: 'USB\\VID_0D28&PID_0204\\3&11583659&0&2', capabilities: 16 },
+        { instanceId: 'USB\\VID_0483&PID_3748\\OLDSTLINK01', capabilities: 16, description: 'ST-LINK/V2' },
+        { instanceId: 'USB\\VID_1366&PID_0101&MI_00\\123456', capabilities: 16 },
+        { instanceId: 'USB\\VID_2E8A&PID_000C\\PICO-A01' }
+    ])), [
+        { adapter: 'cmsis-dap', name: 'CMSIS-DAP' },
+        { adapter: 'stlink', name: 'ST-LINK/V2' },
+        { adapter: 'cmsis-dap', name: 'CMSIS-DAP' }
+    ]);
+});
+
+test('passive USB inventory withholds duplicated and deprecated J-Link serials', () => {
+    const { parseUsbProbePresence } = require('../out/src/features/usbProbePresence');
+    assert.deepEqual(parseUsbProbePresence(JSON.stringify([
+        { instanceId: 'USB\\VID_1366&PID_0101\\00059400001', capabilities: 16 },
+        { instanceId: 'USB\\VID_1366&PID_1059\\59400001', capabilities: 16 },
+        { instanceId: 'USB\\VID_1366&PID_0102\\123456', capabilities: 16 },
+        { instanceId: 'USB\\VID_1366&PID_1008\\DAP000001', capabilities: 16, name: 'J-Link CMSIS-DAP' }
+    ])), [
+        { adapter: 'jlink', name: 'J-Link' },
+        { adapter: 'jlink', name: 'J-Link' },
+        { adapter: 'jlink', name: 'J-Link' },
+        { adapter: 'cmsis-dap', name: 'J-Link CMSIS-DAP', serial: 'DAP000001' }
+    ]);
+});
+
+test('passive USB inventory distinguishes an empty snapshot from a failed or malformed query', async t => {
+    const { parseUsbProbePresence, scanUsbProbePresence } = require('../out/src/features/usbProbePresence');
+    assert.deepEqual(parseUsbProbePresence('[]\n'), []);
+    for (const response of ['', 'null', '{}', '[null]', '[{}]']) {
+        assert.throws(() => parseUsbProbePresence(response));
+    }
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(scanUsbProbePresence(controller.signal), { name: 'AbortError' });
+    if (process.platform !== 'win32') {
+        t.mock.method(childProcess, 'execFile', () => assert.fail('must not start a tool on unsupported hosts'));
+        await assert.rejects(scanUsbProbePresence(), /Windows/);
+        return;
+    }
+    const failed = new Error('PnP query failed');
+    const processMock = t.mock.method(childProcess, 'execFile', (executable, _args, options, callback) => {
+        assert.equal(path.basename(executable).toLowerCase(), 'powershell.exe');
+        assert.ok(options.timeout > 0 && options.maxBuffer > 0 && options.windowsHide);
+        queueMicrotask(() => callback(failed, '[]', ''));
+    });
+    await assert.rejects(scanUsbProbePresence(), failed);
+    assert.equal(processMock.mock.callCount(), 1);
+});

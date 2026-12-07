@@ -205,7 +205,8 @@ export async function resolveNativeFlashExecutable(backend: 'openocd' | 'jlink',
             ]
             : [
                 ...folders(join(programFiles, 'SEGGER'), /^JLink/i),
-                ...folders(join(programFilesX86, 'SEGGER'), /^JLink/i)
+                ...folders(join(programFilesX86, 'SEGGER'), /^JLink/i),
+                ...folders(environment.USERPROFILE && join(environment.USERPROFILE, 'SEGGER'), /^JLink/i)
             ];
         for (const directory of candidates) {
             const candidate = backend === 'openocd' ? join(directory, 'bin', 'openocd.exe') : join(directory, 'JLink.exe');

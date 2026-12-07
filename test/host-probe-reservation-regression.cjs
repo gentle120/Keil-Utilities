@@ -6,6 +6,8 @@ const artifacts = require('../out/src/artifacts');
 const chipDetection = require('../out/src/chipDetect');
 const flashCommands = require('../out/src/flashCommands');
 const flashConfiguration = require('../out/src/flashConfiguration');
+const usbPresence = require('../out/src/features/usbProbePresence');
+const openOcdInstaller = require('../out/src/features/openOcdInstaller');
 const debuggerModule = require('../out/src/cortexDebug');
 const buildWorkflows = require('../out/src/buildWorkflows');
 const uv4 = require('../out/src/uv4');
@@ -62,6 +64,7 @@ async function run() {
     const originalDetectChip = chipDetection.detectChip;
     const originalScanProbes = flashCommands.scanFlashProbes;
     const originalScanInventory = flashCommands.scanProbeInventory;
+    const originalUsbScan = usbPresence.scanUsbProbePresence;
     const originalPrepareFlash = flashCommands.prepareNativeFlash;
     const originalToolReason = flashConfiguration.nativeFlashToolReason;
     const originalSelectFlash = flashConfiguration.selectNativeFlashProfile;
@@ -80,6 +83,9 @@ async function run() {
     const originalReportShow = BuildReportPanel.prototype.show;
     let trusted = previousTrusted;
     let operations;
+    let flashPanel;
+    let usbReads = 0;
+    let attachedUsb = [];
     let dispatch;
     let detectStarted = false;
     let detectOptions;
@@ -140,6 +146,7 @@ async function run() {
                 { backend: 'pyocd', id: 'HOST-STLINK', name: 'Host ST-Link' }
             ];
         };
+        usbPresence.scanUsbProbePresence = async () => { usbReads++; return attachedUsb; };
         flashCommands.prepareNativeFlash = async (profile, image) => {
             if (staleLegacyProfile) {
                 staleLegacyProfile = profile;
@@ -221,6 +228,7 @@ async function run() {
             return { code: 0, signal: null, output: 'compiling debug.c...', cancelled: false, timedOut: false };
         };
         FlashPanel.prototype.update = function () {
+            flashPanel = this;
             operations = this.readState();
             dispatch = this.receive;
             return originalPanelUpdate.call(this);
@@ -280,6 +288,17 @@ async function run() {
             'debug configuration is ready before any build, probe scan or Cortex-Debug installation');
         assert.equal(operations.editorDebug.executable, firmware, 'debug symbols use the Keil output path');
         assert.equal(operations.editorDebug.launchFile, path.join(root, '.vscode', 'launch.json'));
+        attachedUsb = [{ adapter: 'cmsis-dap', name: 'OS CMSIS-DAP', serial: 'OTHER-DAP' }];
+        flashPanel.onProbeVisibility(true);
+        try {
+            await waitForState(() => operations.flash.usbProbes?.some(probe => probe.value === 'usb:cmsis-dap:OTHER-DAP'),
+                'the connected probe arrives without a vendor scan');
+            assert(usbReads > 0);
+            assert.equal(scanAttempts, 0);
+            assert.equal(operations.flash.selectedProbe, undefined, 'passive inventory does not select a probe');
+        } finally {
+            flashPanel.onProbeVisibility(false);
+        }
         assert.equal(await act('configureEditorDebug', 'invalid-backend'), false);
         assert.equal(await act('configureEditorDebug', 'pyocd', operations.revision - 1), false);
         assert.deepEqual(editorConfigurations, [], 'invalid or stale messages never reach the exporter');
@@ -289,6 +308,9 @@ async function run() {
         assert.equal(debugStarts, 0, 'configuration does not start a debugger');
         assert.deepEqual(nativeActions, [], 'configuration does not build or program');
         hasCortexDebug = true;
+        assert.equal(await act('setFlashProbe', 'usb:cmsis-dap:OTHER-DAP'), true);
+        assert.equal(operations.flash.selectedProbe, 'OTHER-DAP');
+        assert.equal(scanAttempts, 1, 'selecting a USB candidate verifies it once with the existing scanner');
 
         const publishPrivateElf = artifacts.ensureElfArtifact;
         try {
@@ -305,6 +327,57 @@ async function run() {
         await fs.writeFile(manualElf, armElfFixture());
         await act('refreshArtifacts');
         await act('setFlashBackend', 'openocd');
+        if (process.arch === 'x64') {
+            const realInstaller = openOcdInstaller.installManagedOpenOcd;
+            const toolReason = flashConfiguration.nativeFlashToolReason;
+            const progress = vscode.window.withProgress;
+            const installed = path.join(tools, 'managed', 'bin', 'openocd.exe');
+            let installs = 0;
+            let progressRequests = 0;
+            const showError = vscode.window.showErrorMessage;
+            const installErrors = [];
+            try {
+                await fs.mkdir(path.dirname(installed), { recursive: true });
+                await fs.writeFile(installed, '');
+                flashConfiguration.nativeFlashToolReason = async (profile, _t, configured) =>
+                    profile.backend === 'openocd' && configured !== installed ? 'not installed' : undefined;
+                openOcdInstaller.installManagedOpenOcd = async (_root, signal) => {
+                    signal.throwIfAborted();
+                    installs++;
+                    return installed;
+                };
+                vscode.window.withProgress = async (options, task) => {
+                    if (!/OpenOCD/.test(options.title ?? '')) return progress(options, task);
+                    progressRequests++;
+                    const cancellation = new vscode.CancellationTokenSource();
+                    try { return await task({ report() {} }, cancellation.token); }
+                    finally { cancellation.dispose(); }
+                };
+                vscode.window.showErrorMessage = async message => { installErrors.push(message); };
+                await configuration.update('openocdPath', path.join(tools, 'missing', 'openocd.exe'), vscode.ConfigurationTarget.Global);
+                await vscode.commands.executeCommand('keilUtility.refresh');
+                const toolTab = vscode.window.tabGroups.all.flatMap(group => group.tabs).find(tab =>
+                    tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('keilUtility.flashDebug'));
+                assert(toolTab);
+                await vscode.commands.executeCommand('keilUtility.flashDebug');
+                await waitForState(() => operations.flash.toolInstall?.backend === 'openocd',
+                    'the missing OpenOCD executable offers online installation');
+                assert.equal(await act('installFlashTool', undefined, operations.revision - 1), false);
+                assert.equal(installs, 0, 'stale UI does not start a download');
+                const result = await act('installFlashTool');
+                assert.equal(result, true, JSON.stringify({ installs, progressRequests, installErrors, revision: operations.revision }));
+                assert.equal(vscode.workspace.getConfiguration('keilUtility').get('openocdPath'), installed);
+                assert.equal(installs, 1);
+                assert.equal(programmed, 0, 'installing a backend does not program the device');
+                await waitForState(() => !operations.flash.toolInstall, 'the install entry clears after readiness is checked again');
+            } finally {
+                openOcdInstaller.installManagedOpenOcd = realInstaller;
+                flashConfiguration.nativeFlashToolReason = toolReason;
+                vscode.window.withProgress = progress;
+                vscode.window.showErrorMessage = showError;
+                await configuration.update('openocdPath', previousOpenOcdPath, vscode.ConfigurationTarget.Global);
+            }
+        }
         await act('scanProbes');
         assert.equal(await act('setFlashProbe', 'HOST-DAP'), true);
         await waitForState(() => operations.flash.canProgram, 'known project ELF can use the suggested OpenOCD cfg');
@@ -772,6 +845,7 @@ async function run() {
         chipDetection.detectChip = originalDetectChip;
         flashCommands.scanFlashProbes = originalScanProbes;
         flashCommands.scanProbeInventory = originalScanInventory;
+        usbPresence.scanUsbProbePresence = originalUsbScan;
         flashCommands.prepareNativeFlash = originalPrepareFlash;
         flashConfiguration.nativeFlashToolReason = originalToolReason;
         flashConfiguration.selectNativeFlashProfile = originalSelectFlash;

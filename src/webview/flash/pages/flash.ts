@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import type { FlashView } from '../../../report/protocol.js';
+import { flashToolInstallLabel } from '../../shared/flash-tool-text.js';
 import { panelText } from '../../shared/panel-text.js';
 import { badge, kv } from '../../shared/widgets.js';
 import { backendLabel, FlashPage, probeLabel } from '../flash-page.js';
@@ -36,6 +37,7 @@ export class FlashFlashPage extends FlashPage {
                     </div>
                     ${view.legacy ? nothing : html`<div class="ku-actions">${this.connectionLink(panelText('advancedConnection'))}</div>`}
                 </div>
+                ${this.usbProbeHint(probe)}
             </section>
         `;
     }
@@ -73,6 +75,9 @@ export class FlashFlashPage extends FlashPage {
 
     private renderRecovery(view: FlashView): TemplateResult | typeof nothing {
         const { connection } = view;
+        if (connection.toolInstall) {
+            return html`${this.installFlashToolButton()}${this.button(panelText('toolSettings'), 'flashToolSettings')}`;
+        }
         if (connection.canProgram || !view.idle || view.operation || !connection.reason) return nothing;
         if (connection.recoveryAction) return this.button(connection.recoveryAction.label, connection.recoveryAction.action);
         if (connection.recovery === 'tool') return this.button(panelText('toolSettings'), 'flashToolSettings', true);
@@ -84,11 +89,14 @@ export class FlashFlashPage extends FlashPage {
 
     private renderOperations(view: FlashView): TemplateResult {
         const { operation, connection, result } = view;
-        const ready = view.idle && connection.canProgram;
+        const install = connection.toolInstall;
+        const installationStatus = install?.installing ? flashToolInstallLabel(install.backend, true) : undefined;
+        const ready = view.idle && connection.canProgram && !installationStatus;
+        const busy = !!(operation || installationStatus);
         const reason = connection.reason ?? view.firmwareIssue ?? panelText(view.project ? 'blockedHint' : 'empty');
         const blockedReason = !ready && !operation ? reason : undefined;
         const failureDetail = !operation && result?.kind === 'failed' && view.detail !== blockedReason ? view.detail : undefined;
-        const status = operation?.label ?? panelText(ready ? 'ready' : 'blocked');
+        const status = operation?.label ?? installationStatus ?? panelText(ready ? 'ready' : 'blocked');
         return html`
             <section class="ku-workbench-section" aria-labelledby="ku-operation-heading">
                 <h2 id="ku-operation-heading" class="ku-workbench-section-title">${panelText('actions')}</h2>
@@ -96,7 +104,7 @@ export class FlashFlashPage extends FlashPage {
                     <div class="ku-flash-operation">
                         <div class="ku-flash-status" role="status" aria-live="polite">
                             <div class="ku-firmware-row">
-                                ${badge(status, operation ? 'busy' : ready ? 'ok' : 'warn')}
+                                ${badge(status, busy ? 'busy' : ready ? 'ok' : 'warn')}
                                 ${!operation && result ? badge(result.label,
                                     result.kind === 'success' ? 'ok' : result.kind === 'failed' ? 'err' : 'muted') : nothing}
                             </div>
@@ -109,7 +117,7 @@ export class FlashFlashPage extends FlashPage {
                             ${operation ? this.button(panelText('stop'), 'stop', false, operation.cancelling, operation.label) : nothing}
                         </div>
                     </div>
-                    ${operation ? this.progress(operation.label) : nothing}
+                    ${busy ? this.progress(status) : nothing}
                 </div>
             </section>
         `;

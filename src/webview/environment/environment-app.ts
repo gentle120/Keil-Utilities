@@ -1,6 +1,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import type { EnvironmentRow, EnvironmentToWebview, EnvironmentView } from '../../report/protocol.js';
+import { flashToolInstallLabel } from '../shared/flash-tool-text.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
 import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
@@ -68,7 +69,7 @@ export class EnvironmentApp extends KuLitElement {
         if (message?.type !== 'data') return;
         this.handshake?.cancel();
         this.view = message.data;
-        if (this.group !== 'overview' && !this.view?.rows?.some(row => groupOf(row) === this.group)) {
+        if (this.group !== 'overview' && !this.view?.checking && !this.view?.rows?.some(row => groupOf(row) === this.group)) {
             this.selectGroup('overview');
         }
         this.loaded = true;
@@ -91,6 +92,7 @@ export class EnvironmentApp extends KuLitElement {
     private renderRow(row: EnvironmentRow): TemplateResult {
         const detail = [row.version, row.path, row.detail].filter(Boolean).join(' · ');
         const tone = row.status === 'ready' ? 'ok' : row.status === 'missing' ? 'warn' : row.status === 'error' ? 'err' : 'muted';
+        const { installBackend, installing } = row;
         return html`
             <div class="ku-env-row">
                 <span class="ku-env-dot ku-env-${row.status}" aria-hidden="true"></span>
@@ -103,6 +105,13 @@ export class EnvironmentApp extends KuLitElement {
                     ${row.source ? html`<div class="ku-env-source">${row.source}</div>` : nothing}
                 </div>
                 <div class="ku-env-actions">
+                    ${installBackend ? html`
+                        <button type="button" class="ku-button ku-button-primary ku-button-small" ?disabled=${installing}
+                            @click=${() => this.postCommand('install', { backend: installBackend })}>
+                            <span class="codicon ${installing ? 'codicon-loading codicon-modifier-spin' : 'codicon-cloud-download'}" aria-hidden="true"></span>
+                            ${flashToolInstallLabel(installBackend, installing)}
+                        </button>
+                    ` : nothing}
                     ${row.path ? html`
                         <button type="button" class="ku-button ku-button-small"
                             @click=${() => this.postCommand('open', { path: row.path })}>
@@ -124,6 +133,7 @@ export class EnvironmentApp extends KuLitElement {
         const rows = this.view?.rows ?? [];
         const ready = rows.filter(row => row.status === 'ready').length;
         const groups = GROUP_ORDER.filter(group => rows.some(row => groupOf(row) === group));
+        const activeGroup = this.group !== 'overview' && groups.includes(this.group) ? this.group : 'overview';
         const pages: NavItem[] = [
             { id: 'overview', label: panelText('group-overview') },
             ...groups.map(group => {
@@ -149,7 +159,7 @@ export class EnvironmentApp extends KuLitElement {
             `
         });
         const body = !rows.length
-            ? emptyState(this.initError ?? (this.loaded ? panelText('empty') : panelText('loading')))
+            ? emptyState(this.initError ?? (this.loaded && !this.view?.checking ? panelText('empty') : panelText('loading')))
             : visible.length
                 ? html`
                     <section class="ku-env-card">
@@ -161,10 +171,10 @@ export class EnvironmentApp extends KuLitElement {
         return html`
             <ku-app-shell inline workbench .content=${html`
                 ${header}
-                <ku-page-tabs navLabel=${panelText('navLabel')} .pages=${pages} active=${this.group}
+                <ku-page-tabs navLabel=${panelText('navLabel')} .pages=${pages} active=${activeGroup}
                     @nav-select=${(event: CustomEvent<{ id: string }>) => this.selectGroup(event.detail.id)}
                 ></ku-page-tabs>
-                ${pagePanel(body, this.group)}
+                ${pagePanel(body, activeGroup)}
             `}></ku-app-shell>
         `;
     }

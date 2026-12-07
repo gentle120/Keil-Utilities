@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { isAbsolute } from 'node:path';
 import type { EnvironmentDiagnostic } from './environmentDiagnostics';
-import type { EnvironmentRow, EnvironmentView } from './report/protocol';
+import type { EnvironmentRow, EnvironmentView, InstallableFlashBackend } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
@@ -24,19 +24,30 @@ const FLASH_TOOL_SETTINGS = new Map([
 ]);
 const FLASH_TOOL_SETTING_QUERIES = new Set(FLASH_TOOL_SETTINGS.values());
 
+interface EnvironmentPanelState {
+    data: EnvironmentView;
+    staleKey?: string;
+}
+
 export class EnvironmentPanel {
     static readonly viewType = 'keilUtility.environment';
     private panel?: vscode.WebviewPanel;
     private ready = false;
+    private lastPost?: string;
+    private lastAutomaticKey?: string;
+    private automaticCheck?: Promise<void>;
+    private manualCheck?: Promise<void>;
 
     constructor(private readonly extensionUri: vscode.Uri,
-        private readonly provider: () => EnvironmentView | undefined,
-        private readonly recheck: () => Promise<void>) { }
+        private readonly provider: () => EnvironmentPanelState,
+        private readonly recheck: () => Promise<void>,
+        private readonly autoRecheck: () => Promise<void>,
+        private readonly installTool?: (backend: InstallableFlashBackend) => Promise<boolean>) { }
 
     show(): void {
         if (this.panel) {
             this.panel.reveal();
-            this.post();
+            this.refresh();
             return;
         }
         const zh = vscode.env.language.toLowerCase().startsWith('zh');
@@ -62,18 +73,28 @@ export class EnvironmentPanel {
             const type = (message as { type?: string })?.type;
             if (type === 'ready') {
                 this.ready = true;
-                this.post();
+                this.lastPost = undefined;
+                this.refresh();
                 return;
             }
             if (type === 'refresh') {
-                try {
-                    await this.recheck();
-                } catch (error) {
+                this.manualCheck ??= Promise.resolve().then(() => this.recheck()).catch(error => {
                     void vscode.window.showErrorMessage(zh
                         ? `环境刷新失败：${String(error)}`
                         : `Environment refresh failed: ${String(error)}`);
-                } finally {
-                    this.post();
+                }).finally(() => {
+                    this.manualCheck = undefined;
+                    this.refresh();
+                });
+                this.refresh();
+                await this.manualCheck;
+                return;
+            }
+            if (type === 'install' && panel.visible && this.ready) {
+                const { backend } = message as { backend?: unknown };
+                if ((backend === 'openocd' || backend === 'pyocd' || backend === 'jlink') &&
+                    this.provider().data.rows.some(row => row.installBackend === backend && !row.installing)) {
+                    await this.installTool?.(backend);
                 }
                 return;
             }
@@ -81,7 +102,7 @@ export class EnvironmentPanel {
                 const command = (message as { command?: unknown }).command;
                 if (typeof command !== 'string') return;
                 const flashSetting = FLASH_TOOL_SETTING_QUERIES.has(command) &&
-                    this.provider()?.rows.some(row => row.action === command);
+                    this.provider().data.rows.some(row => row.action === command);
                 if (!flashSetting && !COMMANDS.has(command)) return;
                 try {
                     if (flashSetting) await vscode.commands.executeCommand('workbench.action.openSettings', command);
@@ -89,13 +110,13 @@ export class EnvironmentPanel {
                 } catch {
                     // A failed command must not reject the webview message handler.
                 }
-                this.post();
+                this.refresh();
                 return;
             }
             if (type === 'open') {
                 const path = (message as { path?: unknown }).path;
                 if (typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
-                    this.provider()?.rows.some(row => row.path === path)) {
+                    this.provider().data.rows.some(row => row.path === path)) {
                     try {
                         await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
                     } catch (error) {
@@ -103,25 +124,48 @@ export class EnvironmentPanel {
                             ? `无法打开该路径：${String(error)}`
                             : `Could not open the path: ${String(error)}`);
                     } finally {
-                        this.post();
+                        this.refresh();
                     }
                 }
             }
         });
+        panel.onDidChangeViewState(() => {
+            if (panel.visible) this.refresh();
+            else this.lastAutomaticKey = undefined;
+        });
         panel.onDidDispose(() => {
             this.panel = undefined;
             this.ready = false;
+            this.lastPost = undefined;
+            this.lastAutomaticKey = undefined;
         });
+        this.refresh();
     }
 
     refresh(): void {
-        this.post();
-    }
-
-    private post(): void {
-        if (!this.panel || !this.ready) return;
-        const data = this.provider();
-        if (data) void this.panel.webview.postMessage({ type: 'data', data });
+        if (!this.panel?.visible) return;
+        const { data, staleKey } = this.provider();
+        if (staleKey !== undefined && staleKey !== this.lastAutomaticKey && !this.automaticCheck && !this.manualCheck) {
+            this.automaticCheck = Promise.resolve().then(async () => {
+                if (!this.panel?.visible || this.manualCheck) return;
+                const key = this.provider().staleKey;
+                if (key === undefined || key === this.lastAutomaticKey) return;
+                this.lastAutomaticKey = key;
+                await this.autoRecheck();
+            }).catch(() => {
+                // A background failure can be retried on a new state or via Check again.
+            }).finally(() => {
+                this.automaticCheck = undefined;
+                this.refresh();
+            });
+        }
+        if (!this.ready) return;
+        const view: EnvironmentView = !data.rows.length && (this.automaticCheck || this.manualCheck)
+            ? { ...data, checking: true } : data;
+        const serialized = JSON.stringify(view);
+        if (this.lastPost === serialized) return;
+        this.lastPost = serialized;
+        void this.panel.webview.postMessage({ type: 'data', data: view });
     }
 
     private uri(webview: vscode.Webview, path: string): vscode.Uri {

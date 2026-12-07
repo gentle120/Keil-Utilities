@@ -4,7 +4,7 @@
  * share one set of shapes without pulling in a webview implementation.
  */
 import type { FlashProbe, FlashProfile } from './flashProbes';
-import type { FlashConnectionView, FlashDebugConfigurationView, FlashDetectorView } from './report/protocol';
+import type { FlashConnectionView, FlashDebugConfigurationView, FlashDetectorView, FlashProbePanelView } from './report/protocol';
 import type { Language } from './strings';
 
 export type PanelAction =
@@ -70,8 +70,10 @@ export interface BuildFlashState {
         canProgram: boolean;
         canBuildAndProgram: boolean;
         canConfigure: boolean;
+        toolInstall?: FlashConnectionView['toolInstall'];
         canScanProbes?: boolean;
         probes?: (FlashProbe & { ambiguous: boolean })[];
+        usbProbes?: FlashProbePanelView['usbProbes'];
         probeNote?: string;
         probeScanning: boolean;
         probeScanError?: string;

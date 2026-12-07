@@ -162,6 +162,8 @@ export type WebviewToHost =
 
 /* Environment panel ---------------------------------------------------- */
 
+export type InstallableFlashBackend = 'openocd' | 'pyocd' | 'jlink';
+
 export interface EnvironmentRow {
     id: string;
     label: string;
@@ -172,11 +174,14 @@ export interface EnvironmentRow {
     version?: string;
     detail?: string;
     action?: string;
+    installBackend?: InstallableFlashBackend;
+    installing?: boolean;
 }
 
 export interface EnvironmentView {
     language: 'zh-cn' | 'en';
     installation?: string;
+    checking?: boolean;
     rows: EnvironmentRow[];
 }
 
@@ -186,6 +191,7 @@ export type EnvironmentToHost =
     | { type: 'ready' }
     | { type: 'refresh' }
     | { type: 'command'; command: string }
+    | { type: 'install'; backend: InstallableFlashBackend }
     | { type: 'open'; path: string };
 
 /* Flash & debug panel -------------------------------------------------- */
@@ -207,6 +213,7 @@ export interface FlashConnectionView {
     reason?: string;
     recovery?: 'probe' | 'configuration' | 'tool';
     recoveryAction?: { action: 'openKeil' | 'configureInstallation'; label: string };
+    toolInstall?: { backend: InstallableFlashBackend; installing: boolean };
     targetConfigSuggested?: boolean;
     canConfigure: boolean;
     canProgram: boolean;
@@ -239,6 +246,7 @@ export interface FlashProbeView {
 export interface FlashProbePanelView {
     scanning: boolean;
     probes: FlashProbeView[];
+    usbProbes?: { name: string; serial?: string; value?: string }[];
     selected?: string;
     canScan: boolean;
     error?: string;
@@ -277,5 +285,6 @@ export type FlashToWebview = { type: 'data'; data: FlashView; epoch: string };
 
 export type FlashToHost =
     | { type: 'ready' }
+    | { type: 'page'; id: string }
     | { type: 'action'; action: string; revision: number; value?: string };
 

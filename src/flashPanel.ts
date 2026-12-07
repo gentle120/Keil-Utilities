@@ -23,11 +23,14 @@ export class FlashPanel {
     private panel?: vscode.WebviewPanel;
     private ready = false;
     private epoch = 0;
+    private page = 'workbench';
+    private watchingProbes = false;
 
     constructor(private readonly extensionUri: vscode.Uri,
         private readonly readState: () => BuildFlashState,
         private readonly receive: (message: BuildFlashMessage) => Promise<boolean | undefined>,
-        private readonly onVisible?: () => void) { }
+        private readonly onVisible?: () => void,
+        private readonly onProbeVisibility?: (active: boolean) => void) { }
 
     show(): void {
         this.onVisible?.();
@@ -36,6 +39,7 @@ export class FlashPanel {
             this.post();
             return;
         }
+        this.page = 'workbench';
         const zh = vscode.env.language.toLowerCase().startsWith('zh');
         const title = zh ? 'Keil Utility：烧录与调试' : 'Keil Utility: Flash & Debug';
         const panel = this.panel = vscode.window.createWebviewPanel(FlashPanel.viewType,
@@ -58,6 +62,12 @@ export class FlashPanel {
             if (message?.type === 'ready') {
                 this.ready = true;
                 this.post();
+                this.updateProbeVisibility();
+                return;
+            }
+            if (message?.type === 'page' && this.ready) {
+                this.page = message.id;
+                this.updateProbeVisibility();
                 return;
             }
             if (message?.type === 'action' && message.action === 'openReport') {
@@ -76,9 +86,14 @@ export class FlashPanel {
                 }
             }
         });
+        panel.onDidChangeViewState?.(() => {
+            this.updateProbeVisibility();
+            if (panel.visible) this.post();
+        });
         panel.onDidDispose(() => {
             this.panel = undefined;
             this.ready = false;
+            this.updateProbeVisibility();
         });
     }
 
@@ -129,6 +144,7 @@ export class FlashPanel {
                     flash.recovery?.action === 'configureInstallation') ? { action: flash.recovery.action, label: flash.recovery.label } : undefined,
                 targetConfigSuggested: flash.targetConfigSuggested,
                 canConfigure: flash.canConfigure,
+                toolInstall: flash.toolInstall,
                 canProgram: flash.canProgram,
                 canBuildAndProgram: flash.canBuildAndProgram
             },
@@ -139,6 +155,7 @@ export class FlashPanel {
                 probes: (flash.probes ?? []).map(probe => ({
                     id: probe.id, name: probe.name, ambiguous: probe.ambiguous
                 })),
+                usbProbes: flash.usbProbes,
                 error: flash.probeScanError
             },
             detector: state.detector,
@@ -147,6 +164,13 @@ export class FlashPanel {
             debug: state.editorDebug
         };
         void this.panel.webview.postMessage({ type: 'data', data: view, epoch: this.epoch + '' } satisfies FlashToWebview);
+    }
+
+    private updateProbeVisibility(): void {
+        const active = !!this.panel?.visible && this.ready && (this.page === 'workbench' || this.page === 'connection');
+        if (active === this.watchingProbes) return;
+        this.watchingProbes = active;
+        this.onProbeVisibility?.(active);
     }
 
     private uri(webview: vscode.Webview, path: string): vscode.Uri {

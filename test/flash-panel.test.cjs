@@ -7,6 +7,43 @@ const { createRequire } = require('node:module');
 const { compileFunction } = require('node:vm');
 const test = require('node:test');
 
+function loadFlashPanel(vscode) {
+    const filename = path.resolve(__dirname, '../out/src/flashPanel.js');
+    const localRequire = createRequire(filename);
+    const module = { exports: {} };
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', 'exports'], { filename })(
+        name => name === 'vscode' ? vscode : localRequire(name), module, module.exports
+    );
+    return module.exports.FlashPanel;
+}
+
+test('the Flash panel requests passive probe updates only on visible connection pages', async () => {
+    let receive, changed, dispose;
+    const panel = {
+        visible: true,
+        reveal() {},
+        webview: { cspSource: 'vscode-webview:', asWebviewUri: uri => uri,
+            onDidReceiveMessage: listener => { receive = listener; }, postMessage() {} },
+        onDidChangeViewState: listener => { changed = listener; }, onDidDispose: listener => { dispose = listener; }
+    };
+    const vscode = { env: { language: 'en' }, ViewColumn: { Active: 1 },
+        Uri: { joinPath: (...parts) => path.join(...parts) }, window: { createWebviewPanel: () => panel } };
+    const FlashPanel = loadFlashPanel(vscode);
+    const events = [];
+    const state = { language: 'en', flash: { profile: {}, backends: [] } };
+    new FlashPanel('C:/extension', () => state, async () => {}, undefined, active => events.push(active)).show();
+    await receive({ type: 'ready' });
+    await receive({ type: 'page', id: 'connection' });
+    await receive({ type: 'page', id: 'build' });
+    await receive({ type: 'page', id: 'connection' });
+    panel.visible = false;
+    changed();
+    panel.visible = true;
+    changed();
+    dispose();
+    assert.deepEqual(events, [true, false, true, false, true, false]);
+});
+
 test('flash workbench shows the configured backend target rather than the Keil device', async () => {
     let receiveMessage;
     let view;
@@ -26,12 +63,6 @@ test('flash workbench shows the configured backend target rather than the Keil d
             })
         }
     };
-    const filename = path.resolve(__dirname, '../out/src/flashPanel.js');
-    const localRequire = createRequire(filename);
-    const module = { exports: {} };
-    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module', 'exports'], { filename })(
-        name => name === 'vscode' ? vscode : localRequire(name), module, module.exports
-    );
     const configPath = 'C:\\OpenOCD\\scripts\\target\\stm32f4x.cfg';
     const state = {
         language: 'en', revision: 7, idle: true,
@@ -42,7 +73,7 @@ test('flash workbench shows the configured backend target rather than the Keil d
             canConfigure: true, canProgram: false, canBuildAndProgram: false, probeScanning: false
         }
     };
-    const panel = new module.exports.FlashPanel('C:/extension', () => state, async () => undefined);
+    const panel = new (loadFlashPanel(vscode))('C:/extension', () => state, async () => undefined);
     panel.show();
     await receiveMessage({ type: 'ready' });
 

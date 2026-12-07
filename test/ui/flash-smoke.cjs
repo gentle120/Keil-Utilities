@@ -318,6 +318,63 @@ test('Flash shows the host reason and the applicable connection recovery', async
     assert.equal(await tab('高级连接').getAttribute('aria-selected'), 'true');
 });
 
+test('missing OpenOCD offers a manual install without triggering programming', async t => {
+    const missingTool = {
+        ...projectView,
+        connection: { ...projectView.connection, backend: 'openocd', reason: 'OpenOCD not found.',
+            recovery: 'tool', toolInstall: { backend: 'openocd', installing: false } }
+    };
+    const { page, main, action, switchTo } = await openFlash(t, missingTool, 'en');
+    const install = main.getByRole('button', { name: 'Install OpenOCD' });
+    assert.ok(await install.isEnabled());
+    assert.match(await install.getAttribute('class'), /\bku-button-primary\b/);
+    assert.ok(await action('flashToolSettings').isEnabled());
+    assert.ok(await action('flash').isDisabled());
+    await switchTo('Advanced connection');
+    assert.ok(await install.isEnabled());
+    assert.ok(await action('flashToolSettings').isEnabled());
+    await switchTo('Flash');
+    await install.click();
+    await posted(page, 'installFlashTool', missingTool.revision);
+
+    await update(page, { ...missingTool, revision: 8, connection: {
+        ...missingTool.connection, toolInstall: { backend: 'openocd', installing: true }
+    } });
+    const installing = main.getByRole('button', { name: 'Installing OpenOCD…' });
+    const progress = main.getByRole('progressbar', { name: 'Installing OpenOCD…' });
+    assert.ok(await installing.isDisabled());
+    assert.ok(await progress.isVisible());
+    assert.ok(await action('flashToolSettings').isEnabled());
+    await switchTo('Advanced connection');
+    assert.ok(await installing.isDisabled());
+    assert.ok(await progress.isVisible());
+
+    await update(page, { ...readyView, revision: 9, connection: { ...readyView.connection, backend: 'openocd' } });
+    assert.equal(await action('installFlashTool').count(), 0);
+    await switchTo('Flash');
+    assert.equal(await action('installFlashTool').count(), 0);
+    assert.ok(await action('flash').isEnabled());
+    assert.deepEqual(await page.evaluate(() => window.__posted.filter(message => message.type === 'action')),
+        [{ type: 'action', action: 'installFlashTool', revision: missingTool.revision }]);
+});
+
+test('Flash offers to install pyOCD or open the J-Link download', async t => {
+    const { page, main, action } = await openFlash(t, projectView, 'en');
+    assert.equal(await action('installFlashTool').count(), 0);
+    for (const [backend, label, revision] of [['pyocd', 'Install pyOCD', 8], ['jlink', 'Download J-Link', 9]]) {
+        await update(page, { ...projectView, revision, connection: { ...projectView.connection, backend,
+            reason: `${backend} not found.`, recovery: 'tool', toolInstall: { backend, installing: false } } });
+        await main.getByRole('button', { name: label, exact: true }).click();
+        await posted(page, 'installFlashTool', revision);
+        assert.ok(await action('flashToolSettings').isEnabled());
+        assert.ok(await action('flash').isDisabled());
+    }
+    assert.deepEqual(await page.evaluate(() => window.__posted.filter(message => message.type === 'action')), [
+        { type: 'action', action: 'installFlashTool', revision: 8 },
+        { type: 'action', action: 'installFlashTool', revision: 9 }
+    ]);
+});
+
 test('missing ELF stays blocked without switching to another artifact or recovery', async t => {
     const noElf = '请先编译活动目标，生成 ELF 固件。';
     const { page, main, action, switchTo } = await openFlash(t, {
@@ -339,6 +396,28 @@ test('missing ELF stays blocked without switching to another artifact or recover
     assert.ok(await action('flash').isDisabled());
     await switchTo('编译');
     assert.ok(await action('buildAndProgram').isDisabled());
+});
+
+test('Advanced connection shows passive USB arrivals without submitting any scan action', async t => {
+    const view = {
+        ...projectView, probe: { scanning: false, canScan: true, probes: [] }
+    };
+    const { page } = await openFlash(t, view, 'en');
+    await page.locator('#ku-tab-connection').click();
+    const select = page.locator('#ku-probe-select');
+    assert(await select.isDisabled());
+    const value = 'usb:cmsis-dap:USB123';
+    await update(page, { ...view, probe: { ...view.probe, usbProbes: [
+        { name: 'DAP from Windows', serial: 'USB123', value }, { name: 'ST-Link without a serial' }
+    ] } });
+    assert(await select.isEnabled());
+    await page.getByText('Connected via USB: ST-Link without a serial').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__posted.filter(message => message.type === 'action')), []);
+    assert(await page.evaluate(() => window.__posted.some(message => message.type === 'page' && message.id === 'connection')));
+    await select.selectOption(value);
+    await posted(page, 'setFlashProbe', view.revision, value);
+    await update(page, view);
+    assert(await select.isDisabled());
 });
 
 test('Advanced connection shows each OpenOCD config file once and in order', async t => {

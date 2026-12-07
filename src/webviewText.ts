@@ -82,6 +82,7 @@ const flashZh: Record<string, string> = {
     navLabel: '烧录与调试页面', tabProbe: '芯片识别',
     connection: '烧录连接', backend: '后端', probeLabel: '探针', chooseProbe: '选择探针',
     probeScan: '刷新探针', probeScanning: '正在扫描探针…', probeAmbiguous: '编号不唯一',
+    usbProbePresent: 'USB 已连接：',
     physicalProbe: '物理探针', manualDetectionProbe: '手动选择', probeToolSettings: 'OpenOCD 设置',
     detectionProbesListed: '已列出 {0} 个探针', detectionNoProbes: '未列出探针',
     detectionResult: 'SWD 识别结果', detectionRead: '只读识别（SWD）', detectionReading: '正在读取 SWD 标识…',
@@ -109,6 +110,7 @@ const flashEn: Record<string, string> = {
     navLabel: 'Flash & Debug pages', tabProbe: 'Chip identification',
     connection: 'Programming connection', backend: 'Backend', probeLabel: 'Probe', chooseProbe: 'Select a probe',
     probeScan: 'Refresh probes', probeScanning: 'Scanning probes…', probeAmbiguous: 'Duplicate ID',
+    usbProbePresent: 'Connected via USB:',
     physicalProbe: 'Physical probe', manualDetectionProbe: 'Set manually', probeToolSettings: 'OpenOCD settings',
     detectionProbesListed: 'Probes listed: {0}', detectionNoProbes: 'No probes listed',
     detectionResult: 'SWD identification result', detectionRead: 'Read chip (SWD)', detectionReading: 'Reading SWD identifiers…',
@@ -153,10 +155,22 @@ const environmentEn: Record<string, string> = {
     'init-timeout': 'Panel initialization timed out waiting for extension data. Close and reopen the panel.'
 };
 
+const toolInstallZh = {
+    'toolInstall-openocd': '安装 OpenOCD', 'toolInstall-openocd-busy': '正在安装 OpenOCD…',
+    'toolInstall-pyocd': '安装 pyOCD', 'toolInstall-pyocd-busy': '正在安装 pyOCD…',
+    'toolInstall-jlink': '下载 J-Link', 'toolInstall-jlink-busy': '正在打开 J-Link 下载页…'
+};
+
+const toolInstallEn = {
+    'toolInstall-openocd': 'Install OpenOCD', 'toolInstall-openocd-busy': 'Installing OpenOCD…',
+    'toolInstall-pyocd': 'Install pyOCD', 'toolInstall-pyocd-busy': 'Installing pyOCD…',
+    'toolInstall-jlink': 'Download J-Link', 'toolInstall-jlink-busy': 'Opening the J-Link download page…'
+};
+
 const supplement: Record<WebviewPanelId, { zh: Record<string, string>; en: Record<string, string> }> = {
     report: { zh: reportZh, en: reportEn },
-    flash: { zh: flashZh, en: flashEn },
-    environment: { zh: environmentZh, en: environmentEn }
+    flash: { zh: { ...flashZh, ...toolInstallZh }, en: { ...flashEn, ...toolInstallEn } },
+    environment: { zh: { ...environmentZh, ...toolInstallZh }, en: { ...environmentEn, ...toolInstallEn } }
 };
 
 /**

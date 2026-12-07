@@ -40,6 +40,10 @@ import { FlashGuidance, isPyOcdImage, prepareNativeFlash, preparePyOcdFlash,
     pyOcdTargetId, scanFlashProbes, scanProbeInventory, selectFlashProbe } from '../flashCommands';
 import { flashConnectionDetails, nativeFlashReason, nativeFlashToolReason, selectNativeFlashProfile } from '../flashConfiguration';
 import type { ProbeInventoryEntry } from '../features/probeInventory';
+import { scanUsbProbePresence, type UsbProbePresence } from '../features/usbProbePresence';
+import { canInstallManagedOpenOcd, installManagedOpenOcd } from '../features/openOcdInstaller';
+import { findPyOcdInstallPython, installPyOcd } from '../features/pyOcdInstaller';
+import type { InstallableFlashBackend } from '../report/protocol';
 import { BoundedText } from '../processControl';
 import { StateStore, WorkspaceHandoff } from '../state/stateStore';
 import { asCommandMessage, CommandAction } from '../protocol/commandMessage';
@@ -60,7 +64,8 @@ import { queryArmccCompilerDefines } from '../armccMacros';
 import { isSelectedCompiler } from '../compilerSelection';
 import { decodeKeilXml } from '../keilXml';
 import { assertArmElf, classifyOpenOcdFlashFailure, isNativeProbeSerial, nativeFlashConfigurationIssue,
-    NativeFlashError, NativeFlashExecutionError, openOcdConfigFiles, openOcdFlashCompleted, suggestOpenOcdTargetConfig } from '../nativeFlash';
+    NativeFlashError, NativeFlashExecutionError, openOcdConfigFiles, openOcdFlashCompleted, resolveNativeFlashExecutable,
+    suggestOpenOcdTargetConfig } from '../nativeFlash';
 import type { OpenOcdFlashFailure } from '../nativeFlash';
 import { keilPathKey, KeilProduct, KeilProjectDocument, KeilTarget, parseKeilProject } from '../KeilProjectDocument';
 import { canUseSourceDirectory, chooseProjects, chooseSourceGroup, confirmImportPreview, confirmOperation,
@@ -143,6 +148,11 @@ interface NativeBuildObservation {
     units: string;
 }
 
+interface EnvironmentResult {
+    key: string;
+    items: EnvironmentDiagnostic[];
+}
+
 interface RunOptions {
     strict?: boolean;
     editor?: EditorFlashOperation;
@@ -172,7 +182,7 @@ const openOcdFailureText: Record<OpenOcdFlashFailure, TextKey> = {
 function inventoryAdapter(probe: ProbeInventoryEntry): FlashProfile['adapter'] {
     if (probe.backend === 'jlink' || /\b(?:j-?link|j-trace|segger|flasher)\b/i.test(probe.name)) return 'jlink';
     if (/\bst-?link\b/i.test(probe.name)) return 'stlink';
-    if (/\b(?:cmsis[- ]?dap|daplink|picoprobe)\b/i.test(probe.name)) return 'cmsis-dap';
+    if (/\b(?:cmsis[- ]?dap|daplink|picoprobe|raspberry pi debug probe)\b/i.test(probe.name)) return 'cmsis-dap';
 }
 
 const installSetting = 'installDirectory';
@@ -211,6 +221,11 @@ export class ExtensionHost {
     let legacyCompilerImage: FirmwareFile | undefined;
     let inventory: { key: string; scanning?: boolean; probes?: FlashProbe[]; error?: string } | undefined;
     let editorInventory: { key: string; scanning?: boolean; probes?: ProbeInventoryEntry[]; error?: string } | undefined;
+    let usbProbes: UsbProbePresence[] = [];
+    let usbVisible = false;
+    let usbTimer: NodeJS.Timeout | undefined;
+    let usbRead: AbortController | undefined;
+    let usbDisconnected = new Set<string>();
     const editorFlashSessions = new Map<string, EditorFlashSession>();
     let detectionInventory: { scanning?: boolean; probes?: ProbeInventoryEntry[]; error?: string } | undefined;
     let detectionProbe: DetectionProbe | undefined;
@@ -222,6 +237,7 @@ export class ExtensionHost {
     let chipDetectionReserved = false;
     let chipDetectError: string | undefined;
     const nativeFlashTools = new Map<string, { checking: boolean; reason?: string }>();
+    let flashToolInstall: { backend: InstallableFlashBackend; controller: AbortController } | undefined;
     let buildAttempt: BuildAttempt | undefined;
     let lastNativeBuild: NativeBuildObservation | undefined;
     const offeredCompilerHints = new Set<string>();
@@ -262,7 +278,9 @@ export class ExtensionHost {
     let broken = false;
     let disposed = false;
     let activeOperation: ActiveOperation | undefined;
-    let environment: { key: string; items: EnvironmentDiagnostic[] } | undefined;
+    let environment: EnvironmentResult | undefined;
+    let environmentGeneration = 0;
+    let environmentCheck: Promise<EnvironmentResult | undefined> | undefined;
     let reportVersion: readonly unknown[] = [];
     const reportPanel = new BuildReportPanel(context.extensionUri, collectReportBinding);
     const output = vscode.window.createOutputChannel('Keil Utility');
@@ -274,7 +292,7 @@ export class ExtensionHost {
         windows, output, extensionId: context.extension.id, installSetting,
         isDisposed: () => disposed,
         uv4: () => uv4,
-        setUv4: value => { uv4 = value; legacyDownloaderInstallation = undefined; },
+        setUv4: value => { uv4 = value; legacyDownloaderInstallation = undefined; environmentGeneration++; },
         syncCpp: () => syncCpp(),
         t
     });
@@ -457,6 +475,66 @@ export class ExtensionHost {
         });
     }
 
+    function usbIdentity(adapter: string | undefined, serial: string | undefined): string | undefined {
+        return adapter && serial ? `usb:${adapter}:${serial.toUpperCase()}` : undefined;
+    }
+
+    function usbChoices(profile: FlashProfile, verified: readonly ProbeInventoryEntry[]) {
+        return usbProbes.filter(probe => profile.backend === 'jlink' ? probe.adapter === 'jlink'
+            : probe.adapter !== 'jlink' && (profile.backend !== 'openocd' || !profile.adapter || profile.adapter === probe.adapter)).flatMap(probe => {
+            const value = usbIdentity(probe.adapter, probe.serial);
+            if (value && verified.some(entry => usbIdentity(inventoryAdapter(entry), entry.id) === value)) return [];
+            return [{ name: probe.name, serial: probe.serial, value }];
+        });
+    }
+
+    function editorAvailableProbes(profile: FlashProfile, probes: ProbeInventoryEntry[]) {
+        return editorProbeChoices(profile, probes).filter(probe =>
+            !usbDisconnected.has(usbIdentity(inventoryAdapter(probe), probe.id) ?? ''));
+    }
+
+    function setUsbVisibility(visible: boolean) {
+        usbVisible = visible;
+        if (!visible) {
+            clearTimeout(usbTimer);
+            usbTimer = undefined;
+            usbRead?.abort();
+        } else if (windows && !usbRead && !usbTimer) {
+            usbTimer = setTimeout(pollUsb, 0);
+        }
+    }
+
+    async function pollUsb() {
+        usbTimer = undefined;
+        if (disposed || !usbVisible) return;
+        const selected = current();
+        if (selected && isCortexTarget(selected.target) && !probeReservationBlock() && !vscode.debug.activeDebugSession) {
+            const controller = new AbortController();
+            usbRead = controller;
+            let delay = 5000;
+            try {
+                const next = await scanUsbProbePresence(controller.signal);
+                if (controller.signal.aborted || disposed || !usbVisible || probeReservationBlock() || vscode.debug.activeDebugSession) return;
+                if (JSON.stringify(usbProbes) !== JSON.stringify(next)) {
+                    const present = new Set(next.map(probe => usbIdentity(probe.adapter, probe.serial)));
+                    const uncertain = new Set(next.filter(probe => !probe.serial).map(probe => probe.adapter));
+                    const previous = usbProbes.filter(probe => !uncertain.has(probe.adapter)).map(probe => usbIdentity(probe.adapter, probe.serial));
+                    usbDisconnected = new Set([...usbDisconnected, ...previous].filter((key): key is string => !!key && !present.has(key)).slice(-128));
+                    usbProbes = next;
+                    flashPanel.update();
+                }
+            } catch {
+                // An unavailable OS inventory is not evidence that a probe was unplugged.
+                delay = 15000;
+            } finally {
+                usbRead = undefined;
+                if (usbVisible && !disposed) usbTimer = setTimeout(pollUsb, controller.signal.aborted ? 0 : delay);
+            }
+        } else if (usbVisible) {
+            usbTimer = setTimeout(pollUsb, 1000);
+        }
+    }
+
     function debugConnection(): DebugConnectionContext {
         const profile = flashProfile();
         const python = vscode.workspace.getConfiguration('keilUtility').get<string>('pyocdPython', '').trim();
@@ -476,10 +554,11 @@ export class ExtensionHost {
     function environmentKey() {
         const selected = current();
         const compiler = cppTargets.find(entry => entry.target === selected?.target)?.tools.compilerExecutable;
-        return JSON.stringify([selected?.project.path, selected?.target.name, uv4, compiler,
+        return JSON.stringify([environmentGeneration, language, selected?.project.path, selected?.target.name, uv4, compiler,
+            vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath),
             vscode.workspace.getConfiguration('keilUtility').get('pyocdPython'),
             vscode.workspace.getConfiguration('keilUtility').get('openocdPath'),
-            vscode.workspace.getConfiguration('keilUtility').get('jlinkPath'), flashProfile().backend,
+            vscode.workspace.getConfiguration('keilUtility').get('jlinkPath'),
             targetDebugTools(),
             vscode.extensions.getExtension(debuggerExtensionId)?.packageJSON.version]);
     }
@@ -501,7 +580,11 @@ export class ExtensionHost {
         return tools.length ? tools : debugToolRequirements(undefined, settings, 'target');
     }
 
-    async function checkEnvironment() {
+    function diagnoseCurrentEnvironment(): Promise<EnvironmentResult | undefined> {
+        return environmentCheck ??= collectEnvironment().finally(() => { environmentCheck = undefined; });
+    }
+
+    async function collectEnvironment(): Promise<EnvironmentResult | undefined> {
         if (!vscode.workspace.isTrusted) throw new UserError('trustRequired');
         for (;;) {
             await installation.pending();
@@ -517,21 +600,24 @@ export class ExtensionHost {
         const compiler = cppTargets.find(entry => entry.target === selected?.target)?.tools.compilerExecutable;
         const python = vscode.workspace.getConfiguration('keilUtility').get<string>('pyocdPython', '').trim();
         const key = environmentKey();
+        const flashTools = await Promise.all((['openocd', 'jlink'] as const).map(async backend => {
+            const setting = backend === 'openocd' ? 'openocdPath' : 'jlinkPath';
+            const configured = vscode.workspace.getConfiguration('keilUtility').get<string>(setting, '').trim();
+            const path = configured || await resolveNativeFlashExecutable(backend).catch(() => undefined) ||
+                (backend === 'openocd' ? 'openocd' : windows ? 'JLink.exe' : 'JLinkExe');
+            return {
+                id: backend === 'openocd' ? 'flash-openocd-server' : 'flash-jlink-server',
+                label: backend === 'openocd' ? 'OpenOCD' : 'J-Link Commander',
+                kind: backend, path, source: t('flashToolSettings')
+            };
+        }));
+        if (disposed || !vscode.workspace.isTrusted) return;
         const diagnostics = await diagnoseEnvironment({
             uv4, compiler, python: python || undefined,
             sources: { uv4: installation.configuredDirectory() ? t('environmentSettings') : t('environmentDetected'),
                 compiler: t('environmentKeil'), python: python ? t('environmentSettings') : 'PATH' },
             workspaceRoots: vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath),
-            debuggerTools: [...targetDebugTools(), ...(
-                flashProfile().backend === 'openocd' ? [{
-                    id: 'flash-openocd-server', label: 'OpenOCD (Flash)', kind: 'openocd' as const,
-                    path: vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '').trim() || 'openocd',
-                    source: t('flashToolSettings')
-                }] : flashProfile().backend === 'jlink' ? [{
-                    id: 'flash-jlink-server', label: 'J-Link Commander (Flash)', kind: 'jlink' as const,
-                    path: vscode.workspace.getConfiguration('keilUtility').get<string>('jlinkPath', '').trim()
-                        || (windows ? 'JLink.exe' : 'JLinkExe'), source: t('flashToolSettings')
-                }] : [])]
+            debuggerTools: targetDebugTools(), flashTools
         });
         const debuggerExtension = vscode.extensions.getExtension(debuggerExtensionId);
         if (selected && isCortexTarget(selected.target)) diagnostics.push({
@@ -540,9 +626,31 @@ export class ExtensionHost {
             version: debuggerExtension?.packageJSON.version,
             source: t('environmentExtension'), detail: debuggerExtension ? undefined : t('missingCortex')
         });
-        if (!disposed && key === environmentKey()) environment = { key, items: diagnostics };
+        if (selected && selected.target.product !== 'ARM') {
+            const installation = uv4 ? await readKeilInstallation(uv4).catch(() => undefined) : undefined;
+            const path = installation && legacyFlashDriverPath(installation, selected.target);
+            diagnostics.push({
+                id: 'flash-legacy-downloader', label: `${selected.target.product} · ${t('flashLegacyDriver')}`,
+                status: selected.target.externalFlash ? 'unchecked' : path ? 'ready' : 'missing',
+                path, detail: legacyDownloaderReason(selected.target, installation)
+            });
+        }
+        if (disposed) return;
+        if (!vscode.workspace.isTrusted) throw new UserError('trustRequired');
+        const result = { key, items: diagnostics };
+        if (key === environmentKey()) environment = result;
+        return result;
+    }
+
+    async function checkEnvironment() {
+        let result: EnvironmentResult | undefined;
+        do {
+            result = await diagnoseCurrentEnvironment();
+            if (!result || disposed) return;
+            if (!vscode.workspace.isTrusted) throw new UserError('trustRequired');
+        } while (result.key !== environmentKey());
         output.appendLine(`\n${t('checkEnvironment')}`);
-        for (const item of diagnostics) {
+        for (const item of result.items) {
             output.appendLine(`[${t(`environment${item.status[0].toUpperCase()}${item.status.slice(1)}` as TextKey)}] ${item.label}`);
             for (const value of [item.path, item.version, item.source, item.detail]) {
                 if (value) output.appendLine(`  ${value}`);
@@ -648,12 +756,13 @@ export class ExtensionHost {
         }
     }
 
-    async function scanEditorProbes(key: string) {
+    async function scanEditorProbes(key: string, selecting = false) {
         const scan = { key, scanning: true };
         editorInventory = scan;
         update();
         try {
             const probes = await scanProbeInventory(context.extensionUri.fsPath, t, { preserveAmbiguity: true });
+            for (const probe of probes) usbDisconnected.delete(usbIdentity(inventoryAdapter(probe), probe.id) ?? '');
             if (editorInventory === scan) editorInventory = { key, probes };
         } catch (error) {
             logError(error);
@@ -662,7 +771,7 @@ export class ExtensionHost {
                 key, error: error instanceof FlashGuidance ? error.message : t('flashProbeScanFailed')
             };
         }
-        revision++;
+        if (!selecting) revision++;
     }
 
     function projectBusy(): boolean {
@@ -796,6 +905,25 @@ export class ExtensionHost {
         return pending;
     }
 
+    function canInstallFlashBackend(backend: InstallableFlashBackend) {
+        if (!windows || !vscode.workspace.isTrusted) return false;
+        if (backend === 'jlink') return true;
+        const { scheme, authority, fsPath } = context.globalStorageUri;
+        // Local VS Code profiles may expose their on-disk directory as vscode-userdata.
+        return (scheme === 'file' || scheme === 'vscode-userdata') && !authority && /^[a-z]:[\\/]/i.test(fsPath) &&
+            (backend !== 'openocd' || canInstallManagedOpenOcd());
+    }
+
+    function flashInstallView(profile: FlashProfile, toolIssue: string | undefined) {
+        const backend = profile.backend;
+        if (backend === 'uv4' || !canInstallFlashBackend(backend)) return;
+        if (flashToolInstall) return flashToolInstall.backend === backend ? { backend, installing: true } : undefined;
+        const pyocd = environment?.key === environmentKey() ? environment?.items.find(item => item.id === 'pyocd') : undefined;
+        if (backend === 'pyocd' ? pyocd?.status !== 'ready' && !environmentCheck : !!toolIssue) {
+            return { backend, installing: false };
+        }
+    }
+
     let legacyDownloaderInstallation: { executable: string; pending: boolean; installation?: KeilInstallation } | undefined;
     function legacyDownloaderReason(target: KeilTarget, installation?: KeilInstallation): string | undefined {
         if (target.externalFlash) return t('flashExternalTool');
@@ -879,7 +1007,8 @@ export class ExtensionHost {
         const key = selected && flashKey(selected.project.path, selected.target);
         const editorScan = editor && editorInventory?.key === key ? editorInventory : undefined;
         const scan = editor ? editorScan : inventory?.key === key ? inventory : undefined;
-        const probes = editor ? editorScan?.probes && editorProbeChoices(profile, editorScan.probes) : scan?.probes;
+        const verifiedEditorProbes = editorScan?.probes && editorAvailableProbes(profile, editorScan.probes);
+        const probes = editor ? verifiedEditorProbes : scan?.probes;
         const probe = (editor ? !!profile.probe : pyocd) ? matchingProbe(probes ?? [], profile.probe) : undefined;
         const probeNote = scan?.scanning ? t('flashScanningProbes') : scan?.error ??
             (probes ? probes.length ? undefined : t('flashNoProbes') : t('flashScanRequired'));
@@ -1000,12 +1129,15 @@ export class ExtensionHost {
                 firmwareReason: selected ? firmwareReason : undefined,
                 probeReason: selected ? probeIssue : undefined,
                 canConfigure: !!selected && !legacy && !flashBlock,
+                toolInstall: editor && supported && !flashBlock
+                    ? flashInstallView(profile, tool?.reason) : undefined,
                 canScanProbes: editor ? supported && !flashBlock && !scan?.scanning : undefined,
                 canProgram: !!selected && !flashBlock && !configBlock && !needsBuild,
                 canBuildAndProgram: !!selected && !manualPath && !flashBlock && !buildBlock && !configBlock && canPublishEditorFirmware,
                 reason: idle ? flashBlock ?? backendIssue ?? (legacy ? pathIssue : editor ? probeIssue : undefined) ?? chipIssue : undefined,
                 recovery: flashRecovery,
                 probes: probes?.map(probe => ({ ...probe, ambiguous: !matchingProbe(probes, probe.id) })), probeNote,
+                usbProbes: editor && supported && vscode.workspace.isTrusted ? usbChoices(profile, verifiedEditorProbes ?? []) : undefined,
                 probeScanning: !!scan?.scanning, probeScanError: scan?.error,
                 chipDetection, chipDetecting, chipDetectError
             },
@@ -1019,7 +1151,36 @@ export class ExtensionHost {
             } : undefined
         };
     }
-    const flashPanel = new FlashPanel(context.extensionUri, () => buildFlashState(true), receiveFlashEditor, () => { void updateArtifacts(); });
+    const flashPanel = new FlashPanel(context.extensionUri, () => buildFlashState(true), receiveFlashEditor,
+        () => {
+            void updateArtifacts();
+            if (vscode.workspace.isTrusted && current()?.target.product === 'ARM' &&
+                editorFlashProfile().backend === 'pyocd' && (!environment || environment.key !== environmentKey())) {
+                void diagnoseCurrentEnvironment().then(() => update(), logError);
+            }
+        }, setUsbVisibility);
+    const environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
+        const key = !disposed && vscode.workspace.isTrusted ? environmentKey() : undefined;
+        const current = environment?.key === key ? environment : undefined;
+        return {
+            data: {
+                language: vscode.env.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
+                installation: uv4,
+                rows: current ? environmentRows(current.items).map(row => {
+                    const backend = row.id === 'flash-openocd-server' ? 'openocd' : row.id === 'flash-jlink-server' ? 'jlink'
+                        : row.id === 'pyocd' ? 'pyocd' : undefined;
+                    return backend && canInstallFlashBackend(backend) && (row.status === 'missing' ||
+                        (backend === 'pyocd' && row.status !== 'ready')) && (!flashToolInstall || flashToolInstall.backend === backend)
+                        ? { ...row, installBackend: backend, installing: flashToolInstall?.backend === backend } : row;
+                }) : []
+            },
+            staleKey: current ? undefined : key
+        };
+    }, async () => { await receive({ action: 'checkEnvironment' }, false); }, async () => {
+        await settleProjectRefresh();
+        const result = await diagnoseCurrentEnvironment();
+        if (result && result === environment) update();
+    }, installFlashBackend);
     let cppSync = Promise.resolve();
     let cppRequest = 0;
     let cppInstallation: string | undefined;
@@ -1111,7 +1272,7 @@ export class ExtensionHost {
             buildKind: buildStatus.kind, buildStatus: statusText(buildStatus),
             buildElapsed: buildAttempt?.elapsed ? `${(buildAttempt.elapsed / 1000).toFixed(1)}s` : undefined,
             installation: uv4, installedTools,
-            environment: environment?.key === environmentKey() ? environment.items : undefined
+            environment: vscode.workspace.isTrusted && environment && environment.key === environmentKey() ? environment.items : undefined
         };
     }, t);
     const contextValues = new Map<string, boolean>();
@@ -1143,6 +1304,7 @@ export class ExtensionHost {
         }
         views.update();
         flashPanel?.update();
+        environmentPanel?.refresh();
         refreshReportPanel();
     }
 
@@ -1337,7 +1499,11 @@ export class ExtensionHost {
             refreshImportWatchers();
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration(`keilUtility.${installSetting}`)) {
+            const installationChanged = event.affectsConfiguration(`keilUtility.${installSetting}`);
+            const pythonChanged = event.affectsConfiguration('keilUtility.pyocdPython');
+            const jlinkChanged = event.affectsConfiguration('keilUtility.jlinkPath');
+            const flashToolsChanged = jlinkChanged || event.affectsConfiguration('keilUtility.openocdPath');
+            if (installationChanged) {
                 void installation.refresh().then(() => refreshSvdResolver()).catch(logError);
             }
             if (event.affectsConfiguration('keilUtility.cmsisPackRoots')) {
@@ -1345,22 +1511,19 @@ export class ExtensionHost {
                 refreshSvdResolver();
                 if (snapshot || projectIndex.size) void syncCpp();
             }
-            if (event.affectsConfiguration('launch') || event.affectsConfiguration('cortex-debug')) {
-                environment = undefined;
-                update();
-            }
-            if (event.affectsConfiguration('keilUtility.pyocdPython')) {
+            if (pythonChanged) {
                 inventory = undefined;
                 editorInventory = undefined;
                 detectionInventory = undefined;
-                environment = undefined;
                 revision++;
-                update();
             }
-            if (event.affectsConfiguration('keilUtility.openocdPath') || event.affectsConfiguration('keilUtility.jlinkPath')) {
+            if (flashToolsChanged) {
                 nativeFlashTools.clear();
-                if (event.affectsConfiguration('keilUtility.jlinkPath')) editorInventory = undefined;
-                environment = undefined;
+                if (jlinkChanged) editorInventory = undefined;
+            }
+            if (installationChanged || pythonChanged || flashToolsChanged || event.affectsConfiguration('launch') ||
+                event.affectsConfiguration('cortex-debug')) {
+                environmentGeneration++;
                 update();
             }
             if (event.affectsConfiguration('keilUtility.outputMirror') || event.affectsConfiguration('keilUtility.outputMirrorDirectory')) {
@@ -1370,6 +1533,8 @@ export class ExtensionHost {
         vscode.window.onDidChangeWindowState(event => {
             if (event.focused) {
                 nativeFlashTools.clear();
+                environmentGeneration++;
+                update();
                 // File watchers already keep the project metadata current. Re-reading on every
                 // focus change caused a full tree repaint (and icon flicker) for no new data.
                 requestRefresh();
@@ -1396,6 +1561,8 @@ export class ExtensionHost {
         }),
         { dispose: () => {
             disposed = true;
+            setUsbVisibility(false);
+            flashToolInstall?.controller.abort();
             activeOperation?.controller.abort();
             detectionController?.abort();
             packService?.dispose();
@@ -2901,6 +3068,12 @@ export class ExtensionHost {
         const { action, revision: seen, value } = message;
         if (action === 'scanDetectionProbes' || action === 'setDetectionProbe' || action === 'configureDetectionProbe'
             || action === 'detectAnyChip' || action === 'probeToolSettings') return receiveDetectionAction(message);
+        if (action === 'installFlashTool') {
+            await settleProjectRefresh();
+            const install = buildFlashState(true).flash.toolInstall;
+            if (disposed || seen !== revision || !install || install.installing) return false;
+            return installFlashBackend(install.backend);
+        }
         if (action === 'flashToolSettings') {
             if (disposed || seen !== revision) return false;
             const { backend } = editorFlashProfile();
@@ -3011,9 +3184,23 @@ export class ExtensionHost {
             } else if (action === 'scanProbes') {
                 await scanEditorProbes(key);
             } else if (action === 'setFlashProbe') {
-                const probes = editorInventory?.key === key ? editorInventory.probes : undefined;
-                const probe = typeof value === 'string' && value
-                    && matchingProbe(editorProbeChoices(savedProfile, probes ?? []), value);
+                let probes = editorInventory?.key === key ? editorInventory.probes : undefined;
+                const usb = typeof value === 'string' && value.startsWith('usb:') ? value : undefined;
+                if (usb) {
+                    if (vscode.debug.activeDebugSession) throw new UserError('probeInUse');
+                    if (!usbChoices(savedProfile, probes ?? []).some(candidate => candidate.value === usb)) {
+                        throw new UserError('flashProbeUnavailable');
+                    }
+                    await scanEditorProbes(key, true);
+                    await preflight(entry, 'flash');
+                    recheck();
+                    if (debugSessions.size || vscode.debug.activeDebugSession) throw new UserError('probeInUse');
+                    probes = editorInventory?.key === key ? editorInventory.probes : undefined;
+                }
+                const eligible = editorAvailableProbes(savedProfile, probes ?? []);
+                const candidate = usb ? eligible.filter(item => usbIdentity(inventoryAdapter(item), item.id) === usb) : [];
+                const probe = candidate.length === 1 ? matchingProbe(eligible, candidate[0].id)
+                    : !usb && typeof value === 'string' && matchingProbe(eligible, value);
                 if (!probe) throw new UserError('flashProbeUnavailable');
                 const adapter = savedProfile.backend === 'openocd' ? savedProfile.adapter ?? inventoryAdapter(probe) : undefined;
                 if (savedProfile.backend !== 'pyocd' && !isNativeProbeSerial(probe.id,
@@ -3085,6 +3272,80 @@ export class ExtensionHost {
             resumeBackgroundWork();
             await syncTask;
             update();
+        }
+    }
+
+    async function installFlashBackend(backend: InstallableFlashBackend): Promise<boolean> {
+        if (disposed || flashToolInstall || !canInstallFlashBackend(backend)) return false;
+        if (backend === 'jlink') {
+            const installer = process.arch === 'arm64' ? 'JLink_Windows_arm64.exe'
+                : process.arch === 'ia32' ? 'JLink_Windows.exe' : 'JLink_Windows_x86_64.exe';
+            try {
+                if (await vscode.env.openExternal(vscode.Uri.parse(`https://www.segger.com/downloads/jlink/${installer}`))) return true;
+            } catch (error) {
+                logError(error);
+            }
+            void vscode.window.showWarningMessage(t('managedToolInstallFailed', 'J-Link'));
+            return false;
+        }
+        const configuration = () => vscode.workspace.getConfiguration('keilUtility');
+        const setting = backend === 'openocd' ? 'openocdPath' : 'pyocdPython';
+        const label = backend === 'openocd' ? 'OpenOCD' : 'pyOCD';
+        const configured = configuration().get<string>(setting, '');
+        const priorSetting = configuration().inspect<string>(setting)?.globalValue;
+        const controller = new AbortController();
+        flashToolInstall = { backend, controller };
+        update();
+        try {
+            return await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification, title: t('managedToolInstalling', label), cancellable: true
+            }, async (_progress, token) => {
+                const cancel = token.onCancellationRequested(() => controller.abort());
+                if (token.isCancellationRequested) controller.abort();
+                try {
+                    const storageDirectory = join(context.globalStorageUri.fsPath, 'tools');
+                    let path: string;
+                    if (backend === 'openocd') {
+                        if (!await nativeFlashToolReason({ backend }, t, configured)) return true;
+                        path = await installManagedOpenOcd(storageDirectory, controller.signal);
+                    } else {
+                        const workspaceRoots = explorerFolders();
+                        const pythonPath = await findPyOcdInstallPython(configured || undefined, workspaceRoots);
+                        if (!pythonPath) {
+                            void vscode.window.showWarningMessage(t('pyOcdInstallPythonRequired'));
+                            return false;
+                        }
+                        const diagnostic = await diagnoseEnvironment({ python: pythonPath, workspaceRoots });
+                        controller.signal.throwIfAborted();
+                        if (!vscode.workspace.isTrusted) return false;
+                        path = diagnostic.some(item => item.id === 'pyocd' && item.status === 'ready') ? pythonPath
+                            : (await installPyOcd({ storageDirectory, pythonPath, workspaceRoots, signal: controller.signal })).pythonPath;
+                    }
+                    controller.signal.throwIfAborted();
+                    if (disposed || !vscode.workspace.isTrusted) return false;
+                    if (configuration().get<string>(setting, '') !== configured ||
+                        configuration().inspect<string>(setting)?.globalValue !== priorSetting) {
+                        void vscode.window.showInformationMessage(t('managedToolPathChanged', path));
+                        return false;
+                    }
+                    await configuration().update(setting, path, vscode.ConfigurationTarget.Global);
+                    void vscode.window.showInformationMessage(t('managedToolInstalled', label));
+                    return true;
+                } finally {
+                    cancel.dispose();
+                }
+            });
+        } catch (error) {
+            if (!controller.signal.aborted && !disposed) {
+                logError(error);
+                void vscode.window.showErrorMessage(t('managedToolInstallFailed', label));
+            }
+            return false;
+        } finally {
+            flashToolInstall = undefined;
+            nativeFlashTools.clear();
+            environmentGeneration++;
+            if (!disposed) update();
         }
     }
 
@@ -3766,14 +4027,6 @@ export class ExtensionHost {
         captureReportMemory: captureBuildMemory,
         recordBuildHistory
     });
-    const environmentPanel = new EnvironmentPanel(context.extensionUri, () => {
-        const current = environment?.key === environmentKey() ? environment : undefined;
-        return {
-            language: vscode.env.language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
-            installation: uv4,
-            rows: current ? environmentRows(current.items) : []
-        };
-    }, async () => { await receive({ action: 'checkEnvironment' }, false); });
     async function collectReportBinding() {
         const entry = snapshot;
         const selected = current();

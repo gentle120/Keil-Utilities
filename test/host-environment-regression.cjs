@@ -19,6 +19,7 @@ async function verifyEnvironmentDiagnostics(root) {
     if (process.platform !== 'win32') return;
     const configuration = vscode.workspace.getConfiguration('keilUtility');
     const previousInstallation = configuration.inspect('installDirectory')?.globalValue;
+    const previousPython = configuration.inspect('pyocdPython')?.globalValue;
     const originalFind = installation.findKeilExecutable;
     const originalDiagnose = diagnostics.diagnoseEnvironment;
     const originalUpdate = WorkbenchViews.prototype.update;
@@ -31,6 +32,8 @@ async function verifyEnvironmentDiagnostics(root) {
     let workbench;
     let checking;
     let admitted = false;
+    const environmentTab = () => vscode.window.tabGroups.all.flatMap(group => group.tabs).find(tab =>
+        tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('keilUtility.environment'));
     try {
         assert(!trustDescriptor || trustDescriptor.configurable,
             'the Extension Host supports a restored trust override');
@@ -120,7 +123,25 @@ async function verifyEnvironmentDiagnostics(root) {
             }
             trusted = true;
         }
+
+        const beforeOpen = checks.length;
+        admitted = false;
+        await vscode.commands.executeCommand('keilUtility.showEnvironment');
+        await waitForState(() => checks.length > beforeOpen, 'opening the Environment tab starts diagnostics');
+        assert.equal(checks.length, beforeOpen + 1);
+        assert.equal(admitted, false, 'the automatic refresh leaves the foreground operation available');
+        assert.deepEqual(checks.at(-1).flashTools.map(({ id, kind }) => [id, kind]), [
+            ['flash-openocd-server', 'openocd'], ['flash-jlink-server', 'jlink']
+        ], 'diagnostics cover both native flash tools regardless of the selected backend');
+
+        const python = path.join(tools, 'python.exe');
+        await configuration.update('pyocdPython', python, vscode.ConfigurationTarget.Global);
+        await waitForState(() => checks.at(-1)?.python === python, 'the visible Environment tab checks changed tool settings');
+        assert.equal(checks.length, beforeOpen + 2);
+        assert.equal(admitted, false);
     } finally {
+        const tab = environmentTab();
+        if (tab) await vscode.window.tabGroups.close(tab);
         probes.forEach(probe => probe.release());
         if (checking) await checking;
         installation.findKeilExecutable = originalFind;
@@ -128,12 +149,13 @@ async function verifyEnvironmentDiagnostics(root) {
         WorkbenchViews.prototype.update = originalUpdate;
         if (trustDescriptor) Object.defineProperty(vscode.workspace, 'isTrusted', trustDescriptor);
         else delete vscode.workspace.isTrusted;
+        await configuration.update('pyocdPython', previousPython, vscode.ConfigurationTarget.Global);
         await configuration.update('installDirectory', previousInstallation, vscode.ConfigurationTarget.Global);
         await vscode.commands.executeCommand('keilUtility.detectInstallation');
         assert.equal(path.dirname(tools), path.resolve(path.dirname(root)));
         await fs.rm(tools, { recursive: true, force: true });
     }
-    console.log('Extension Host: environment diagnostics await current installation discovery and recheck workspace trust.');
+    console.log('Extension Host: environment diagnostics await installation and trust, and refresh on open and tool changes.');
 }
 
 module.exports = { verifyEnvironmentDiagnostics };

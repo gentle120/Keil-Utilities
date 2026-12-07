@@ -111,7 +111,51 @@ const fixture = {
     const pathVisible = await openOcd.getByText('C:/tools/openocd.exe').isVisible();
     const detailVisible = await openOcd.getByText('The tool check timed out.').isVisible();
 
+    const missingTools = [
+        ['openocd', 'OpenOCD (Flash)', '安装 OpenOCD'],
+        ['pyocd', 'pyOCD', '安装 pyOCD'],
+        ['jlink', 'J-Link (Flash)', '下载 J-Link']
+    ];
+    const installableView = { ...fixture, rows: [
+        ...fixture.rows.filter(row => !['openocd', 'pyocd'].includes(row.kind)),
+        ...missingTools.map(([backend, label]) => ({
+            id: `missing-${backend}`, label, kind: backend, status: 'missing',
+            installBackend: backend, action: `test.settings.${backend}`
+        }))
+    ] };
+    await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), installableView);
+    await page.getByText('J-Link (Flash)', { exact: true }).waitFor();
+    for (const [, label, button] of missingTools) {
+        const row = page.locator('.ku-env-row').filter({ has: page.getByText(label, { exact: true }) });
+        const install = row.getByRole('button', { name: button, exact: true });
+        assert.ok(await install.isVisible(), `${button} appears on the corresponding missing tool`);
+        assert.ok(await row.getByRole('button', { name: '打开设置', exact: true }).isVisible());
+        await install.click();
+    }
+    const installs = await page.evaluate(() => window.__posted.filter(message => message.type === 'install'));
+    assert.deepEqual(installs, missingTools.map(([backend]) => ({ type: 'install', backend })));
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), { ...installableView, rows:
+        installableView.rows.map(row => row.installBackend === 'openocd'
+            ? { ...row, installing: true, path: 'C:/tools/openocd.exe' } : row)
+    });
+    const installing = openOcd.getByRole('button', { name: '正在安装 OpenOCD…', exact: true });
+    assert.ok(await installing.isDisabled({ timeout: 3000 }));
+    assert.ok(await openOcd.getByRole('button', { name: '打开设置', exact: true }).isEnabled());
+    const rowLayout = await openOcd.evaluate(row => ({
+        width: row.querySelector('.ku-env-body').getBoundingClientRect().width,
+        overflow: row.scrollWidth - row.clientWidth
+    }));
+    assert.ok(rowLayout.width > 100 && rowLayout.overflow <= 0, `narrow tool row still fits its text and actions: ${JSON.stringify(rowLayout)}`);
+    await page.setViewportSize({ width: 900, height: 760 });
+
     await page.click('.ku-nav-item[data-page-id="debugger"]');
+    await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), { ...fixture, rows: [], checking: true });
+    await page.getByText('正在读取环境…').waitFor();
+    await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
+    await page.waitForSelector('.ku-nav-item[data-page-id="debugger"][aria-selected="true"]');
+    assert.equal(await page.locator('.ku-env-row').count(), 2, 'automatic checks restore the selected group when its tools remain');
+
     const remaining = fixture.rows.filter(row => row.kind !== 'gdb');
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), { ...fixture, rows: remaining });
     await page.waitForSelector('.ku-nav-item[data-page-id="debugger"]', { state: 'detached' });

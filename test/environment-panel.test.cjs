@@ -21,9 +21,13 @@ function loadTypeScript(modulePath, overrides = {}) {
     return module.exports;
 }
 
-function showEnvironment(items) {
+function showEnvironment(items, options = {}) {
     const commands = [];
+    const posts = [];
+    const errors = [];
     let receiveMessage;
+    let changeViewState;
+    let webviewPanel;
     const vscode = {
         ViewColumn: { Active: 1 },
         Uri: {
@@ -34,16 +38,27 @@ function showEnvironment(items) {
             }
         },
         window: {
+            showErrorMessage(message) { errors.push(message); },
             createWebviewPanel() {
-                return {
+                return webviewPanel = {
+                    visible: true,
+                    reveal() {
+                        this.setVisible(true);
+                    },
+                    setVisible(visible) {
+                        if (visible === this.visible) return;
+                        this.visible = visible;
+                        changeViewState?.({ webviewPanel: this });
+                    },
                     webview: {
                         cspSource: 'vscode-webview:',
                         asWebviewUri: uri => uri,
                         onDidReceiveMessage(handler) {
                             receiveMessage = handler;
                         },
-                        postMessage() {}
+                        postMessage(message) { posts.push(structuredClone(message)); }
                     },
+                    onDidChangeViewState(handler) { changeViewState = handler; },
                     onDidDispose() {}
                 };
             }
@@ -63,15 +78,132 @@ function showEnvironment(items) {
         './webviewText': { webviewMessages: () => ({}) }
     });
     const data = { language: 'en', rows: environmentRows(items) };
+    const state = { data, staleKey: options.staleKey };
+    const setData = items => { data.rows = environmentRows(items); state.staleKey = undefined; };
     const panel = new EnvironmentPanel(
         { fsPath: 'D:/extension' },
-        () => data,
-        async () => {}
+        () => state,
+        options.manualCheck ?? (async () => {}),
+        async () => { await options.automaticCheck(state.staleKey, setData); },
+        options.installTool
     );
 
     panel.show();
-    return { commands, data, receiveMessage, setItems: items => { data.rows = environmentRows(items); panel.refresh(); } };
+    return {
+        commands, posts, errors, data, receiveMessage,
+        setItems: items => { setData(items); panel.refresh(); },
+        stale: key => { data.rows = []; state.staleKey = key; panel.refresh(); },
+        refresh: () => panel.refresh(),
+        setVisible: value => webviewPanel.setVisible(value),
+        show: () => panel.show()
+    };
 }
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+test('Environment only dispatches installation for an available visible row', async () => {
+    const installs = [];
+    const view = showEnvironment([{ id: 'flash-openocd-server', label: 'OpenOCD', status: 'missing' }], {
+        installTool: async backend => { installs.push(backend); return true; }
+    });
+    view.data.rows[0].installBackend = 'openocd';
+    await view.receiveMessage({ type: 'install', backend: 'openocd' });
+    await view.receiveMessage({ type: 'ready' });
+    await view.receiveMessage({ type: 'install', backend: 'jlink' });
+    assert.deepEqual(installs, []);
+    await view.receiveMessage({ type: 'install', backend: 'openocd' });
+    assert.deepEqual(installs, ['openocd']);
+    view.data.rows[0].installing = true;
+    await view.receiveMessage({ type: 'install', backend: 'openocd' });
+    view.data.rows[0].installing = false;
+    view.setVisible(false);
+    await view.receiveMessage({ type: 'install', backend: 'openocd' });
+    assert.deepEqual(installs, ['openocd']);
+});
+
+test('Environment automatically checks on first display and on revealing stale results', async () => {
+    const checks = [];
+    let manualChecks = 0;
+    const view = showEnvironment([], {
+        staleKey: 'first',
+        automaticCheck: async (key, setData) => {
+            checks.push(key);
+            setData([{ id: 'uv4', label: key, status: 'ready' }]);
+        },
+        manualCheck: async () => { manualChecks++; }
+    });
+    await view.receiveMessage({ type: 'ready' });
+    await nextTurn();
+    assert.deepEqual(checks, ['first']);
+    assert.equal(view.posts[0].data.checking, true);
+    assert.equal(view.posts.at(-1).data.rows[0].label, 'first');
+
+    view.setVisible(false);
+    view.show();
+    await nextTurn();
+    assert.deepEqual(checks, ['first'], 'revealing current results does not run another check');
+    view.setVisible(false);
+    view.stale('changed while hidden');
+    await nextTurn();
+    assert.deepEqual(checks, ['first'], 'a hidden panel does not start new work');
+    view.setVisible(true);
+    await nextTurn();
+    assert.deepEqual(checks, ['first', 'changed while hidden']);
+    assert.equal(view.posts.at(-1).data.rows[0].label, 'changed while hidden');
+    assert.equal(manualChecks, 0, 'automatic checks use the background route');
+    await view.receiveMessage({ type: 'refresh' });
+    assert.equal(manualChecks, 1, 'Check again still forces a manual check with current results');
+});
+
+test('Environment coalesces refreshes and checks the newest state after a running check', async () => {
+    const checks = [];
+    const releases = [];
+    const view = showEnvironment([], {
+        staleKey: 'first',
+        automaticCheck: (key, setData) => {
+            checks.push(key);
+            return new Promise(resolve => releases.push(() => {
+                if (key === 'latest') setData([{ id: 'compiler', label: key, status: 'ready' }]);
+                resolve();
+            }));
+        }
+    });
+    await view.receiveMessage({ type: 'ready' });
+    await nextTurn();
+    const initialPosts = view.posts.length;
+    view.refresh();
+    view.stale('superseded');
+    view.stale('latest');
+    await nextTurn();
+    assert.deepEqual(checks, ['first']);
+    assert.equal(view.posts.length, initialPosts, 'unrelated updates do not repaint the panel');
+
+    releases[0]();
+    await nextTurn();
+    assert.deepEqual(checks, ['first', 'latest']);
+    assert.equal(view.posts.at(-1).data.checking, true);
+    releases[1]();
+    await nextTurn();
+    assert.equal(view.posts.at(-1).data.rows[0].label, 'latest');
+});
+
+test('Environment errors in automatic checks stay quiet until another change or manual check', async () => {
+    let attempts = 0;
+    const error = new Error('tool unavailable');
+    const view = showEnvironment([], {
+        staleKey: 'broken',
+        automaticCheck: async () => { attempts++; throw error; },
+        manualCheck: async () => { throw error; }
+    });
+    await view.receiveMessage({ type: 'ready' });
+    await nextTurn();
+    view.refresh();
+    await nextTurn();
+    assert.equal(attempts, 1);
+    assert.deepEqual(view.errors, []);
+    await view.receiveMessage({ type: 'refresh' });
+    assert.match(view.errors[0], /Environment refresh failed: Error: tool unavailable/);
+});
 
 test('Environment Fix opens the settings that own each flash or debug tool', async () => {
     const { commands, data, receiveMessage, setItems } = showEnvironment([

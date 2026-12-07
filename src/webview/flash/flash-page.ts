@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from 'lit';
 import { property } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import type { FlashProbePanelView, FlashProbeView, FlashView } from '../../report/protocol.js';
+import { flashToolInstallLabel } from '../shared/flash-tool-text.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
 import { panelText } from '../shared/panel-text.js';
 
@@ -11,6 +12,7 @@ const ACTION_ICONS: Record<string, string> = {
     useTargetFirmware: 'codicon-discard',
     configureFlash: 'codicon-settings-gear',
     flashToolSettings: 'codicon-tools',
+    installFlashTool: 'codicon-cloud-download',
     configureEditorDebug: 'codicon-settings-gear',
     configureDetectionProbe: 'codicon-edit',
     detectAnyChip: 'codicon-microscope',
@@ -59,11 +61,12 @@ export class FlashPage extends KuLitElement {
         scanDisabled: boolean;
     }): TemplateResult {
         const { probes, scanning, selected } = probe;
+        const usb = probe.usbProbes ?? [];
         const scanLabel = panelText(scanning ? 'probeScanning' : 'probeScan');
         return html`
             <span class="ku-flash-inline">
                 <select class="ku-select" id=${options.id} aria-label=${panelText('probeLabel')}
-                    ?disabled=${options.selectDisabled || scanning || !probes.some(item => !item.ambiguous)}
+                    ?disabled=${options.selectDisabled || scanning || (!probes.some(item => !item.ambiguous) && !usb.some(item => item.value))}
                     @change=${(event: Event) => this.select(event, options.selectAction, selected)}>
                     <option value="" disabled .selected=${live(!selected)}>${panelText('chooseProbe')}</option>
                     ${selected && !probes.some(item => item.id === selected)
@@ -71,6 +74,9 @@ export class FlashPage extends KuLitElement {
                     ${probes.map(item => html`
                         <option value=${item.id} ?disabled=${item.ambiguous} .selected=${live(item.id === selected)}
                             >${probeLabel(item)}${item.ambiguous ? ` · ${panelText('probeAmbiguous')}` : ''}</option>
+                    `)}
+                    ${usb.filter(item => item.value).map(item => html`
+                        <option value=${item.value!}>${item.name} (${item.serial})</option>
                     `)}
                 </select>
                 <button type="button" class="ku-button ku-flash-icon-button" id="ku-act-${options.scanAction}"
@@ -80,6 +86,19 @@ export class FlashPage extends KuLitElement {
                 </button>
             </span>
         `;
+    }
+
+    protected usbProbeHint(probe: FlashProbePanelView, onlyWithoutSerial = false): TemplateResult | typeof nothing {
+        const names = (probe.usbProbes ?? []).filter(item => !onlyWithoutSerial || !item.value).map(item => item.name);
+        return names.length ? html`<p class="ku-muted">${panelText('usbProbePresent')} ${[...new Set(names)].join(' · ')}</p>` : nothing;
+    }
+
+    protected installFlashToolButton(): TemplateResult | typeof nothing {
+        const view = this.view;
+        const install = view?.connection.toolInstall;
+        if (!view || !install) return nothing;
+        return this.button(flashToolInstallLabel(install.backend, install.installing),
+            'installFlashTool', true, install.installing || !view.idle || !!view.operation);
     }
 
     protected button(label: string, action: string, primary = false, disabled = false, reason?: string, value?: string): TemplateResult {

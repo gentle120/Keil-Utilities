@@ -31,6 +31,7 @@ export interface EnvironmentDiagnosticInput {
     python?: string;
     sources?: Partial<Record<'uv4' | 'compiler' | 'python', string>>;
     debuggerTools?: readonly EnvironmentDebuggerTool[];
+    flashTools?: readonly EnvironmentDebuggerTool[];
     workspaceRoots?: readonly string[];
 }
 
@@ -218,6 +219,19 @@ async function locate(tool: Tool, roots: readonly string[]): Promise<LocatedTool
     return firstError ?? { path: value, status: 'missing', detail: 'The executable was not found in the inspected local PATH entries.' };
 }
 
+/** Resolve a safe local Python path without launching it. */
+export async function resolveEnvironmentPythonPath(candidates: readonly string[],
+    workspaceRoots: readonly string[] = []): Promise<string | undefined> {
+    const roots = await localRoots(workspaceRoots);
+    for (const path of candidates) {
+        const result = await locate({ id: 'python', label: 'Python', kind: 'python', path }, roots);
+        if (result.status === 'ready' && result.path && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(result.path))) {
+            return result.path;
+        }
+    }
+    return undefined;
+}
+
 function versionArguments(tool: Tool, path: string): string[] | undefined {
     if (tool.kind === 'python') return ['-I', '-S', '--version'];
     if (tool.kind === 'gdb') return ['--nx', '--nh', '--version'];
@@ -306,6 +320,7 @@ export async function diagnoseEnvironment(input: EnvironmentDiagnosticInput): Pr
         { id: 'uv4', label: 'Keil uVision', kind: 'uv4', path: input.uv4, source: input.sources?.uv4 },
         { id: 'compiler', label: 'Compiler', kind: 'compiler', path: input.compiler, source: input.sources?.compiler },
         { id: 'python', label: 'Python', kind: 'python', path: python, source: input.sources?.python },
+        ...(input.flashTools ?? []).slice(0, 2),
         ...(input.debuggerTools ?? []).slice(0, maxDebuggerTools)
     ];
     const diagnostics = await Promise.all(tools.map(tool => inspectTool(tool, roots)));

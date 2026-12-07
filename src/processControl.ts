@@ -87,7 +87,7 @@ export class BoundedOutputLines {
     }
 }
 
-export function terminateProcessTree(child: ChildProcess): Promise<void> {
+export function terminateProcessTree(child: ChildProcess, hasOwnProcessGroup = false): Promise<void> {
     if (!child.pid) return Promise.resolve();
     const kill = () => {
         if (child.exitCode === null && child.signalCode === null) {
@@ -95,7 +95,11 @@ export function terminateProcessTree(child: ChildProcess): Promise<void> {
         }
     };
     if (process.platform !== 'win32') {
-        kill();
+        if (hasOwnProcessGroup) {
+            try { process.kill(-child.pid, 'SIGKILL'); } catch { kill(); }
+        } else {
+            kill();
+        }
         return Promise.resolve();
     }
     return new Promise(resolve => {

@@ -52,7 +52,7 @@ export class FlashApp extends FlashPage {
         if (message?.type !== 'data' || !message.data) return;
         this.handshake?.cancel();
         this.view = message.data;
-        if (this.view.legacy && !legacyTabs.includes(this.tab)) this.tab = TABS[0];
+        if (this.view.legacy && !legacyTabs.includes(this.tab)) this.selectTab('workbench');
         this.initError = undefined;
     };
 
@@ -60,6 +60,7 @@ export class FlashApp extends FlashPage {
         const tab = (this.view?.legacy ? legacyTabs : TABS).find(item => item.id === id);
         if (!tab || tab === this.tab) return;
         this.tab = tab;
+        this.post({ type: 'page', id });
         const pane = this.querySelector('.ku-content');
         if (pane) pane.scrollTop = 0;
     }
