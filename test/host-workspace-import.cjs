@@ -1,8 +1,9 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { createRequire } = require('node:module');
 const path = require('node:path');
-const extension = require('vscode').extensions.getExtension('keil-utility-local.keil-utility');
+const extension = require('vscode').extensions.getExtension(extensionId);
 // Intercept Keil Utility's VS Code API rather than the test driver's API.
 const vscode = createRequire(path.join(extension.extensionPath, 'package.json'))('vscode');
 

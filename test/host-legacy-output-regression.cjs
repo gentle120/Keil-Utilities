@@ -1,3 +1,4 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -58,7 +59,7 @@ async function verifySharedLegacyOutput(root, previousProject) {
             fs.writeFile(uniqueProgram, 'separate output'),
             fs.writeFile(`${uniqueProgram}.hex`, ':00000001FF\n')
         ]);
-        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await vscode.extensions.getExtension(extensionId).activate();
         await configuration.update('installDirectory', installation, vscode.ConfigurationTarget.Global);
         await command('detectInstallation');
         await command('discover');

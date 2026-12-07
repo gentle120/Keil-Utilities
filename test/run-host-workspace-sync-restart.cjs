@@ -36,7 +36,7 @@ async function check(executable, root, scenario, project) {
         ...(folders.includes('Board') ? [write('Board/MDK-ARM/Arm.uvprojx', project), write('Board/Other.uvprojx', project)] : []),
         write('profile/User/settings.json', JSON.stringify({ 'chat.disableAIFeatures': true })),
         write('driver/package.json', JSON.stringify({
-            publisher: 'keil-utility-local', name: 'workspace-sync-test-driver', version: '0.0.1',
+            publisher: 'keil-utility-tests', name: 'workspace-sync-test-driver', version: '0.0.1',
             engines: { vscode: '^1.89.0' }, activationEvents: ['onStartupFinished'], main: './activate.cjs'
         })),
         write('driver/activate.cjs', `module.exports = require(${JSON.stringify(path.join(__dirname, 'host-workspace-sync-restart.cjs'))});\n`)

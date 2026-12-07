@@ -349,6 +349,29 @@ test('successful mirroring removes artifacts from a previous output name', async
     await assert.rejects(fs.stat(path.join(directory, 'app.hex')));
 });
 
+test('keeps the new artifact and removes the old one when the project is opened through a directory alias', async t => {
+    const { root, target } = await fixture(t);
+    const realDirectory = path.join(root, 'project');
+    const alias = path.join(root, 'alias');
+    await fs.mkdir(realDirectory);
+    await fs.symlink(realDirectory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const project = { path: path.join(alias, 'demo.uvprojx'), targets: [target] };
+    await fs.writeFile(project.path, '<Project/>');
+    const directory = outputMirror.mirrorDirectory(project, target);
+    const old = path.join(directory, 'previous.hex');
+    const source = path.join(alias, 'current.hex');
+    const current = path.join(directory, 'current.hex');
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(old, 'old firmware');
+    await fs.writeFile(source, 'new firmware');
+
+    const result = await outputMirror.mirrorArtifacts(project, target, [source]);
+
+    assert.deepEqual(result.copied, [current]);
+    assert.equal(await fs.readFile(current, 'utf8'), 'new firmware');
+    await assert.rejects(fs.stat(old), { code: 'ENOENT' });
+});
+
 test('replacing a previously linked mirror file leaves its hard link target untouched', async t => {
     const { root, project, target, directory } = await fixture(t);
     const native = path.join(root, 'native.elf');

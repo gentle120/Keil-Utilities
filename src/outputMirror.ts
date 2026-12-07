@@ -306,7 +306,8 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
             if (!entry.isFile() || entry.isSymbolicLink() || !mirrored.has(extname(entry.name).toLowerCase())) continue;
             const path = join(writable, entry.name);
             const key = keilPathKey(path);
-            if (current.has(key) || configured.has(key) || isConfiguredExecutable(project, path)) continue;
+            // Reported copies use the project path, which may be an alias of the writable directory.
+            if (current.has(keilPathKey(join(directory, entry.name))) || configured.has(key) || isConfiguredExecutable(project, path)) continue;
             await rm(path, { force: true }).catch(error => {
                 (result.warnings ??= []).push(`${entry.name}: stale artifact could not be removed (${error instanceof Error ? error.message : String(error)})`);
             });

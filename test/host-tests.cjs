@@ -26,7 +26,7 @@ const { verifyEnvironmentDiagnostics } = require('./host-environment-regression.
 const { verifyPostCleanRefresh } = require('./host-refresh-regression.cjs');
 const { verifySharedLegacyOutput } = require('./host-legacy-output-regression.cjs');
 
-const providerId = 'keil-utility-local.keil-utility';
+const providerId = require('./extension-id.cjs');
 const managedCpp = configurations => configurations.find(entry =>
     /^Keil Utility(?: \(\d+\))?$/.test(entry?.name ?? '') &&
     Array.isArray(entry?.includePath) && Array.isArray(entry?.defines) &&
@@ -184,7 +184,7 @@ async function verifyPreLaunchBuild(root) {
             }]
         }));
 
-        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await vscode.extensions.getExtension(providerId).activate();
         await vscode.workspace.getConfiguration('keilUtility')
             .update('installDirectory', installation, vscode.ConfigurationTarget.Global);
         await vscode.commands.executeCommand('keilUtility.discover');
@@ -315,7 +315,7 @@ async function verifyWorkspaceBuild(root) {
             fs.writeFile(source, 'int workspace_value;\n'),
             fs.writeFile(listing, 'older listing not created by this build')
         ]);
-        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await vscode.extensions.getExtension(providerId).activate();
         await config.update('installDirectory', installation, vscode.ConfigurationTarget.Global);
         await config.update('workspaceBuild.continueOnError', true, vscode.ConfigurationTarget.Global);
         await command('detectInstallation');
@@ -1871,7 +1871,7 @@ async function run() {
         return;
     }
     if (process.env.KEIL_HOST_ONLY === 'target-settings') {
-        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await vscode.extensions.getExtension(providerId).activate();
         await verifyTargetOptionsAndBuildTask(root, undefined, true);
         return;
     }

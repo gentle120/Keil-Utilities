@@ -79,6 +79,12 @@ function setOpenOcdScripts(t, directory) {
     });
 }
 
+async function assertOpenOcdInputPaths(args, flag, expected) {
+    const inputs = args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : []);
+    const resolvePaths = files => Promise.all(files.map(file => fs.realpath(file)));
+    assert.deepEqual(await resolvePaths(inputs), await resolvePaths(expected));
+}
+
 function processDouble(t) {
     const child = new EventEmitter();
     child.pid = 24680;
@@ -442,11 +448,8 @@ test('OpenOCD auto-selected target and its helper scripts cannot be shadowed by 
     const { args, options } = await fake.started;
     fake.child.finish();
     await run;
-    assert(args.includes(stockTarget));
-    assert(args.includes(stockInterface));
-    assert(args.includes(scripts));
-    assert(!args.includes(project));
-    assert(!args.includes(localTarget));
+    await assertOpenOcdInputPaths(args, '-f', [stockInterface, stockTarget]);
+    await assertOpenOcdInputPaths(args, '-s', [scripts]);
     assert.notEqual(options.cwd, project);
     assert(options.env, 'inheriting the environment would restore the project script search path');
     assert.equal(options.env.OPENOCD_SCRIPTS, undefined);
@@ -475,9 +478,8 @@ test('OpenOCD searches installation helpers before project helpers for an explic
     const { args, options } = await fake.started;
     fake.child.finish();
     await run;
-    const inputValues = flag => args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : []);
-    assert.deepEqual(inputValues('-f'), [customInterface, stockTarget, extra]);
-    assert.deepEqual(inputValues('-s'), [scripts, project]);
+    await assertOpenOcdInputPaths(args, '-f', [customInterface, stockTarget, extra]);
+    await assertOpenOcdInputPaths(args, '-s', [scripts, project]);
     assert.notEqual(options.cwd, project, 'the working directory must not take precedence over installed helpers');
 });
 

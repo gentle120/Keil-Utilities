@@ -1,3 +1,4 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -234,7 +235,7 @@ async function run() {
             return originalPanelUpdate.call(this);
         };
 
-        const extension = vscode.extensions.getExtension('keil-utility-local.keil-utility');
+        const extension = vscode.extensions.getExtension(extensionId);
         assert(extension, 'Keil Utility is available in the Extension Host');
         await extension.activate();
         await vscode.commands.executeCommand('keilUtility.detectInstallation');

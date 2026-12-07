@@ -1,3 +1,4 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const Module = require('node:module');
@@ -343,7 +344,7 @@ test('managed OpenOCD launch verifies the complete ELF before halting at reset',
         <TargetArmAds/></TargetOption></Target></Targets></Project>`);
     await fs.writeFile(f.target.executable, armElf(27));
     const { configurations: [config] } = parse(await fs.readFile(f.destination, 'utf8'));
-    const storage = path.join(f.directory, 'workspaceStorage', 'a'.repeat(32), 'keil-utility-local.keil-utility');
+    const storage = path.join(f.directory, 'workspaceStorage', 'a'.repeat(32), extensionId);
     const executable = await f.resolveElf(config, storage);
     const resolved = { ...config, executable };
     const launch = await f.prepareLaunch(resolved);

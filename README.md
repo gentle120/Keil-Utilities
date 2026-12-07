@@ -9,15 +9,14 @@
 </p>
 
 <p align="center">
-  <sub>C51 · C251 · ARM ｜ Windows ｜ VS Code 1.89+ ｜ 0.0.1</sub>
+  <sub>C51 · C251 · ARM ｜ Windows x64 ｜ VS Code 1.89+ ｜ 0.0.1 预览版</sub>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/VS%20Code-1.89%2B-4D6BFE?style=flat-square" alt="VS Code 1.89+">
-  <img src="https://img.shields.io/badge/platform-Windows-4493F8?style=flat-square" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-4493F8?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/Keil-C51%20%7C%20C251%20%7C%20ARM-2EA44F?style=flat-square" alt="C51, C251, ARM">
   <img src="https://img.shields.io/badge/license-MIT-2EA44F?style=flat-square" alt="MIT License">
-  <img src="https://img.shields.io/badge/version-0.0.1-8957E5?style=flat-square" alt="0.0.1">
 </p>
 
 ## 简介
@@ -40,23 +39,16 @@ Keil Utility 是面向 Windows 的 VS Code 扩展，支持 C51、C251 与 ARM。
 
 | 项目 | 要求 |
 | --- | --- |
-| 操作系统 | Windows |
+| 首发安装包 | Windows x64 |
 | Keil µVision | 5.x，含 ARMCC、ARMCLANG、C51 或 C251 |
 | VS Code | 1.89+；调试 Cortex-M 需安装 Cortex-Debug |
 | 烧录 / 识别 | 按后端安装 pyOCD、OpenOCD 或 J-Link；识别需 OpenOCD 0.12+ 与 CMSIS-DAP / ST-Link 探针 |
 
 ## 安装
 
-当前版本 0.0.1，未上架 Marketplace。
+在 VS Code 扩展视图中搜索 `gentle120.keil-utility`，选择预发行版本。离线安装可在扩展视图菜单里选择 **从 VSIX 安装**。
 
-```sh
-git clone https://github.com/gentle120/Keil-Utility.git
-cd Keil-Utility
-npm install
-```
-
-- 源码运行：用 VS Code 打开仓库，按 `F5`。
-- 本地安装：`npm run package`，执行 `Extensions: Install from VSIX…`，选择 `dist/*.vsix`。
+如果装过 `keil-utility-local.keil-utility`，请先在当前工作区禁用旧版，再启用新版。旧版的扩展状态和缓存不会自动带过来；需要时重新导入工程、选择目标和烧录后端，并在 C/C++ 配置里重新选择 Keil Utility。
 
 ## 快速开始
 
@@ -101,10 +93,11 @@ J-Link 打开 SEGGER 官方安装包页面，由用户接受条款并运行安�
 - 烧录与调试连接不写回 µVision，按工程目标保存在 VS Code 会话。
 - 芯片识别只读，不保证唯一型号。
 - 调试仅覆盖 Cortex-M；ARM7/9/11 与 Cortex-A/R 使用 µVision。
+- 预览版的自动测试覆盖工程导入、构建报告和烧录及调试配置。真实烧录、断点调试和探针驱动须按板卡和工具组合验证。
 
 ## 开发
 
-`npm install` → `npm run compile`；测试 `npm test`；打包 `npm run package`。架构与优化记录见 [`docs/`](docs/)。
+使用 Node.js 22（22.13 或更新版本）。执行 `npm ci`，用 VS Code 打开仓库后按 `F5` 启动扩展开发宿主。执行 `npm test` 运行单测，或运行 `npm run package` 生成 Windows x64 预览版 VSIX。架构与优化记录见 [`docs/`](docs/)。
 
 ## 关系与许可证
 

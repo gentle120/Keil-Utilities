@@ -1,3 +1,4 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -213,7 +214,7 @@ async function run() {
         };
         await vscode.workspace.getConfiguration('keilUtility')
             .update('installDirectory', installation, vscode.ConfigurationTarget.Global);
-        await vscode.extensions.getExtension('keil-utility-local.keil-utility').activate();
+        await vscode.extensions.getExtension(extensionId).activate();
         await commands('language', 'en');
         await commands('discover');
         await commands('detectInstallation');

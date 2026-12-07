@@ -66,7 +66,7 @@ async function main() {
             '<project><PathAndName>Peer/Peer.uvprojx</PathAndName></project></ProjectWorkspace>');
         await write('profile/User/settings.json', JSON.stringify({ 'chat.disableAIFeatures': true }));
         await write('driver/package.json', JSON.stringify({
-            publisher: 'keil-utility-local', name: 'workspace-import-test-driver', version: '0.0.1',
+            publisher: 'keil-utility-tests', name: 'workspace-import-test-driver', version: '0.0.1',
             engines: { vscode: '^1.89.0' }, activationEvents: ['onStartupFinished'], main: './activate.cjs'
         }));
         const host = path.join(__dirname, 'host-workspace-import.cjs');

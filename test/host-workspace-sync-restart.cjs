@@ -1,8 +1,9 @@
+const extensionId = require('./extension-id.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createRequire } = require('node:module');
-const extension = require('vscode').extensions.getExtension('keil-utility-local.keil-utility');
+const extension = require('vscode').extensions.getExtension(extensionId);
 const vscode = createRequire(path.join(extension.extensionPath, 'package.json'))('vscode');
 
 const command = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
