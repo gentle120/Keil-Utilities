@@ -80,6 +80,7 @@ import { createGroupSourceFile, createSourceGroupDirectory, SourceCreationError,
     sourceGroupChoices, unregisteredSourceFiles } from '../sourceFileCreation';
 import { inspectSourceOptions } from '../sourceOptions';
 import { changeSourceOnDisk, SourceOperationError } from '../sourceOperations';
+import { sourcePathMatches } from '../sourceTree';
 import { SourceOptionsView } from '../sourceOptionsView';
 import { languageFromState, TextKey, translate } from '../strings';
 import { hasUnsavedBuildSettings, notifyTargetSettings, SettingsSection, showTargetSettings, TargetSettingsBusy, TargetSettingsConflict } from '../targetSettings';
@@ -1022,8 +1023,9 @@ export class ExtensionHost {
         const chipIssue = pyocd && !pyOcdTargetId(profile.target) ? t('flashInvalidChip')
             : nativeIssue && (!editor || nativeIssue !== 'probe') ? nativeFlashReason(profile, t) : undefined;
         const knownEditorProbe = editorScan?.probes?.some(item => item.id === profile.probe);
+        const automaticProbe = profile.backend === 'openocd' && profile.adapter === 'stlink' && !profile.probe;
         const probeIssue = editor && !legacy
-            ? !profile.probe ? t('flashChooseProgrammingProbe')
+            ? !profile.probe && !automaticProbe ? t('flashChooseProgrammingProbe')
                 : nativeIssue === 'probe' ? nativeFlashReason(profile, t)
                 : !probe && (pyocd || knownEditorProbe) ? probeNote ?? t('flashProbeUnavailable') : undefined
             : pyocd && !probe ? probeNote ?? t(profile.probe ? 'flashProbeUnavailable' : 'flashChooseProbe') : undefined;
@@ -1138,7 +1140,10 @@ export class ExtensionHost {
                 recovery: flashRecovery,
                 probes: probes?.map(probe => ({ ...probe, ambiguous: !matchingProbe(probes, probe.id) })), probeNote,
                 usbProbes: editor && supported && vscode.workspace.isTrusted ? usbChoices(profile, verifiedEditorProbes ?? []) : undefined,
-                probeScanning: !!scan?.scanning, probeScanError: scan?.error,
+                probeScanning: !!scan?.scanning,
+                // pyOCD enumeration is irrelevant for OpenOCD/J-Link backends; their probe is
+                // chosen through the native connection settings (or auto ST-Link selection).
+                probeScanError: profile.backend === 'pyocd' ? scan?.error : undefined,
                 chipDetection, chipDetecting, chipDetectError
             },
             debug: launch && attach ? {
@@ -3368,6 +3373,7 @@ export class ExtensionHost {
         const sourceContext = typeof rawSourceContext === 'string' && !physicalSourceActions.has(action)
             ? rawSourceContext.replace(/Protected$/, '') : rawSourceContext;
         if (fromView && typeof rawSourceContext === 'string' && rawSourceContext.endsWith('ReadOnly')
+            && action !== 'removeExternalSources'
             && (editActions.has(action) || action === 'renameSelection' || action === 'deleteSelection')) {
             void vscode.window.showWarningMessage(t('readOnlySource'));
             return false;
@@ -3477,6 +3483,7 @@ export class ExtensionHost {
                 if (picked) {
                     language = languageFromState(picked.value);
                     nativeFlashTools.clear();
+                    update();
                     await store.setLanguage(language);
                 }
             } else if (action === 'workspaceBuild' || action === 'workspaceRebuild') {
@@ -3867,6 +3874,32 @@ export class ExtensionHost {
                             requestRefresh();
                         }
                     }
+                } else if (action === 'removeExternalSources') {
+                    if (fromView && seen !== revision) throw new ProjectConflict();
+                    if (!vscode.workspace.isTrusted) throw new UserError('editTrust');
+                    const folderValue = typeof value === 'string' ? value : directory;
+                    if (!folderValue) return false;
+                    const folderPath = resolve(folderValue);
+                    const underFolder = (candidate: string) => sourcePathMatches(candidate, folderPath, 'folder');
+                    const referenced = target.groups.some(group =>
+                        (!!group.directory && underFolder(group.directory)) || group.files.some(file => underFolder(file.path)));
+                    if (!referenced) {
+                        void vscode.window.showInformationMessage(t('removeExternalNone'));
+                        return false;
+                    }
+                    await preflight(entry, action);
+                    if (entry !== snapshot || target !== current()?.target || disposed) throw new ProjectConflict();
+                    const confirmed = await confirmOperation(t('removeExternalConfirm', basename(folderPath)),
+                        t('removeExternalSources'), t('cancelOperation'), undefined, t('removeExternalDetail'));
+                    if (!confirmed) return false;
+                    await preflight(entry, action);
+                    if (entry !== snapshot || target !== current()?.target || seen !== revision || disposed) throw new ProjectConflict();
+                    setSnapshot(await editProject(entry, target.name, {
+                        kind: 'removeSourcePaths', paths: [], directories: [folderPath], dropEmptyGroups: true
+                    }, () => checkDirty(entry)));
+                    await cppSync;
+                    requestRefresh();
+                    void vscode.window.showInformationMessage(t('removeExternalDone', basename(folderPath)));
                 } else if (editActions.has(action)) {
                     if (fromView && action !== 'addGroup') {
                         const validGroup = ref?.group !== undefined && ref.file === undefined

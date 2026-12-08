@@ -101,7 +101,7 @@ export class FlashApp extends FlashPage {
     override render(): TemplateResult {
         const view = this.view;
         const project = view?.project;
-        const identity = project && this.tab.id !== 'probe' ? `${project.name} / ${project.target}` : undefined;
+        const identity = project ? `${project.name} / ${project.target}` : undefined;
         const workbench = this.tab.id === 'workbench';
         const pages: NavItem[] = (view?.legacy ? legacyTabs : TABS).map(({ id, label }) => ({ id, label: panelText(label) }));
         const page = view ? html`

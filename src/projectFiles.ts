@@ -367,7 +367,7 @@ export async function disableBuildSound(snapshot: ProjectSnapshot, beforeWrite?:
 export type AddSourceFiles = { kind: 'addFiles'; group: number | string; paths: string[] };
 export type AddSourceGroup = { kind: 'addGroup'; name: string; directory?: string };
 export type SourcePathEdit =
-    | { kind: 'removeSourcePaths'; paths: readonly string[]; directories?: readonly string[] }
+    | { kind: 'removeSourcePaths'; paths: readonly string[]; directories?: readonly string[]; dropEmptyGroups?: boolean }
     | { kind: 'renameSourcePath'; from: string; to: string; directory: boolean };
 export type SourceControlsEdit = {
     kind: 'sourceControls';
@@ -673,6 +673,22 @@ export function editSourcePathsXml(xml: string, project: string, edit: SourcePat
         for (const group of elements(element(target, 'Groups'), 'Group')) {
             const marker = sourceDirectoryMarker(group);
             const markerNode = marker && sourceMarkerNode(xml, group);
+            if (edit.kind === 'removeSourcePaths' && edit.dropEmptyGroups) {
+                const fileNodes = elements(group, 'Files').flatMap(block => elements(block, 'File'));
+                const removable = (file: XmlNode) => {
+                    const filePath = value(element(file, 'FilePath'));
+                    if (!filePath) return false;
+                    const absolute = resolveKeilPath(root, filePath);
+                    return edit.paths.some(source => sourcePathMatches(absolute, source, 'file'))
+                        || !!edit.directories?.some(source => sourcePathMatches(absolute, source, 'folder'));
+                };
+                const markerRemoved = !!marker && !!markerNode &&
+                    !!edit.directories?.some(path => sourcePathMatches(resolveKeilPath(root, marker), path, 'folder'));
+                if (fileNodes.length > 0 && fileNodes.every(removable) && (!marker || markerRemoved)) {
+                    edits.push(removeXml(xml, group));
+                    continue;
+                }
+            }
             if (marker && markerNode) {
                 const directory = resolveKeilPath(root, marker);
                 if (edit.kind === 'removeSourcePaths') {

@@ -110,7 +110,10 @@ export function isNativeProbeSerial(value: unknown, adapter?: FlashProfile['adap
 
 export function nativeFlashConfigurationIssue(profile: FlashProfile): NativeFlashIssue | undefined {
     if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return 'backend';
-    if (!isNativeProbeSerial(profile.probe, profile.backend === 'jlink' ? 'jlink' : profile.adapter)) return 'probe';
+    // ST-Link clones and some single-probe setups expose no stable serial. OpenOCD's
+    // ST-Link driver can select the only connected probe when no serial is given.
+    const automaticStlink = profile.backend === 'openocd' && profile.adapter === 'stlink' && !profile.probe;
+    if (!automaticStlink && !isNativeProbeSerial(profile.probe, profile.backend === 'jlink' ? 'jlink' : profile.adapter)) return 'probe';
     if (profile.transport !== undefined && profile.transport !== 'swd' && profile.transport !== 'jtag') return 'transport';
     if (profile.speed !== undefined && (!Number.isInteger(profile.speed) || profile.speed < 1 || profile.speed > 100000)) return 'speed';
     if (profile.target !== undefined && (typeof profile.target !== 'string' || profile.target !== profile.target.trim()
@@ -160,7 +163,7 @@ export function openOcdTransportSelection(adapter?: FlashProfile['adapter'], tra
 export function openOcdAdapterCommands(profile: FlashProfile): string[] {
     const issue = nativeFlashConfigurationIssue(profile);
     if (issue) throw new NativeFlashError(issue);
-    return [`adapter serial ${quoteOpenOcdWord(profile.probe!)}`,
+    return [...(profile.probe ? [`adapter serial ${quoteOpenOcdWord(profile.probe)}`] : []),
         openOcdTransportSelection(profile.adapter, profile.transport), `adapter speed ${profile.speed ?? 4000}`];
 }
 
@@ -412,7 +415,7 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
     const openocd = backend === 'openocd' ? await resolveOpenOcdConfigs(selected, cwd, search, signal) : undefined;
     const tool = backend === 'openocd' ? 'OpenOCD' : 'J-Link';
     const connection = `${tool} · ${selected.target || selected.targetConfig || selected.configFiles?.join(', ')}`
-        + ` · ${selected.adapter || (backend === 'jlink' ? 'J-Link' : 'CMSIS-DAP')} (${selected.probe})`
+        + ` · ${selected.adapter || (backend === 'jlink' ? 'J-Link' : 'CMSIS-DAP')} (${selected.probe ?? 'auto'})`
         + ` · ${(selected.transport ?? 'swd').toUpperCase()} · ${selected.speed ?? 4000} kHz`;
     let started = false;
     return Object.freeze({
@@ -442,7 +445,7 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                         '-f', openocd.files[0].value,
                         ...openOcdAdapterCommands(selected).flatMap(command => ['-c', command]),
                         ...openocd.files.slice(1).flatMap(config => ['-f', config.value]),
-                        '-c', `adapter serial ${quoteOpenOcdWord(selected.probe!)}; adapter speed ${selected.speed ?? 4000}`,
+                        '-c', `${selected.probe ? `adapter serial ${quoteOpenOcdWord(selected.probe)}; ` : ''}adapter speed ${selected.speed ?? 4000}`,
                         // Unlike echo, Tcl stdout is not redirected by log_output.
                         '-c', `program ${quoteOpenOcdWord(firmware)} verify reset; puts stdout "\\n${flashCompleteMarker}"; shutdown`];
                 } else {

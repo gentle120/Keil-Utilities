@@ -530,6 +530,7 @@ test('detector selection stays separate from the programming connection', async 
     const { page, main, action, switchTo } = await openFlash(t, { ...readyView, idle: false, detector });
     await switchTo('芯片识别');
     assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
+    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug');
     assert.equal(await main.locator('.page-subtitle').count(), 0);
     assert.ok(await action('scanDetectionProbes').isEnabled(), 'a broken project does not prevent standalone detection');
     await main.locator('#ku-detection-probe-select').selectOption('USB-101');

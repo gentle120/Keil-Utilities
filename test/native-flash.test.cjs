@@ -215,6 +215,24 @@ test('OpenOCD configuration offers the known chip script first and reuses the sa
     assert.equal(existing.targetConfig, undefined);
 });
 
+test('OpenOCD ST-Link editing offers automatic probe selection for serial-less clones', async t => {
+    const existing = { ...openOcd, adapter: 'stlink', probe: 'ST100ABC' };
+    t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
+        switch (options.title) {
+            case 'flashProbeTitle': return items.find(item => item.label === 'flashEditConnection');
+            case 'flashAdapter': return items.find(item => item.label === 'ST-Link');
+            case 'flashSerial': return items.find(item => item.label === 'flashProbeAuto');
+            case 'flashTransport': return items[0];
+            default: return items[0];
+        }
+    });
+    t.mock.method(vscode.window, 'showInputBox', async options => options.value);
+    const selected = await selectNativeFlashProfile(existing, { device: 'STM32F103C8' }, '.', key => key);
+    assert.equal(selected.adapter, 'stlink');
+    assert.equal(selected.probe, undefined, 'the serial-less clone relies on OpenOCD selecting the only probe');
+    assert(selected.targetConfig);
+});
+
 test('OpenOCD configuration retains a saved board script list without adding a default target cfg', async t => {
     const existing = { backend: 'openocd', probe: 'BP100100', configFiles: ['board/my-board.cfg', 'board/reset.cfg'] };
     t.mock.method(vscode.window, 'showQuickPick', async (items, options) => {
@@ -302,6 +320,9 @@ test('OpenOCD validates a manually entered cfg independently of the probe settin
 test('native profiles require an exact usable serial, target configuration and bounded transport speed', () => {
     assert.equal(nativeFlashConfigurationIssue(openOcd), undefined);
     assert.equal(nativeFlashConfigurationIssue(jlink), undefined);
+    assert.equal(nativeFlashConfigurationIssue({ ...openOcd, adapter: 'stlink', probe: undefined }), undefined,
+        'OpenOCD may select the only connected ST-Link when a clone exposes no serial');
+    assert.equal(nativeFlashConfigurationIssue({ ...openOcd, adapter: 'cmsis-dap', probe: undefined }), 'probe');
     const invalid = [
         [{ ...openOcd, probe: undefined }, 'probe'],
         [{ ...openOcd, probe: '*' }, 'probe'],
@@ -385,6 +406,10 @@ test('ST-Link transport follows the loaded driver while CMSIS-DAP and J-Link kee
     assert.match(selection, /\[capture \{transport list\}\]/, 'the running OpenOCD determines the transport spelling');
     assert.match(selection, /transport select jtag/, 'newer OpenOCD uses the unprefixed spelling');
     assert(openOcdAdapterCommands(openOcd).includes('transport select swd'));
+    const automatic = openOcdAdapterCommands({ ...openOcd, adapter: 'stlink', probe: undefined });
+    assert.equal(automatic.some(command => command.startsWith('adapter serial')), false,
+        'a serial-less ST-Link lets OpenOCD select the only connected probe');
+    assert(automatic.some(command => command.startsWith('adapter speed')));
     assert(openOcdAdapterCommands({ ...openOcd, adapter: 'jlink', probe: '123456789' })
         .includes('transport select swd'));
 });
@@ -560,6 +585,22 @@ test('OpenOCD chooses the matching adapter script and applies selection before t
             await pending;
         });
     }
+});
+
+test('OpenOCD ST-Link without a serial omits adapter serial and uses the only probe', async t => {
+    const f = await fixture(t);
+    const fake = processDouble(t);
+    const prepared = await prepareNativeFlash({ ...openOcd, adapter: 'stlink', probe: undefined },
+        f.image, f.directory, { openocdPath: f.tool });
+    assert(prepared.connection.includes('(auto)'));
+    const pending = prepared.run(() => {});
+    const { args } = await fake.started;
+    assert(args.includes('interface/stlink.cfg'));
+    assert.equal(args.some(value => value.includes('adapter serial')), false,
+        'serial-less ST-Link must not send an empty adapter serial');
+    assert(args.some(value => value.includes('adapter speed 4000')));
+    fake.child.finish();
+    await pending;
 });
 
 test('J-Link uses an exact USB serial and an ELF snapshot with a noninteractive Commander script', async t => {

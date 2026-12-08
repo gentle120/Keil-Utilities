@@ -273,7 +273,11 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
     const undefinedNames = new Set<string>();
     const armOptions = new Map<ArmOption, string>();
     if (target.product !== 'ARM') {
-        definitions.set(`__${target.product}__`, `__${target.product}__`);
+        // Cx51 library headers compare the compiler macro with a version number
+        // (#if __C251__ >= 200), so a bare define selects the oldest branch.
+        // C51 V9.60 and C251 V5.60 encode their version as version * 100.
+        const version = target.product === 'C51' ? 960 : 560;
+        definitions.set(`__${target.product}__`, `__${target.product}__=${version}`);
         // Keil Assistant compatibility: sources often guard interrupt keywords with these names.
         definitions.set(`__VSCODE_${target.product}__`, `__VSCODE_${target.product}__`);
     }

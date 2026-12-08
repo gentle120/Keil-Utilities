@@ -47,6 +47,7 @@
     "command.flashToolSettings": "配置烧录工具路径",
     "command.deleteFile": "从磁盘删除文件",
     "command.deleteFolder": "从磁盘删除文件夹",
+    "command.removeExternalSources": "从工程移除文件夹",
     "command.renameFile": "重命名文件",
     "command.renameFolder": "重命名文件夹",
     "command.renameSelection": "重命名选中的文件或文件夹",

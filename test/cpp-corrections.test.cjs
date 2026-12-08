@@ -124,7 +124,7 @@ test('the source root gets a C/C++ profile when MDK-ARM is already a separate wo
 test('C51 and C251 mdk imports configure the workspace folder that contains their sibling source', async t => {
     const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-legacy-cpp-roots-'));
     t.after(() => fs.rm(temp, { recursive: true, force: true }));
-    for (const [product, directoryName] of [['C51', 'MDK'], ['C251', 'mdk']]) {
+    for (const [product, directoryName, version] of [['C51', 'MDK', 960], ['C251', 'mdk', 560]]) {
         const folder = path.join(temp, product);
         const metadata = path.join(folder, directoryName);
         const sourceFolder = uri(folder);
@@ -150,7 +150,7 @@ test('C51 and C251 mdk imports configure the workspace folder that contains thei
         const { configurations: [profile] } = JSON.parse(await fs.readFile(path.join(folder, '.vscode', 'c_cpp_properties.json')));
         assert.equal(profile.name, 'Keil Utility');
         assert(profile.includePath.includes(path.join(folder, 'user')));
-        assert(profile.defines.includes(`__${product}__`));
+        assert(profile.defines.includes(`__${product}__=${version}`));
         assert(profile.defines.includes('LEGACY_BOARD'));
         assert.equal(await fs.readFile(path.join(metadataSettings, 'c_cpp_properties.json'), 'utf8'), userProperties);
     }
@@ -573,14 +573,14 @@ test('C51 and C251 keep their legacy configuration and configured local includes
     const folder = path.dirname(file);
     const legacyHeader = path.join(root, 'keil-8051-intellisense.h');
     const toolchainInclude = path.join(root, 'Keil', 'INC');
-    for (const [tag, product] of [['51', 'C51'], ['251', 'C251']]) {
+    for (const [tag, product, version] of [['51', 'C51', 960], ['251', 'C251', 560]]) {
         const [target] = (await project(file, product,
             `<TargetCommonOption><IncludePath>Custom INC</IncludePath></TargetCommonOption><Target${tag}/>`,
             group(source('main.c')), false)).targets;
         const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'), { toolchainInclude, legacyHeader });
         assert.deepEqual(config, {
             includePath: [folder, path.join(folder, 'Custom INC'), toolchainInclude],
-            defines: [`__${product}__`, `__VSCODE_${product}__`],
+            defines: [`__${product}__=${version}`, `__VSCODE_${product}__`],
             compilerPath: '',
             forcedInclude: [legacyHeader],
             intelliSenseMode: 'gcc-x86',
@@ -670,7 +670,7 @@ test('C51 and C251 project native DEFINE and INCDIR directives through target, g
     const file = board('A');
     const folder = path.dirname(file);
     const compiler = (tag, controls) => `<${tag}><VariousControls>${controls}</VariousControls></${tag}>`;
-    for (const [tag, product, groupFileTag] of [['51', 'C51', '51'], ['251', 'C251', '251'], ['251', 'C251', '51']]) {
+    for (const [tag, product, groupFileTag, version] of [['51', 'C51', '51', 960], ['251', 'C251', '251', 560], ['251', 'C251', '51', 560]]) {
         const options = `<Target${tag}>${compiler(product, `
             <MiscControls>DEFINE (BOARD=1, BASE) INCDIR(".\\Board Headers";.\\Headers)</MiscControls>
         `)}</Target${tag}>`;
@@ -684,7 +684,7 @@ test('C51 and C251 project native DEFINE and INCDIR directives through target, g
         </Group>`;
         const [target] = (await project(file, product, options, groups, false)).targets;
         const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
-        assert.deepEqual(config.defines, [`__${product}__`, `__VSCODE_${product}__`, 'BOARD=2', 'BASE', 'LOCAL=3']);
+        assert.deepEqual(config.defines, [`__${product}__=${version}`, `__VSCODE_${product}__`, 'BOARD=2', 'BASE', 'LOCAL=3']);
         assert.deepEqual(config.includePath, [folder, path.join(folder, 'Board Headers'), path.join(folder, 'Headers'),
             path.join(root, 'Group'), path.join(folder, 'Local')]);
     }
@@ -711,7 +711,7 @@ test('C251 file includes replace group includes while target and inherited INCDI
             const [target] = (await project(file, 'C251', options, groups, false)).targets;
             const config = sourceConfiguration(folder, target, path.join(folder, 'main.c'));
             assert.deepEqual(config.includePath, [folder, ...includeFolders.map(name => path.join(folder, name))]);
-            assert.deepEqual(config.defines, ['__C251__', '__VSCODE_C251__', 'BOARD', 'GROUP']);
+            assert.deepEqual(config.defines, ['__C251__=560', '__VSCODE_C251__', 'BOARD', 'GROUP']);
         }
     }
 });

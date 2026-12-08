@@ -51,7 +51,7 @@ export function flashConnectionDetails(profile: FlashProfile, t: Text): { label:
     if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return [];
     return [
         { label: t('flashAdapter'), value: adapterLabel(profile) },
-        { label: t('flashSerial'), value: profile.probe ?? '' },
+        { label: t('flashSerial'), value: profile.probe ?? t('flashProbeAuto') },
         { label: t('flashTransport'), value: (profile.transport ?? 'swd').toUpperCase() },
         { label: t('flashSpeed'), value: String(profile.speed ?? 4000) },
         ...(profile.backend === 'jlink' ? [{ label: t('flashMcu'), value: profile.target ?? '' }]
@@ -162,21 +162,31 @@ export async function selectNativeFlashProfile(profile: FlashProfile, target: Ke
         else delete next.interfaceConfig;
     }
     const adapter = next.backend === 'jlink' ? 'jlink' : next.adapter;
+    // OpenOCD can select the only connected ST-Link; clones often expose no stable serial.
+    const automatic = next.backend === 'openocd' && next.adapter === 'stlink';
     const serials = new Map(probes.filter(probe => isNativeProbeSerial(probe.id, adapter))
         .map(probe => [probe.id, { label: probe.name, description: probe.id, serial: probe.id }]));
     const saved = isNativeProbeSerial(next.probe, adapter) ? next.probe : undefined;
     const choice = await vscode.window.showQuickPick([
+        ...(automatic ? [{ label: t('flashProbeAuto'), description: t('flashProbeAutoDetail'),
+            serial: undefined, automatic: true }] : []),
         ...(saved ? [serials.get(saved) ?? { label: saved, serial: saved }] : []),
         { label: t('flashEnterSerial'), description: next.probe, serial: undefined },
         ...[...serials.values()].filter(probe => probe.serial !== saved)
     ], { title: t('flashSerial'), ignoreFocusOut: true });
     if (!choice) return;
-    const serial = choice.serial ?? await vscode.window.showInputBox({
-        title: t('flashSerial'), value: next.probe ?? '', ignoreFocusOut: true,
-        validateInput: value => isNativeProbeSerial(value.trim(), adapter) ? undefined : t('flashInvalidSerial')
-    });
-    if (!serial) return;
-    next.probe = serial.trim();
+    if ('automatic' in choice && choice.automatic) {
+        delete next.probe;
+    } else {
+        const serial = choice.serial ?? await vscode.window.showInputBox({
+            title: t('flashSerial'), value: next.probe ?? '', ignoreFocusOut: true,
+            validateInput: value => (!value.trim() && automatic) || isNativeProbeSerial(value.trim(), adapter)
+                ? undefined : t('flashInvalidSerial')
+        });
+        if (serial === undefined) return;
+        if (serial.trim()) next.probe = serial.trim();
+        else delete next.probe;
+    }
     const transports = [
         { label: 'SWD', value: 'swd' as const }, { label: 'JTAG', value: 'jtag' as const }
     ];

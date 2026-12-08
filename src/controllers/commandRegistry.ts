@@ -33,7 +33,7 @@ export const commandActions = [
     ['openOutputFolder', 'openOutputFolder'], ['addGroup', 'addGroup'], ['renameGroup', 'renameGroup'], ['removeGroup', 'removeGroup'],
     ['createFolder', 'createFolder'], ['addFolder', 'addFolder'],
     ['addFiles', 'addFiles'], ['createFile', 'createFile'], ['includeSource', 'includeSource'], ['excludeSource', 'excludeSource'],
-    ['removeFile', 'removeFile'], ['moveFile', 'moveFile'], ['deleteFile', 'deleteFile'], ['deleteFolder', 'deleteFolder'],
+    ['removeExternalSources', 'removeExternalSources'], ['removeFile', 'removeFile'], ['moveFile', 'moveFile'], ['deleteFile', 'deleteFile'], ['deleteFolder', 'deleteFolder'],
     ['renameFile', 'renameFile'], ['renameFolder', 'renameFolder'],
     ['clean', 'clean'], ['problems', 'problems'], ['settings', 'settings'],
     ['configureInstallation', 'configureInstallation'], ['detectInstallation', 'detectInstallation'],

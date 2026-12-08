@@ -15,7 +15,7 @@ export const commandMessageActions = [
     'language', 'memorySettings', 'moveFile', 'open', 'openArtifact', 'openKeil',
     'openOutputFolder', 'openProject', 'output', 'problems', 'project',
     'pythonSettings', 'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts',
-    'refreshOutput', 'removeFile', 'removeGroup', 'renameFile', 'renameFolder', 'renameGroup',
+    'refreshOutput', 'removeExternalSources', 'removeFile', 'removeGroup', 'renameFile', 'renameFolder', 'renameGroup',
     'renameSelection', 'restoreProject', 'revealArtifact', 'revealProjectFolder', 'revealSource',
     'scanProbes', 'selectCompiler', 'selectFlashBackend', 'selectFlashProbe', 'setFlashBackend',
     'setFlashChip', 'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target', 'targetPaths',

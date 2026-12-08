@@ -65,9 +65,21 @@ function parseConfigurations(text: string) {
     return { array, nodes, configurations: nodes.map(node => structuredClone(getNodeValue(node)) as CppProfile | null) };
 }
 
+// Publisher ids this extension used under earlier names. Their generated profiles are still ours to
+// clean up; otherwise a dead provider id lingers and C/C++ falls back to its stale static profile.
+const legacyKeilProviders: ReadonlySet<string> = new Set([
+    'keil-utility-local.keil-utility',
+    'gentle120.keil-utility',
+]);
+
+function isLegacyKeilProvider(value: unknown): boolean {
+    return typeof value === 'string' && legacyKeilProviders.has(value);
+}
+
 function isKeilProfile(entry: CppProfile | null, provider: string): entry is CppProfile & { name: string } {
     if (!entry || typeof entry.name !== 'string' || !/^Keil Utility(?: \(\d+\))?$/.test(entry.name)) return false;
-    if (entry.configurationProvider !== undefined && entry.configurationProvider !== provider) return false;
+    if (entry.configurationProvider !== undefined && entry.configurationProvider !== provider
+        && !isLegacyKeilProvider(entry.configurationProvider)) return false;
     const variables = entry.customConfigurationVariables;
     if (variables !== undefined && (!variables || typeof variables !== 'object' || Array.isArray(variables) ||
         Object.keys(variables).length !== 1 || typeof (variables as Record<string, unknown>)[cppWorkspaceFolderVariable] !== 'string')) {

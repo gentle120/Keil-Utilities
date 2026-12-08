@@ -47,6 +47,7 @@
     "command.flashToolSettings": "Configure Flash Tool Paths",
     "command.deleteFile": "Delete File from Disk",
     "command.deleteFolder": "Delete Folder from Disk",
+    "command.removeExternalSources": "Remove Folder from Project",
     "command.renameFile": "Rename File",
     "command.renameFolder": "Rename Folder",
     "command.renameSelection": "Rename Selected File or Folder",

@@ -1,15 +1,15 @@
 <p align="center">
-  <img src="image/icon.png" alt="Keil Utility" width="128">
+  <img src="image/icon.png" alt="Keil Utilities" width="128">
 </p>
 
-<h1 align="center">Keil Utility</h1>
+<h1 align="center">Keil Utilities</h1>
 
 <p align="center">
   <strong>在 VS Code 中编译、烧录和调试现有 Keil 工程。</strong>
 </p>
 
 <p align="center">
-  <sub>C51 · C251 · ARM ｜ Windows x64 ｜ VS Code 1.89+ ｜ 0.0.1 预览版</sub>
+  <sub>C51 · C251 · ARM ｜ Windows x64 ｜ VS Code 1.89+</sub>
 </p>
 
 <p align="center">
@@ -46,9 +46,9 @@ Keil Utility 是面向 Windows 的 VS Code 扩展，支持 C51、C251 与 ARM。
 
 ## 安装
 
-在 VS Code 扩展视图中搜索 `gentle120.keil-utility`，选择预发行版本。离线安装可在扩展视图菜单里选择 **从 VSIX 安装**。
+在 VS Code 扩展视图中搜索 `gentle120.keilutility` 安装。离线安装可在扩展视图菜单里选择 **从 VSIX 安装**。
 
-如果装过 `keil-utility-local.keil-utility`，请先在当前工作区禁用旧版，再启用新版。旧版的扩展状态和缓存不会自动带过来；需要时重新导入工程、选择目标和烧录后端，并在 C/C++ 配置里重新选择 Keil Utility。
+如果装过 `keil-utility-local.keil-utility` 或 `gentle120.keil-utility`，请先在当前工作区禁用旧版，再启用新版。旧版的扩展状态和缓存不会自动带过来；需要时重新导入工程、选择目标和烧录后端，并在 C/C++ 配置里重新选择 Keil Utility。
 
 ## 快速开始
 
@@ -93,11 +93,11 @@ J-Link 打开 SEGGER 官方安装包页面，由用户接受条款并运行安�
 - 烧录与调试连接不写回 µVision，按工程目标保存在 VS Code 会话。
 - 芯片识别只读，不保证唯一型号。
 - 调试仅覆盖 Cortex-M；ARM7/9/11 与 Cortex-A/R 使用 µVision。
-- 预览版的自动测试覆盖工程导入、构建报告和烧录及调试配置。真实烧录、断点调试和探针驱动须按板卡和工具组合验证。
+- 自动测试覆盖工程导入、构建报告和烧录及调试配置。真实烧录、断点调试和探针驱动须按板卡和工具组合验证。
 
 ## 开发
 
-使用 Node.js 22（22.13 或更新版本）。执行 `npm ci`，用 VS Code 打开仓库后按 `F5` 启动扩展开发宿主。执行 `npm test` 运行单测，或运行 `npm run package` 生成 Windows x64 预览版 VSIX。架构与优化记录见 [`docs/`](docs/)。
+使用 Node.js 22（22.13 或更新版本）。执行 `npm ci`，用 VS Code 打开仓库后按 `F5` 启动扩展开发宿主。执行 `npm test` 运行单测，或运行 `npm run package` 生成 Windows x64 正式版 VSIX。架构与优化记录见 [`docs/`](docs/)。
 
 ## 关系与许可证
 

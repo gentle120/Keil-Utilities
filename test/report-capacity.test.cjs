@@ -208,6 +208,25 @@ test('loads .m251 listings and reads L251 segments without including gaps', asyn
     assert.ok(result.notes.every(note => !note.includes('no linker listing')));
 });
 
+test('C251 segment names are decoded and wrapped names are joined for the memory tree', () => {
+    const report = parseMapText('demo.m251', [
+        'L251 LINKER/LOCATER V4.66.93.0',
+        'MEMORY MAP OF MODULE:  DEMO (DEMO)',
+        'START     STOP      LENGTH    ALIGN  RELOC    MEMORY CLASS   SEGMENT NAME',
+        '000000H   000007H   000008H   ---    AT..     DATA           "REG BANK 0"',
+        '000008H   00001BH   000014H   BYTE   UNIT     EDATA          ?ED?DEMO',
+        'FF0000H   FF0018H   000019H   BYTE   INSEG    CODE           ?PR?MAIN?DEMO',
+        'FF0019H   FF002AH   000012H   BYTE   INSEG    CODE           ?PR?LONG_FUNCTION_NAME_THAT_WRAPS?DEM',
+        '                                                          -O',
+        'FF002BH   FF0030H   000006H   BYTE   INSEG    CODE           ?C?LIB_CODE',
+        '010000H   0107FFH   000800H   BYTE   UNIT     XDATA          ?STACK'
+    ].join('\n'));
+    assert.deepEqual(report.nodes.rom.map(node => node.name),
+        ['MAIN (DEMO)', 'LONG_FUNCTION_NAME_THAT_WRAPS (DEMO)', 'LIB_CODE']);
+    assert.equal(report.nodes.ram[0].name, 'STACK');
+    assert.equal(report.sections.find(section => section.name === 'MAIN (DEMO)')?.size, 25);
+});
+
 test('viewing a report with no completed build never writes a baseline', async t => {
     const { root, input, storage } = await reportFixture(t);
     await fs.writeFile(path.join(root, 'demo.map'), armRows(100));

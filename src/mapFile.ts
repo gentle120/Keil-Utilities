@@ -166,13 +166,34 @@ function armLinkerLimits(sections: MapSection[]): MapReport['linkerLimits'] {
     return flash || ramTotal ? { ...(flash ? { flash } : {}), ...(ramTotal ? { ram: ramTotal } : {}) } : undefined;
 }
 
+/** L251 segment names are compiler-internal ("?PR?main?demo"). Show the
+ *  symbol/module spelling in the memory report instead of the raw name. */
+function displayM51SegmentName(name: string): string {
+    const raw = name.trim().replace(/^"(.*)"$/, '$1');
+    if (!raw) return raw;
+    if (/^\?STACK\b/i.test(raw)) return 'STACK';
+    const prefix = /^\?(PR|CO|XD|ED|BI|HC|HD|NC|EC|PD|ID|C)\?/i.exec(raw);
+    if (prefix) {
+        const parts = raw.slice(prefix[0].length).split('?');
+        const symbol = parts[0] ?? '';
+        const module = parts.slice(1).join('?');
+        if (!module) return symbol;
+        // Interrupt-vector segments use a numeric module ("?PR?IV?0").
+        return /^\d+$/.test(module) ? `${symbol} ${module}` : `${symbol} (${module})`;
+    }
+    // Compiler-generated constants start with "?C_" (for example ?C_INITHDATA).
+    if (/^\?C_/.test(raw)) return raw.slice(3);
+    return raw;
+}
+
 function parseM51(path: string, lines: string[], c251: boolean): MapReport {
     const report = emptyReport(path, c251 ? 'm251' : 'm51');
     const segments: { label: string; size: number; rom: boolean; type: string }[] = [];
     const sections: MapSection[] = [];
     const nativeRow = /^\s*(CODE|REG|DATA|IDATA|XDATA|PDATA|BIT|CONST|EDATA|HDATA)\s+([0-9A-Fa-f]{4,8})H(?:\.[0-7])?\s+([0-9A-Fa-f]{4,8})H(?:\.([0-7]))?\s+\S+\s*(.*)$/i;
     const addressRow = /^\s*([0-9A-Fa-f]{4,8})H(?:\.[0-7])?\s+[0-9A-Fa-f]{4,8}H(?:\.[0-7])?\s+([0-9A-Fa-f]{4,8})H(?:\.([0-7]))?\s+\S+\s+\S+\s+(CODE|DATA|IDATA|XDATA|PDATA|BIT|EBIT|CONST|NCONST|HCONST|ECODE|EDATA|HDATA)\b\s*(.*)$/i;
-    for (const line of lines) {
+    for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
         if (/^\s*OVERLAY MAP OF MODULE/i.test(line)) break;
         const legacy = nativeRow.exec(line);
         const address = c251 ? addressRow.exec(line) : undefined;
@@ -181,8 +202,16 @@ function parseM51(path: string, lines: string[], c251: boolean): MapReport {
         const [, memoryClass, base, length, bits, name] = row;
         const size = parseInt(length, 16) + Number(bits ?? 0) / 8;
         if (!Number.isFinite(size) || size <= 0) continue;
+        let nativeName = name.trim();
+        // L251 wraps a long segment name onto a follow-up line, prefixing the rest with '-'.
+        while (index + 1 < lines.length) {
+            const continuation = /^\s+-(\S+)\s*$/.exec(lines[index + 1]);
+            if (!continuation) break;
+            nativeName += continuation[1];
+            index++;
+        }
         const type = memoryClass.toUpperCase();
-        const label = name.trim() || type;
+        const label = displayM51SegmentName(nativeName) || type;
         segments.push({ label, size, rom: /CODE|CONST/.test(type), type });
         sections.push({ name: label, address: base, size });
     }

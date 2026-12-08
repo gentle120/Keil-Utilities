@@ -1,9 +1,9 @@
 {
-    "name": "keil-utility",
-    "displayName": "Keil Utility",
+    "name": "keilutility",
+    "displayName": "Keil Utilities",
     "publisher": "gentle120",
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
-    "version": "0.0.1",
+    "version": "0.0.2",
     "license": "MIT",
     "icon": "image/icon.png",
     "repository": {
@@ -53,7 +53,7 @@
         "test:host:import": "npm run compile && node test/run-host-workspace-import.cjs && node test/run-host-workspace-sync-restart.cjs",
         "test:host:probe": "npm run compile && node test/run-host-probe-reservation.cjs",
         "test:uv4": "npm run compile && node test/uv4-smoke.cjs",
-        "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --pre-release --target win32-x64 --out dist/"
+        "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --target win32-x64 --out dist/"
     },
     "devDependencies": {
         "@vscode/codicons": "^0.0.45",
@@ -413,6 +413,13 @@
                 "title": "%command.deleteFolder%",
                 "category": "Keil Utility",
                 "icon": "$(trash)",
+                "enablement": "keilUtility.canEdit"
+            },
+            {
+                "command": "keilUtility.removeExternalSources",
+                "title": "%command.removeExternalSources%",
+                "category": "Keil Utility",
+                "icon": "$(remove)",
                 "enablement": "keilUtility.canEdit"
             },
             {
@@ -1001,6 +1008,11 @@
                     "group": "3_modify@2"
                 },
                 {
+                    "command": "keilUtility.removeExternalSources",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^sourceDirectory(Protected|ReadOnly)$/",
+                    "group": "3_remove"
+                },
+                {
                     "command": "keilUtility.renameFile",
                     "when": "view == keilUtility.activeProject && viewItem =~ /^sourceFile(Excluded|Ambiguous)?(Protected)?$/",
                     "group": "3_modify@1"
@@ -1164,6 +1176,10 @@
                 },
                 {
                     "command": "keilUtility.deleteFolder",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.removeExternalSources",
                     "when": "false"
                 },
                 {

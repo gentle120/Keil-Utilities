@@ -11,7 +11,10 @@
 #define bdata
 #define code
 #define data
+#define far
+#define huge
 #define idata
+#define near
 #define pdata
 #define xdata
 #define compact

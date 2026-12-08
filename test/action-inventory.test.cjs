@@ -80,7 +80,7 @@ const HANDLED_ACTIONS = [
     'openMap', 'openOutputFolder', 'openProject', 'openReport', 'output', 'previewPaths',
     'probeToolSettings', 'problems', 'project', 'pythonSettings',
     'ready', 'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts',
-    'refreshOutput', 'reload', 'removeFile', 'removeGroup', 'renameGroup', 'renameSelection',
+    'refreshOutput', 'reload', 'removeExternalSources', 'removeFile', 'removeGroup', 'renameGroup', 'renameSelection',
     'reset', 'restoreProject', 'reveal', 'revealArtifact', 'revealProjectFolder', 'revealSource',
     'save', 'scanDetectionProbes', 'scanProbes', 'select', 'selectCompiler', 'selectFlashBackend', 'selectFlashProbe',
     'setDetectionProbe', 'setFlashBackend', 'setFlashChip', 'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target',
@@ -156,7 +156,7 @@ test('commandMessage whitelist covers only known actions and matches its snapsho
         'language', 'memorySettings', 'moveFile', 'open', 'openArtifact', 'openKeil',
         'openOutputFolder', 'openProject', 'output', 'problems', 'project', 'pythonSettings',
         'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts', 'refreshOutput',
-        'removeFile', 'removeGroup', 'renameFile', 'renameFolder', 'renameGroup', 'renameSelection',
+        'removeExternalSources', 'removeFile', 'removeGroup', 'renameFile', 'renameFolder', 'renameGroup', 'renameSelection',
         'restoreProject', 'revealArtifact', 'revealProjectFolder', 'revealSource', 'scanProbes',
         'selectCompiler', 'selectFlashBackend', 'selectFlashProbe', 'setFlashBackend', 'setFlashChip',
         'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target', 'targetPaths', 'targetSettings',
@@ -212,6 +212,7 @@ test('commandRegistry mapping matches the frozen snapshot', () => {
         ['openKeil', 'openKeil'], ['openOutputFolder', 'openOutputFolder'], ['openProject', 'openProject'],
         ['openSource', 'open'], ['output', 'output'], ['problems', 'problems'], ['pythonSettings', 'pythonSettings'],
         ['rebuild', 'rebuild'], ['refresh', 'refresh'], ['refreshOutput', 'refreshOutput'],
+        ['removeExternalSources', 'removeExternalSources'],
         ['removeFile', 'removeFile'], ['removeGroup', 'removeGroup'], ['renameFile', 'renameFile'],
         ['renameFolder', 'renameFolder'], ['renameGroup', 'renameGroup'], ['renameSelection', 'renameSelection'],
         ['restoreProject', 'restoreProject'], ['revealArtifact', 'revealArtifact'],
@@ -222,5 +223,5 @@ test('commandRegistry mapping matches the frozen snapshot', () => {
         ['targetSettings', 'targetSettings'], ['useProject', 'useProject'],
         ['workspaceBuild', 'workspaceBuild'], ['workspaceRebuild', 'workspaceRebuild'],
     ]);
-    assert.equal(commandTuples.length, 75);
+    assert.equal(commandTuples.length, 76);
 });
