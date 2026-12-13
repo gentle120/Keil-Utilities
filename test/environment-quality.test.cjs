@@ -112,7 +112,7 @@ test('generated pyOCD profiles pin an explicit board using the field the adapter
         targetId: 'stm32f103c8', probe: '0483ABC123', python: 'D:/Python/python.exe', request: 'attach'
     });
     assert.deepEqual(configuration, {
-        name: 'Keil Utility: Debug', type: 'cortex-debug', request: 'attach',
+        name: 'Keil Utilities: Debug', type: 'cortex-debug', request: 'attach',
         cwd: 'D:/Board', executable: 'D:/Board/Board.axf', servertype: 'pyocd',
         targetId: 'stm32f103c8', boardId: '0483ABC123',
         serverpath: 'D:\\Python\\Scripts\\pyocd.exe', loadFiles: []
@@ -507,18 +507,24 @@ test('diagnostics do not launch Windows Store application aliases', { skip: proc
 test('diagnostics preserve a virtual-environment Python path after resolving its safety', async t => {
     const tools = temporaryTools(t);
     const base = tools.file('base/python.exe');
-    const python = path.join(tools.directory, 'venv', 'python.exe');
+    let python = path.join(tools.directory, 'venv', 'python.exe');
     fs.mkdirSync(path.dirname(python), { recursive: true });
     try {
         fs.symlinkSync(base, python, 'file');
     } catch (error) {
-        if (error.code !== 'EPERM') throw error;
-        t.skip('Creating a file symlink requires privileges on this Windows host.');
-        return;
+        if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+        // A directory junction also resolves to the base interpreter, without file symlink privileges.
+        const scripts = path.join(path.dirname(python), 'Scripts');
+        fs.symlinkSync(path.dirname(base), scripts, 'junction');
+        python = path.join(scripts, 'python.exe');
+        t.diagnostic('Using a Windows directory junction for the interpreter alias.');
     }
+    assert.notEqual(python, base);
+    assert.equal(fs.realpathSync(python), fs.realpathSync(base));
     const host = diagnosticHost((_, args) => ({ stdout: metadataCall(args) ? metadataReply() : 'Python 3.12.6' }));
     const result = await host.diagnoseEnvironment({ python });
     assert.equal(result.find(entry => entry.id === 'python').path, python);
+    assert.equal(host.calls.length, 2, 'the version and package checks ran');
     assert(host.calls.every(call => call.executable === python), 'running the base interpreter would bypass the venv');
 });
 

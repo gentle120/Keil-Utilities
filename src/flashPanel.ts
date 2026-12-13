@@ -6,6 +6,10 @@ import type { FlashProfile } from './flashProbes';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
+function flashTitle(language: string): string {
+    return language.toLowerCase().startsWith('zh') ? 'Keil Utilities：烧录与调试' : 'Keil Utilities: Flash & Debug';
+}
+
 function profileRows(profile: FlashProfile, language: string): { label: string; value: string }[] {
     const zh = language.startsWith('zh');
     const rows: { label: string; value: string }[] = [];
@@ -22,6 +26,7 @@ export class FlashPanel {
     static readonly viewType = 'keilUtility.flashDebug';
     private panel?: vscode.WebviewPanel;
     private ready = false;
+    private renderedLanguage?: string;
     private epoch = 0;
     private page = 'workbench';
     private watchingProbes = false;
@@ -40,8 +45,8 @@ export class FlashPanel {
             return;
         }
         this.page = 'workbench';
-        const zh = vscode.env.language.toLowerCase().startsWith('zh');
-        const title = zh ? 'Keil Utility：烧录与调试' : 'Keil Utility: Flash & Debug';
+        const language = this.readState().language ?? vscode.env.language;
+        const title = flashTitle(language);
         const panel = this.panel = vscode.window.createWebviewPanel(FlashPanel.viewType,
             title, vscode.ViewColumn.Active, {
             enableScripts: true, retainContextWhenHidden: true,
@@ -53,21 +58,39 @@ export class FlashPanel {
             script: this.uri(panel.webview, 'flash/index.js').toString(),
             styles: [this.uri(panel.webview, 'flash/index.css').toString()],
             codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
-            messages: webviewMessages('flash', vscode.env.language),
-            language: vscode.env.language,
+            messages: webviewMessages('flash', language),
+            language,
             title,
             bodyClass: 'ku-flash'
         });
         panel.webview.onDidReceiveMessage(async (message: FlashToHost) => {
+            if (this.panel !== panel) return;
             if (message?.type === 'ready') {
+                this.renderedLanguage = language;
                 this.ready = true;
                 this.post();
                 this.updateProbeVisibility();
                 return;
             }
-            if (message?.type === 'page' && this.ready) {
+            if (!this.ready) return;
+            if (message?.type === 'page') {
                 this.page = message.id;
                 this.updateProbeVisibility();
+                return;
+            }
+            if (panel.visible === false) return;
+            if (message?.type === 'firmwarePath' && panel.visible) {
+                const state = this.readState();
+                const path = state.flash.firmware?.path ?? state.flash.targetFirmwarePath;
+                if (!path || path !== message.path || state.revision !== message.revision) return;
+                try {
+                    if (message.mode === 'copy') await vscode.env.clipboard.writeText(path);
+                    else if (message.mode === 'reveal' && win32.isAbsolute(path) && !/^[\\/]{2}/.test(path)) {
+                        await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
+                    }
+                } catch (error) {
+                    void vscode.window.showErrorMessage(String(error));
+                }
                 return;
             }
             if (message?.type === 'action' && message.action === 'openReport') {
@@ -78,19 +101,21 @@ export class FlashPanel {
                 try {
                     await this.receive({ action: message.action as PanelAction, revision: message.revision, value: message.value });
                 } catch (error) {
-                    void vscode.window.showErrorMessage(zh
+                    void vscode.window.showErrorMessage(this.renderedLanguage?.startsWith('zh')
                         ? `操作失败：${String(error)}`
                         : `Action failed: ${String(error)}`);
                 } finally {
-                    this.post();
+                    if (this.panel === panel) this.post();
                 }
             }
         });
         panel.onDidChangeViewState?.(() => {
+            if (this.panel !== panel) return;
             this.updateProbeVisibility();
             if (panel.visible) this.post();
         });
         panel.onDidDispose(() => {
+            if (this.panel !== panel) return;
             this.panel = undefined;
             this.ready = false;
             this.updateProbeVisibility();
@@ -104,13 +129,20 @@ export class FlashPanel {
     }
 
     private post(): void {
-        if (!this.panel || !this.ready) return;
+        if (!this.panel || !this.ready || this.panel.visible === false) return;
         const state = this.readState();
+        const language = state.language ?? vscode.env.language;
+        const messages = this.renderedLanguage !== language ? webviewMessages('flash', language) : undefined;
+        if (messages) {
+            this.renderedLanguage = language;
+            this.panel.title = flashTitle(language);
+        }
         const { flash } = state;
         const view: FlashView = {
             legacy: flash.legacy,
-            language: state.language === 'zh-CN' ? 'zh-cn' : 'en',
+            language: language.toLowerCase().startsWith('zh') ? 'zh-cn' : 'en',
             revision: state.revision,
+            multipleProjects: state.multipleProjects,
             project: state.project,
             idle: state.idle,
             detail: flash.detail,
@@ -118,6 +150,9 @@ export class FlashPanel {
             operation: state.operation && { label: state.operation.label, cancelling: state.operation.cancelling },
             build: state.build && {
                 enabled: state.build.enabled,
+                reason: state.build.reason,
+                recoveryAction: state.build.recovery?.action === 'configureInstallation'
+                    ? { action: 'configureInstallation', label: state.build.recovery.label } : undefined,
                 result: state.build.kind,
                 label: state.build.label,
                 summary: state.build.summary,
@@ -128,6 +163,7 @@ export class FlashPanel {
             firmwareSource: flash.firmwareSource ?? 'target',
             targetFirmwarePath: flash.targetFirmwarePath,
             firmwareIssue: flash.firmwareReason,
+            canBuildFirmware: flash.canBuildFirmware,
             firmware: flash.firmware,
             connection: {
                 backend: flash.profile.backend,
@@ -137,15 +173,16 @@ export class FlashPanel {
                     ? flash.profile.targetConfig && win32.basename(flash.profile.targetConfig)
                     : flash.legacy ? state.project?.device : flash.profile.target,
                 rows: flash.connectionDetails ?? [],
-                profileRows: profileRows(flash.profile, state.language),
+                profileRows: profileRows(flash.profile, language),
                 reason: flash.reason ?? flash.probeReason ?? flash.firmwareReason,
                 recovery: flash.connectionRecovery,
-                recoveryAction: flash.legacy && (flash.recovery?.action === 'openKeil' ||
-                    flash.recovery?.action === 'configureInstallation') ? { action: flash.recovery.action, label: flash.recovery.label } : undefined,
+                recoveryAction: (flash.legacy && flash.recovery?.action === 'openKeil') ||
+                    flash.recovery?.action === 'configureInstallation' ? { action: flash.recovery.action, label: flash.recovery.label } : undefined,
                 targetConfigSuggested: flash.targetConfigSuggested,
                 canConfigure: flash.canConfigure,
                 toolInstall: flash.toolInstall,
                 canProgram: flash.canProgram,
+                buildAndProgramReason: flash.buildAndProgramReason,
                 canBuildAndProgram: flash.canBuildAndProgram
             },
             probe: {
@@ -163,7 +200,7 @@ export class FlashPanel {
                 ? { kind: flash.kind, label: flash.label } : undefined,
             debug: state.editorDebug
         };
-        void this.panel.webview.postMessage({ type: 'data', data: view, epoch: this.epoch + '' } satisfies FlashToWebview);
+        void this.panel.webview.postMessage({ type: 'data', data: view, messages, epoch: this.epoch + '' } satisfies FlashToWebview);
     }
 
     private updateProbeVisibility(): void {

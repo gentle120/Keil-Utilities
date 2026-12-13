@@ -7,6 +7,7 @@ const artifacts = require('../out/src/artifacts');
 const chipDetection = require('../out/src/chipDetect');
 const flashCommands = require('../out/src/flashCommands');
 const flashConfiguration = require('../out/src/flashConfiguration');
+const installation = require('../out/src/keilInstallation');
 const usbPresence = require('../out/src/features/usbProbePresence');
 const openOcdInstaller = require('../out/src/features/openOcdInstaller');
 const debuggerModule = require('../out/src/cortexDebug');
@@ -59,7 +60,7 @@ async function run() {
     const previousOpenOcdPath = configuration.inspect('openocdPath')?.globalValue;
     const previousOutputMirror = configuration.inspect('outputMirror')?.globalValue;
     const previousMirrorDirectory = configuration.inspect('outputMirrorDirectory')?.globalValue;
-    const originalProject = await fs.readFile(project);
+    const originalProject = await fs.readFile(path.join(__dirname, 'fixtures', 'TwoTargets.uvprojx'));
     const trustDescriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'isTrusted');
     const previousTrusted = vscode.workspace.isTrusted;
     const originalDetectChip = chipDetection.detectChip;
@@ -77,6 +78,8 @@ async function run() {
     const originalGetExtension = vscode.extensions.getExtension;
     const originalStartDebugging = vscode.debug.startDebugging;
     const originalOpenDialog = vscode.window.showOpenDialog;
+    const createOutputChannel = vscode.window.createOutputChannel;
+    const logEvents = [];
     const originalQuickPick = vscode.window.showQuickPick;
     const originalRunUv4 = uv4.runUv4;
     const originalAssertProjectSnapshot = projectFiles.assertProjectSnapshot;
@@ -102,6 +105,7 @@ async function run() {
     let changeProjectAfterPreflight = false;
     let hasCortexDebug = true;
     let nativeFlashResult;
+    let programmingLabel;
     let pyOcdScanError;
     let staleLegacyProfile;
     let browseDirectory;
@@ -117,6 +121,16 @@ async function run() {
     const detectionReady = new Promise(resolve => { releaseDetection = resolve; });
 
     try {
+        vscode.window.createOutputChannel = function (name, ...options) {
+            const channel = createOutputChannel.call(this, name, ...options);
+            if (name === 'Keil Utilities') {
+                const show = channel.show.bind(channel);
+                const appendLine = channel.appendLine.bind(channel);
+                channel.show = preserveFocus => { logEvents.push({ preserveFocus }); show(preserveFocus); };
+                channel.appendLine = line => { logEvents.push(line); appendLine(line); };
+            }
+            return channel;
+        };
         assert(!trustDescriptor || trustDescriptor.configurable,
             'the Extension Host supports a restored workspace-trust override');
         Object.defineProperty(vscode.workspace, 'isTrusted', {
@@ -158,6 +172,7 @@ async function run() {
                 connection: 'Host reservation test',
                 run: async write => {
                     programmed++;
+                    programmingLabel = operations.operation?.label;
                     if (nativeFlashResult) {
                         const { code, stderr } = nativeFlashResult;
                         if (stderr) write(stderr);
@@ -236,7 +251,7 @@ async function run() {
         };
 
         const extension = vscode.extensions.getExtension(extensionId);
-        assert(extension, 'Keil Utility is available in the Extension Host');
+        assert(extension, 'Keil Utilities is available in the Extension Host');
         await extension.activate();
         await vscode.commands.executeCommand('keilUtility.detectInstallation');
         await vscode.commands.executeCommand('keilUtility.exitProject', project);
@@ -244,6 +259,21 @@ async function run() {
         await waitForState(() => dispatch && !operations?.project && operations.idle,
             'the Flash panel can open without a selected Keil project');
         const act = (action, value, revision = operations.revision) => dispatch({ action, value, revision });
+        const browseElf = vscode.window.showOpenDialog;
+        try {
+            let imports = 0;
+            vscode.window.showOpenDialog = async options => {
+                assert(Object.values(options.filters).flat().includes('uvmpw'));
+                imports++;
+            };
+            await act('import', undefined, operations.revision - 1);
+            assert.equal(imports, 0);
+            await act('import');
+            assert.equal(imports, 1, 'the empty Flash page opens the Keil project picker');
+            assert.equal(operations.project, undefined, 'cancelling import leaves the detector available');
+        } finally {
+            vscode.window.showOpenDialog = browseElf;
+        }
         assert.equal(scanAttempts, 0, 'opening the detector does not touch hardware');
         assert.equal(await act('configureEditorDebug', 'pyocd'), false, 'debug configuration needs a project target');
         const probeScanGuidance = 'pyOCD is required to list CMSIS-DAP and ST-Link probes.';
@@ -265,7 +295,14 @@ async function run() {
         assert.equal(operations.flash.selectedProbe, undefined);
         scanAttempts = 0;
         await vscode.commands.executeCommand('keilUtility.restoreProject', project);
-        await vscode.commands.executeCommand('keilUtility.useProject', project);
+        assert.ok(!operations.project && operations.multipleProjects, 'restoring a project leaves the selection empty');
+        try {
+            vscode.window.showOpenDialog = async () => [vscode.Uri.file(project)];
+            await act('import');
+            assert.equal(operations.project?.path, project, 'importing from Flash activates the chosen project after exit');
+        } finally {
+            vscode.window.showOpenDialog = browseElf;
+        }
 
         const snapshot = await readProjectSnapshot(project);
         const configured = await editProject(snapshot, 'Debug', {
@@ -282,6 +319,7 @@ async function run() {
         assert.equal(scanAttempts, 0, 'showing the editor does not initialize probes');
         assert.equal(operations.flash.selectedProbe, undefined);
         assert.equal(operations.flash.firmware, undefined);
+        assert.equal(operations.flash.canBuildFirmware, true, 'the missing target ELF can be built before selecting a probe');
         generatedElf = operations.flash.targetFirmwarePath;
         assert.equal(path.basename(generatedElf), 'probe-reservation.elf');
         assert.equal(path.dirname(generatedElf), expectedMirror, 'the target ELF is in the active project output mirror');
@@ -392,7 +430,10 @@ async function run() {
         const pickBeforeDirectFlash = vscode.window.showQuickPick;
         try {
             vscode.window.showQuickPick = () => assert.fail('an explicit Flash command must not request another confirmation');
+            logEvents.length = 0;
             assert.equal(await act('flash'), true);
+            assert.ok(logEvents.includes('Flash Load finished.'), 'programming progress reaches the output channel');
+            assert.deepEqual(logEvents[0], { preserveFocus: true }, 'Flash in the editor reveals Keil Utilities before logging progress');
         } finally {
             vscode.window.showQuickPick = pickBeforeDirectFlash;
         }
@@ -433,8 +474,20 @@ async function run() {
         await configuration.update('outputMirror', false, vscode.ConfigurationTarget.Global);
         await waitForState(() => !operations.flash.canBuildAndProgram, 'mirror opt-out disables building an AXF target for editor programming');
         assert.equal(operations.flash.canProgram, true, 'a matching existing project ELF can still be programmed');
+        assert.match(operations.flash.buildAndProgramReason, /mirror|镜像/i);
+        try {
+            await configuration.update('outputMirrorDirectory', 'missing-output', vscode.ConfigurationTarget.Global);
+            await waitForState(() => !operations.flash.firmware, 'the new mirror directory contains no ELF');
+            assert.equal(operations.build.enabled, true, 'normal µVision builds remain available');
+            assert.match(operations.flash.firmwareReason, /mirror|镜像/i,
+                'a build alone cannot create the missing ELF while output mirroring is off');
+            assert.equal(operations.flash.canBuildFirmware, false);
+        } finally {
+            await configuration.update('outputMirrorDirectory', previousMirrorDirectory, vscode.ConfigurationTarget.Global);
+        }
         await configuration.update('outputMirror', previousOutputMirror, vscode.ConfigurationTarget.Global);
-        await waitForState(() => operations.flash.canBuildAndProgram, 're-enabling the mirror restores Build and Program');
+        await waitForState(() => operations.flash.canBuildAndProgram && operations.flash.canProgram,
+            're-enabling the mirror restores Build and Program');
         await act('browseFirmware');
         assert.equal(browseDirectory, expectedMirror, 'Browse starts at the currently selected project ELF');
         assert.equal(operations.flash.firmware.path, manualElf);
@@ -445,6 +498,17 @@ async function run() {
         assert.equal(configuredDevice, undefined, 'the manual ELF configuration picker does not suggest the project chip');
         await act('useTargetFirmware');
         assert.equal(operations.flash.targetConfigSuggested, false, 'restoring the project ELF respects the explicit connection');
+        const configureProbe = flashConfiguration.selectNativeFlashProfile;
+        try {
+            flashConfiguration.selectNativeFlashProfile = async profile => ({ ...profile, adapter: 'stlink', probe: undefined });
+            assert.equal(await act('configureFlash'), true);
+            assert.equal(operations.flash.canProgram, true);
+            assert.equal(await act('flash'), true, 'an automatic ST-Link accepted by readiness reaches the programmer');
+            assert.deepEqual(flashPreparations.pop(), { image: generatedElf, probe: undefined });
+        } finally {
+            flashConfiguration.selectNativeFlashProfile = configureProbe;
+        }
+        await act('configureFlash');
         scanAttempts = 0;
         await vscode.commands.executeCommand('keilUtility.refresh');
         await waitForState(() => operations?.build.enabled && operations.flash.canProgram &&
@@ -506,6 +570,8 @@ async function run() {
         assert.equal(await act('flash'), true);
         assert.deepEqual(flashPreparations, [{ image: manualElf, probe: 'OTHER-DAP' }]);
         assert.match(operations.flash.log, /Flash Load finished\./);
+        const directFlashLabel = programmingLabel;
+        assert.match(directFlashLabel, /Flash|烧录/i);
         assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), true,
             'the editor toolbar programs with the same configuration as the Flash page');
         assert.deepEqual(nativeActions, [], 'the editor toolbar neither builds nor calls the uVision downloader');
@@ -532,6 +598,7 @@ async function run() {
         assert.equal(operations.flash.firmwareSource, 'manual');
         assert.equal(operations.flash.firmware.path, manualElf, 'a missing manual image remains selected');
         assert.equal(operations.flash.canProgram, false, 'missing manual firmware cannot fall back to the target');
+        assert.equal(operations.flash.kind, 'ready', 'a missing ELF cannot still show a successful download');
         assert.equal(await act('flash'), false);
         assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), false,
             'the editor toolbar does not substitute a target image for a missing manual ELF');
@@ -540,10 +607,25 @@ async function run() {
         await act('useTargetFirmware');
         assert.equal(operations.flash.firmwareSource, 'target');
         assert.equal(operations.flash.firmware.path, generatedElf);
+        assert.equal(operations.flash.log, undefined, 'the target ELF cannot inherit the manual ELF log');
         await fs.rm(generatedElf);
         await act('refreshArtifacts');
         assert.equal(operations.flash.targetFirmwarePath, generatedElf);
         assert.equal(operations.flash.canProgram, false, 'the editor never programs an AXF fallback');
+        assert.equal(operations.flash.canBuildAndProgram, true);
+        const locateKeil = installation.findKeilExecutable;
+        try {
+            installation.findKeilExecutable = async () => undefined;
+            await vscode.commands.executeCommand('keilUtility.detectInstallation');
+            assert.equal(operations.build.enabled, false);
+            assert.equal(operations.flash.canBuildFirmware, false);
+            assert.equal(operations.flash.firmwareReason, operations.build.reason);
+            assert.equal(operations.flash.recovery?.action, 'configureInstallation',
+                'a missing ARM ELF should offer the µVision picker when the probe is ready but the compiler is unavailable');
+        } finally {
+            installation.findKeilExecutable = locateKeil;
+            await vscode.commands.executeCommand('keilUtility.detectInstallation');
+        }
         assert.equal(operations.flash.canBuildAndProgram, true);
         assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), false,
             'the editor toolbar requires the same usable target ELF as the Flash page');
@@ -552,7 +634,15 @@ async function run() {
         assert.equal(await act('buildAndProgram'), false, 'an editor request cannot silently build changed project metadata');
         assert.deepEqual(nativeActions, ['flash'], 'the project conflict is caught before UV4 starts');
         writeBuildImage = false;
+        await configuration.update('buildOutput', 'onError', vscode.ConfigurationTarget.Global);
+        logEvents.length = 0;
         assert.equal(await act('buildAndProgram'), false, 'copying an unproven AXF after a no-op build does not make the ELF recent');
+        assert.equal(operations.build.kind, 'success', 'a skipped download does not change the compiler result');
+        assert.equal(operations.flash.kind, 'failed');
+        assert.match(operations.flash.detail, /did not verify|无法确认/);
+        assert.ok(logEvents.includes(operations.flash.detail), 'the output includes the reason for skipping flash');
+        assert.deepEqual(logEvents.filter(event => typeof event !== 'string'), [{ preserveFocus: true }]);
+        await configuration.update('buildOutput', undefined, vscode.ConfigurationTarget.Global);
         assert.notEqual(operations.flash.firmware?.provenance, 'recent');
         assert.equal(flashPreparations.length, 1, 'the unproven copy never reaches the probe');
         await fs.rm(generatedElf, { force: true });
@@ -572,7 +662,12 @@ async function run() {
             fs.writeFile(listing, listingText)
         ]);
         writeBuildImage = true;
+        logEvents.length = 0;
         assert.equal(await act('buildAndProgram'), true, 'rewriting non-target options during a build does not prevent programming its new ELF');
+        assert.deepEqual(logEvents.filter(event => typeof event !== 'string'), [{ preserveFocus: true }],
+            'Build and Flash opens the same channel once across both phases');
+        assert.match(logEvents.join('\n'), /0 Error\(s\), 0 Warning\(s\)[\s\S]*Flash Load finished\./);
+        assert.equal(programmingLabel, directFlashLabel, 'the combined operation labels its second phase as Flash');
         assert.deepEqual(flashPreparations.at(-1), { image: generatedElf, probe: 'OTHER-DAP' });
         let reportArtifacts;
         try {
@@ -586,9 +681,12 @@ async function run() {
         const copied = [path.join(expectedMirror, path.basename(firmware)), generatedElf, mirrorListing, privateElf];
         const stamp = file => fs.stat(file, { bigint: true }).then(({ ino, mtimeNs, ctimeNs }) => [ino, mtimeNs, ctimeNs]);
         const initialCopies = await Promise.all(copied.map(stamp));
-        afterBuild = undefined;
+        let previousLogDuringBuild;
+        afterBuild = () => { previousLogDuringBuild = operations.flash.log; };
         writeBuildImage = false;
         assert.equal(await act('buildAndProgram'), true, 'a no-op can reuse previously proven compiler output for the same target');
+        assert.equal(previousLogDuringBuild, undefined, 'the new build clears the previous download log');
+        afterBuild = undefined;
         assert.deepEqual(await Promise.all(copied.map(stamp)), initialCopies,
             'an up-to-date build does not replace intact compiler artifact copies');
 
@@ -717,15 +815,26 @@ async function run() {
         }
 
         nativeFlashResult = { code: 1, stderr: 'Error: init mode failed (unable to connect to the target)' };
+        await configuration.update('buildOutput', 'onError', vscode.ConfigurationTarget.Global);
+        logEvents.length = 0;
         assert.equal(await act('flash'), false);
+        assert.ok(logEvents.indexOf(nativeFlashResult.stderr) >= 0);
+        assert.ok(logEvents.findIndex(event => event.preserveFocus) > logEvents.indexOf(nativeFlashResult.stderr),
+            'onError reveals the failed programming log after the error');
+        await configuration.update('buildOutput', 'never', vscode.ConfigurationTarget.Global);
+        logEvents.length = 0;
         assert.match(operations.flash.detail, /OpenOCD.*(?:chip|芯片)/i);
         assert.match(operations.flash.log, /unable to connect to the target/);
         nativeFlashResult = { code: 0, stderr: 'shutdown command invoked' };
         assert.equal(await act('flash'), false, 'an early successful process exit cannot stand in for programming');
+        assert.ok(logEvents.includes(nativeFlashResult.stderr) && logEvents.every(event => typeof event === 'string'),
+            'manual mode still records flash output without opening it');
+        await configuration.update('buildOutput', undefined, vscode.ConfigurationTarget.Global);
         assert.equal(operations.flash.kind, 'failed');
         assert.match(operations.flash.detail, /OpenOCD.*(?:confirm|确认)/i);
 
         assert.equal(await act('setFlashBackend', 'jlink'), true);
+        assert.equal(operations.flash.log, undefined, 'J-Link does not inherit a failed OpenOCD log');
         await act('scanProbes');
         assert.equal(await act('setFlashProbe', '123456789'), true);
         await waitForState(() => operations.flash.canProgram, 'the J-Link profile is ready');
@@ -740,6 +849,11 @@ async function run() {
             assert.equal(notifications.length, 1, 'a silent exit must still notify the editor toolbar user');
             assert.match(notifications[0][0], /Flash failed|烧录失败/i);
             assert.match(notifications[0][1], /View output|查看输出/i);
+            nativeFlashResult = { code: 1, stderr: 'Cannot connect to target.\nSession closed' };
+            assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), false);
+            assert.match(operations.flash.detail, /target power|板卡供电/);
+            assert.match(operations.flash.detail, /Cannot connect to target\./);
+            assert.equal(programmed, beforeProgram + 2, 'diagnosis does not retry programming');
         } finally {
             vscode.window.showErrorMessage = showErrorMessage;
             nativeFlashResult = undefined;
@@ -858,6 +972,7 @@ async function run() {
         vscode.extensions.getExtension = originalGetExtension;
         vscode.debug.startDebugging = originalStartDebugging;
         vscode.window.showOpenDialog = originalOpenDialog;
+        vscode.window.createOutputChannel = createOutputChannel;
         vscode.window.showQuickPick = originalQuickPick;
         uv4.runUv4 = originalRunUv4;
         projectFiles.assertProjectSnapshot = originalAssertProjectSnapshot;

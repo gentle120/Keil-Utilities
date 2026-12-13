@@ -1,134 +1,136 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { KuLitElement } from '../../shared/ku-lit-element.js';
-import { badge } from '../../shared/widgets.js';
-import { pathLines, type SettingsController, type SettingsTab } from '../settings-controller.js';
+import { memoryCapacity, pathLines, tabLabels, type SettingsController, type SettingsTab } from '../settings-controller.js';
+import { pathActions, toolsText } from '../components/tools.js';
 
-const EMPTY_VALUE = '—';
-
-function countLines(value: unknown): number {
-    return String(value ?? '')
-        .split(/\r?\n/)
-        .filter(line => line.trim()).length;
-}
-
-function overviewRow(label: string, value: string | number | TemplateResult): TemplateResult {
-    return html`
-        <div class="settings-overview-row">
-            <dt>${label}</dt>
-            <dd>${value}</dd>
-        </div>
-    `;
-}
-
-function overviewGroup(
-    id: string, label: string, rows: TemplateResult[], action: TemplateResult | typeof nothing = nothing
-): TemplateResult {
-    const headingId = `settings-overview-${id}`;
-    return html`
-        <section class="ku-workbench-section" aria-labelledby=${headingId}>
-            <header class="settings-overview-header">
-                <h2 id=${headingId} class="ku-workbench-section-title">${label}</h2>
-                ${action}
-            </header>
-            <dl class="settings-overview-list">${rows}</dl>
-        </section>
-    `;
-}
+const countLines = (value: unknown) => String(value ?? '').split(/\r?\n/).filter(line => line.trim()).length;
 
 @customElement('ku-settings-overview')
 export class SettingsOverviewPage extends KuLitElement {
     @property({ attribute: false }) controller!: SettingsController;
-    /** Bumped by the host page after every controller change so a hidden
-     *  overview still re-reads dirty/pending state when it becomes visible. */
     @property({ type: Number }) revision = 0;
 
-    /** Switch tab and move focus into the destination page instead of dropping
-     *  it on <body> when this overview link disappears. */
-    private jump(tab: SettingsTab, selector: string): void {
-        this.controller.selectTab(tab);
-        requestAnimationFrame(() => {
-            const root = this.getRootNode() as Document;
-            const destination = root.querySelector<HTMLElement>(selector)
-                ?? root.querySelector<HTMLElement>(`.ku-nav-item[data-page-id="${tab}"]`);
-            destination?.focus();
-        });
+    private row(label: string, value: string | number, id: string, hint?: string): TemplateResult {
+        const c = this.controller;
+        const jump = c.text.settingsJump.replace('{0}', () => label);
+        const flag = typeof c.values[id] === 'boolean';
+        return html`
+            <div class="settings-overview-row" ?data-modified=${c.isModified(id)}>
+                <dt>${label}</dt>
+                <dd>
+                    <button type="button" class="summary-value" data-jump=${id} title=${jump}
+                        aria-label=${`${jump} · ${value}`} @click=${() => c.revealField(id)}>
+                        ${flag ? html`<span class="summary-dot" ?data-on=${c.values[id]}></span>` : nothing}
+                        <span>${value === '' ? '—' : value}</span>
+                        ${hint ? html`<small>${hint}</small>` : nothing}
+                        <span class="codicon codicon-chevron-right" aria-hidden="true"></span>
+                    </button>
+                </dd>
+            </div>`;
     }
 
-    private statusBadge(c: SettingsController): TemplateResult {
-        if (c.unavailable || c.diskChanged) {
-            return badge(c.text.settingsDiskChanged, 'warn');
+    private group(tab: Exclude<SettingsTab, 'overview'>, rows: TemplateResult[], first?: string) {
+        const c = this.controller;
+        const label = c.text[tabLabels[tab]];
+        return html`
+            <section class="ku-workbench-section summary-group" data-summary=${tab} aria-labelledby="summary-${tab}">
+                <h2 class="ku-workbench-section-title" id="summary-${tab}">
+                    <button type="button" class="summary-link" @click=${() => first ? c.revealField(first) : c.selectTab(tab)}>
+                        ${label}
+                        <span class="codicon codicon-arrow-right" aria-hidden="true"></span>
+                    </button>
+                </h2>
+                <dl class="settings-overview-list">${rows}</dl>
+            </section>`;
+    }
+
+    private summary(tab: SettingsTab) {
+        const c = this.controller;
+        const { text, values } = c;
+        const yesNo = (name: string) => text[values[name] ? 'yes' : 'no'];
+        switch (tab) {
+            case 'compiler': {
+                const rows = c.compilerFields.map(field => this.row(text[field.label], c.fieldDisplay(field), field.id));
+                if (c.settings?.compiler) {
+                    rows.push(this.row(text.defines, countLines(values.define), 'define'));
+                    if (values.undefine) rows.push(this.row(text.undefines, countLines(values.undefine), 'undefine'));
+                    if (values.misc) rows.push(this.row(text.compilerArguments, String(values.misc), 'misc'));
+                }
+                return this.group(tab, rows, c.compilerFields[0]?.id ?? 'define');
+            }
+            case 'paths': {
+                const rows = [];
+                if (c.settings?.compiler) rows.push(this.row(text.includePath, pathLines(String(values.includePath)).length, 'includePath'));
+                for (const field of c.fieldsForGroup('search-paths')) {
+                    rows.push(this.row(text[field.label], pathLines(String(values[field.id])).length, field.id));
+                }
+                if (c.useTargetMemory !== undefined) {
+                    rows.push(this.row(text.linkerSource, text[c.linkerMode], c.useTargetMemory ? 'useTargetMemory' : 'linkerFile'));
+                } else if (values.linkerFile) rows.push(this.row(text.linkerCommandFile, String(values.linkerFile), 'linkerFile'));
+                if (values.linkerArguments) rows.push(this.row(text.linkerArguments, String(values.linkerArguments), 'linkerArguments'));
+                return this.group(tab, rows, c.settings?.compiler ? 'includePath'
+                    : c.fieldsForGroup('search-paths')[0]?.id ?? c.fieldsForGroup('linker-paths')[0]?.id);
+            }
+            case 'memory': {
+                const rows: TemplateResult[] = [];
+                const banks = c.memorySections().flatMap(group => group.regions).filter(bank => c.regionEnabled(bank));
+                if (c.memoryInactive) {
+                    rows.push(this.row(text.linkerSource, c.scatterFile || text[c.linkerMode], 'useTargetMemory'));
+                } else {
+                    for (const bank of banks.slice(0, 4)) {
+                        const size = bank.fields.find(field => field.label === 'memorySize');
+                        if (size) rows.push(this.row(bank.name!, String(values[size.id]), size.id, memoryCapacity(values[size.id])));
+                    }
+                    if (banks.length > 4) rows.push(html`<div class="summary-note">${text.settingsMoreRegions.replace('{0}', String(banks.length - 4))}</div>`);
+                    if (!banks.length) rows.push(html`<div class="summary-note">${text.settingsNoRegions}</div>`);
+                }
+                return this.group(tab, rows, c.memoryOptions()[0]?.id ?? banks[0]?.fields[0]?.id);
+            }
+            case 'output': {
+                const rows = [
+                    this.row(text.outputName, String(values.name ?? ''), 'name'),
+                    this.row(text.outputDirectory, String(values.directory ?? ''), 'directory'),
+                    this.row(text.hex, yesNo('hex'), 'hex')
+                ];
+                if (c.nativeFields.has('generateMap')) rows.push(this.row(text.generateMap, yesNo('generateMap'), 'generateMap'));
+                const commands = c.settings?.native?.commands.filter(field => field.kind === 'boolean') ?? [];
+                if (commands.length) rows.push(this.row(text.settingsActiveCommands,
+                    commands.filter(field => values[field.id]).length, commands[0].id));
+                return this.group(tab, rows, 'directory');
+            }
+            default: return nothing;
         }
-        if (c.pending) {
-            return badge(c.statusLabel, 'busy');
-        }
-        if (c.dirtyCount) {
-            return badge(c.text.settingsUnsaved, 'warn');
-        }
-        return badge(c.text.settingsReady, 'ok');
     }
 
     override render(): TemplateResult {
         const c = this.controller;
-        const settings = c.settings;
-        if (!settings) return html``;
-        // Controller values already separate macros into lines, preserving embedded commas.
-        const defines = countLines(c.values.define);
-        const undefines = countLines(c.values.undefine);
-        const includes = pathLines(String(c.values.includePath ?? '')).length;
-        const argumentsCount = countLines(c.values.misc);
-        const regions = c.memoryRegions();
-        const commands = settings.native?.commands ?? [];
-        const outputDir = String(c.values.directory ?? settings.output?.directory ?? '');
-        const outputName = String(c.values.name ?? settings.output?.name ?? '');
-        const hex = Boolean(c.values.hex ?? settings.output?.hex);
-        const tabs = c.visibleTabs();
-        const shortcut = (tab: SettingsTab, label: string, selector: string) => tabs.includes(tab) ? html`
-            <button type="button" class="icon-button section-link" title=${label} aria-label=${label}
-                @click=${() => this.jump(tab, selector)}>
-                <span class="codicon codicon-chevron-right" aria-hidden="true"></span>
-            </button>
-        ` : nothing;
+        const s = c.settings;
+        if (!s) return html``;
         return html`
             <section id="overview" class="settings-overview" aria-label=${c.text.overview}>
-                ${overviewGroup('identity', c.text.targetIdentity, [
-                    overviewRow(c.text.target, html`<strong>${settings.name}</strong>`),
-                    overviewRow(c.text.project, html`
-                        <span>${settings.project}</span>
-                        <code class="settings-overview-path">${settings.path}</code>
-                    `),
-                    overviewRow(c.text.device, settings.device || EMPTY_VALUE),
-                    overviewRow(c.text.toolchain, settings.toolchain || EMPTY_VALUE),
-                    overviewRow(c.text.product, settings.product || EMPTY_VALUE)
-                ], html`
-                    <div class="settings-overview-status" role="status">
-                        ${this.statusBadge(c)}
-                    </div>
-                `)}
-                ${overviewGroup('compiler', c.text.compilerOptions, [
-                    overviewRow(c.text.defines, defines),
-                    overviewRow(c.text.undefines, undefines),
-                    overviewRow(c.text.includePath, includes),
-                    overviewRow(c.text.compilerArguments, argumentsCount)
-                ], shortcut('compiler', c.text.compilerOptions, '#define'))}
-                ${overviewGroup('paths', c.text.pathSettings, [
-                    overviewRow(c.text.includePath, includes),
-                    overviewRow(c.text.commands, commands.length)
-                ], shortcut('paths', c.text.pathSettings, '#includePath'))}
-                ${overviewGroup('memory', c.text.memorySettings, regions.length
-                    ? regions.slice(0, 4).map(region => {
-                        const size = region.fields.find(field => field.label === 'memorySize');
-                        const value = size ? c.values[size.id] : undefined;
-                        return overviewRow(region.name ?? c.text.memoryRegion, html`<code>${value || EMPTY_VALUE}</code>`);
-                    })
-                    : [overviewRow(c.text.memoryRegion, EMPTY_VALUE)],
-                shortcut('memory', c.text.memorySettings, '#memory :is(input, textarea, select):enabled'))}
-                ${overviewGroup('output', c.text.outputOptions, [
-                    overviewRow(c.text.outputDirectory, html`<code>${outputDir || EMPTY_VALUE}</code>`),
-                    overviewRow(c.text.outputName, outputName || EMPTY_VALUE),
-                    overviewRow(c.text.hex, hex ? c.text.yes : c.text.no)
-                ], shortcut('output', c.text.outputOptions, '#directory'))}
-            </section>
-        `;
+                <section class="ku-workbench-section target-identity" aria-labelledby="summary-identity">
+                    <h2 class="ku-workbench-section-title" id="summary-identity">${c.text.targetIdentity}</h2>
+                    <dl>
+                        <div><dt>${c.text.device}</dt><dd>${s.device || '—'}</dd></div>
+                        <div><dt>${c.text.toolchain}</dt><dd>${[s.toolchain, s.compilerVersion].filter(Boolean).join(' · ') || '—'}</dd></div>
+                        <div><dt>${c.text.product}</dt><dd>${s.product || '—'}</dd></div>
+                        <div class="project-path"><dt>${c.text.project}</dt><dd><code title=${s.path}>${s.path}</code>${pathActions(c, 'project')}</dd></div>
+                    </dl>
+                </section>
+                ${c.favorites.length ? html`<section class="ku-workbench-section settings-favorites">
+                    <h2 class="ku-workbench-section-title">${toolsText(c).favorites}</h2>
+                    <dl class="settings-overview-list">${c.favorites.map(id => {
+                        const field = c.nativeFields.get(id);
+                        const raw = c.values[id];
+                        const value = field?.choices ? c.fieldDisplay(field) :
+                            typeof raw === 'boolean' ? c.text[raw ? 'yes' : 'no'] : raw;
+                        return this.row(c.fieldLabel(id), value, id);
+                    })}</dl>
+                </section>` : nothing}
+                <div class="summary-grid">
+                    ${c.visibleTabs().map(tab => this.summary(tab))}
+                </div>
+            </section>`;
     }
 }

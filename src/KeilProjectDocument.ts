@@ -69,6 +69,9 @@ export interface KeilProjectDocument {
     targets: KeilTarget[];
 }
 
+export const armTargetCompilerKeys = ['BigEnd', 'RvdsVP', 'RvdsMve', 'RvdsCdeCp', 'nBranchProt', 'useUlib',
+    'uLtcg', 'nSecure', 'mOS', 'OptFeed'] as const;
+
 export const keilCompilerElements = [
     { product: 'ARM', target: 'TargetArmAds', group: 'GroupArmAds', file: 'FileArmAds', compiler: 'Cads', assembler: 'Aads' },
     { product: 'C51', target: 'Target51', group: 'Group51', file: 'File51', compiler: 'C51', assembler: 'Ax51' },
@@ -252,7 +255,7 @@ export async function parseKeilProject(filePath: string, text: string): Promise<
                 listing: listing ? resolveKeilPath(root, listing) : undefined,
                 ...(projectIncludePath && { projectIncludePath }),
                 ...(nativeArmOptions && { nativeArmOptions }),
-                native: readNativeTargetOptions(options, type),
+                native: readNativeTargetOptions(options, { ...type, ac6: value(target, 'uAC6') === '1' }),
                 toolchain: product === 'ARM' ? value(target, 'uAC6') === '1' ? 'AC6' : 'AC5' : product,
                 controls: controls(element(options, type.target, type.compiler)),
                 assemblerControls: controls(element(options, type.target, type.assembler)),

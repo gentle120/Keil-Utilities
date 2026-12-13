@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import type { KeilControls } from './KeilProjectDocument';
-import type { SourceOptionsInspection } from './sourceOptions';
-import type { TextKey } from './strings';
+import { sourcePanelData, type SourceOptionsInspection } from './sourceOptions';
+import type { SourcePanelData } from './sourceOptionsProtocol';
+import type { Language, TextKey } from './strings';
+import { webviewDocument } from './webviewHtml';
 
 type Text = (key: TextKey, value?: string) => string;
 
@@ -50,6 +52,10 @@ export function formatSourceOptionsInspection({ projectPath, target, group, file
 }
 
 export class SourceOptionsView implements vscode.Disposable {
+    static readonly viewType = 'keilUtility.sourceOptions';
+    private panel?: vscode.WebviewPanel;
+    private current?: { data: SourcePanelData; inspection: SourceOptionsInspection; t: Text };
+    private ready = false;
     private readonly scheme = 'keil-source-options';
     private readonly changed = new vscode.EventEmitter<vscode.Uri>();
     private readonly documents = new Map<string, string>();
@@ -58,7 +64,66 @@ export class SourceOptionsView implements vscode.Disposable {
         provideTextDocumentContent: uri => this.documents.get(uri.path)
     });
 
-    async show(inspection: SourceOptionsInspection, t: Text) {
+    constructor(private readonly extensionUri: vscode.Uri) {}
+
+    async show(inspection: SourceOptionsInspection, t: Text, language: Language = 'en') {
+        if (!vscode.workspace.isTrusted) return this.showText(inspection, t);
+        this.preview(inspection, t, language);
+    }
+
+    preview(inspection: SourceOptionsInspection, t: Text, language: Language = 'en') {
+        const data = sourcePanelData(inspection, t, language);
+        this.current = { data, inspection, t };
+        const title = `${data.nav} · ${data.title}`;
+        if (this.panel) {
+            this.panel.title = title;
+            this.panel.reveal();
+            if (this.ready) void this.panel.webview.postMessage({ type: 'data', data });
+            return;
+        }
+        const root = vscode.Uri.joinPath(this.extensionUri, 'out', 'webview');
+        const panel = this.panel = vscode.window.createWebviewPanel(SourceOptionsView.viewType, title,
+            vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [root] });
+        panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'res', 'icon', 'keil-utility-muted.svg');
+        panel.onDidDispose(() => {
+            this.ready = false;
+            this.panel = undefined;
+            this.current = undefined;
+        });
+        panel.webview.onDidReceiveMessage(async (message: unknown) => {
+            const current = this.current;
+            if (!current || panel !== this.panel || !message || typeof message !== 'object') return;
+            const { type, value } = message as { type?: unknown; value?: unknown };
+            if (type === 'ready') {
+                this.ready = true;
+                await panel.webview.postMessage({ type: 'data', data: current.data });
+                return;
+            }
+            if (!panel.visible || !this.ready) return;
+            try {
+                if (type === 'text') return await this.showText(current.inspection, current.t);
+                if ((type !== 'copy' && type !== 'reveal') || typeof value !== 'string') return;
+                if (!current.data.pages.some(page => page.sections.some(section =>
+                    section.rows.some(row => row.value === value && (type === 'copy' || row.path))))) return;
+                if (type === 'reveal') {
+                    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(value));
+                } else {
+                    await vscode.env.clipboard.writeText(value);
+                    await panel.webview.postMessage({ type: 'feedback', ok: true });
+                }
+            } catch {
+                if (panel === this.panel) await panel.webview.postMessage({ type: 'feedback', ok: false });
+            }
+        });
+        const uri = (...parts: string[]) => panel.webview.asWebviewUri(vscode.Uri.joinPath(root, ...parts)).toString();
+        panel.webview.html = webviewDocument({
+            cspSource: panel.webview.cspSource, title: data.nav, language,
+            script: uri('source', 'index.js'), styles: [uri('source', 'index.css')],
+            codicon: uri('assets', 'codicon.css')
+        });
+    }
+
+    private async showText(inspection: SourceOptionsInspection, t: Text) {
         const uri = vscode.Uri.from({ scheme: this.scheme, path: `/${t('sourceOptionsTitle')}.txt` });
         this.documents.set(uri.path, formatSourceOptionsInspection(inspection, t));
         this.changed.fire(uri);
@@ -67,6 +132,7 @@ export class SourceOptionsView implements vscode.Disposable {
     }
 
     dispose() {
+        this.panel?.dispose();
         this.provider.dispose();
         this.changed.dispose();
     }

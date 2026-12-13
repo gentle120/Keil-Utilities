@@ -69,7 +69,7 @@ async function run() {
         const options = path.join(workspace, `${name}.uvoptx`);
         const image = path.join(workspace, directory, 'Debug.axf');
         const listing = path.join(workspace, directory, 'Debug.map');
-        const release = shared ? { directory: 'Objects\\Release\\', output: 'Debug', listing: directory } : { directory };
+        const release = shared ? { directory: 'Objects\\Release\\', output: 'Debug', listing: directory } : { directory: 'Objects\\Release\\' };
         const xml = projectWithTargets(targetXml('Debug', 'debug.c', { directory }), targetXml('Release', 'release.c', release));
         await fs.mkdir(path.dirname(image), { recursive: true });
         await fs.writeFile(project, xml);
@@ -100,6 +100,8 @@ async function run() {
     }
 
     const originalRun = uv4.runUv4;
+    const createOutput = vscode.window.createOutputChannel;
+    const outputReveals = [];
     const originalUpdate = WorkbenchViews.prototype.update;
     const originalFlashUpdate = FlashPanel.prototype.update;
     const notifications = ['showInformationMessage', 'showWarningMessage']
@@ -212,6 +214,17 @@ async function run() {
             onOutput?.(output);
             return { code: 0, signal: null, output, cancelled: false, outputTruncated: false };
         };
+        vscode.window.createOutputChannel = function (name, ...options) {
+            const channel = createOutput.call(this, name, ...options);
+            if (name === 'Keil Utilities') {
+                const show = channel.show.bind(channel);
+                channel.show = (...args) => {
+                    outputReveals.push(args);
+                    show(...args);
+                };
+            }
+            return channel;
+        };
         await vscode.workspace.getConfiguration('keilUtility')
             .update('installDirectory', installation, vscode.ConfigurationTarget.Global);
         await vscode.extensions.getExtension(extensionId).activate();
@@ -237,6 +250,7 @@ async function run() {
         await build(existing, 'build', true);
         const previousLink = await reportAfterBuild();
         assert.equal(previousLink.memory?.source, existing.listing, 'an unchanged native MAP remains available in a fresh host');
+        assert.equal(previousLink.memorySource, 'reused');
         assert.deepEqual(previousLink.memory.regions.map(({ used }) => used), [104, 16]);
         assert.equal(previousLink.memory.regions[0].delta, undefined, 'the no-op does not record a new link comparison');
         assert.equal(flashState.flash.firmware?.path, existing.elf);
@@ -244,6 +258,54 @@ async function run() {
         assert.deepEqual(await readFirmware(existing.elf), before, 'the no-op does not rewrite an existing ELF');
         await build(existing);
         assert.equal((await reportAfterBuild()).memory, undefined, 'a reported link cannot borrow an unchanged MAP');
+        await build(existing, 'rebuild', false, () => fs.appendFile(existing.listing, '\nNew listing'));
+        assert.equal((await reportAfterBuild()).memorySource, 'captured');
+        await build(existing, 'rebuild', false, () => fs.appendFile(existing.image, '\nNew firmware'));
+        assert.equal((await reportAfterBuild()).memory, undefined, 'a new link cannot reuse even a previously captured MAP');
+        const newMap = 'Image Symbol Table\n    Global Symbols\n    main    0x8000001   Thumb Code 24 main.o(.text)\n' +
+            'Image component sizes\n  100 0 10 4 12 0 main.o\n  100 0 10 4 12 0 Grand Totals\n';
+        await build(existing, 'rebuild', false, () => fs.writeFile(existing.listing, newMap));
+        const originalPick = vscode.window.showQuickPick;
+        try {
+            const sizes = [];
+            vscode.window.showQuickPick = async items => {
+                const first = (await items)[0];
+                sizes.push(first.entry.size.flash);
+                return first;
+            };
+            await commands('compareBuilds');
+            assert.deepEqual(sizes, [114, 104], 'comparison skips builds without a valid size');
+            vscode.window.showQuickPick = async items => (await items).find(item => item.line === 3);
+            await commands('mapSymbols');
+            await waitFor(() => vscode.window.activeTextEditor?.document.uri.scheme === 'keil-map', 'symbol opens the original map');
+            assert.equal(vscode.window.activeTextEditor.selection.start.line, 2);
+            vscode.window.showQuickPick = async items => (await items)[0];
+            await commands('compareTargets');
+            await waitFor(() => vscode.workspace.textDocuments.some(doc =>
+                doc.uri.scheme === 'keil-target-diff' && doc.getText().includes('release.c')), 'read-only target diff opened');
+            const header = path.join(workspace, 'config.h');
+            await fs.writeFile(header, '#define CFG 1\n');
+            await fs.writeFile(path.join(path.dirname(existing.listing), 'debug.d'), 'debug.o: debug.c\ndebug.o: config.h\n');
+            const node = () => ({ revision: state().revision, ref: `${state().revision}:0:0`, path: path.join(workspace, 'debug.c') });
+            await commands('sourceDependencies', node());
+            await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === header, 'dependency opens the matching header');
+            const sourceUri = vscode.Uri.file(node().path);
+            await vscode.window.showTextDocument(sourceUri);
+            let switched = false;
+            vscode.window.showQuickPick = async items => {
+                const choice = (await items)[0];
+                await commands('selectTarget', 'Release');
+                switched = true;
+                return choice;
+            };
+            await commands('sourceDependencies', node());
+            assert(switched);
+            assert.notEqual(vscode.window.activeTextEditor?.document.uri.fsPath, header, 'stale picker cannot open a header after switching targets');
+            await commands('selectTarget', 'Debug');
+            console.log('Extension Host: build comparison, symbol navigation, target diff and dependency ownership passed.');
+        } finally {
+            vscode.window.showQuickPick = originalPick;
+        }
         const shared = await select('Shared Report');
         await build(shared, 'build', true);
         assert.equal((await reportAfterBuild()).memory, undefined, 'an unverified MAP shared with another target stays hidden');
@@ -300,9 +362,12 @@ async function run() {
             assert.equal(vscode.window.activeTextEditor.selection.active.character, 4, 'Build keeps the source cursor');
         };
         await showSource();
+        outputReveals.length = 0;
         assert.equal(vscode.workspace.getConfiguration('keilUtility').get('openReportAfterBuild'), true,
             'the test profile contains the old auto-open setting');
-        await build(focusProject, 'build', true);
+        let visibleDuringBuild;
+        await build(focusProject, 'build', true, () => { visibleDuringBuild = outputReveals.length; });
+        assert.equal(visibleDuringBuild, 1, 'Keil Utilities output must be visible before the first compiler message');
         await delay(200);
         assertSource('Build keeps the source active');
         assert.equal(reportTabs().length, 0, 'Build does not open a report even with the legacy setting enabled');
@@ -319,9 +384,27 @@ async function run() {
         await delay(200);
         assertSource('Rebuild keeps the source active');
         assert.equal(reportTabs().length, 0, 'Rebuild does not reopen a closed report');
+        assert.deepEqual(outputReveals.splice(0), [[true], [true], [true]], 'each build and rebuild opens the log once without taking focus');
+        const config = vscode.workspace.getConfiguration('keilUtility');
+        await config.update('buildOutput', 'onError', vscode.ConfigurationTarget.Global);
+        await build(focusProject, 'build', true);
+        assert.deepEqual(outputReveals, [], 'onError keeps successful builds quiet');
+        uv4.runUv4 = async () => ({ code: 2, signal: null, output: 'debug.c(1): error: test\n"Debug" - 1 Error(s), 0 Warning(s).' });
+        assert.equal(await commands('build'), false);
+        assert.deepEqual(outputReveals.splice(0), [[true]], 'onError reveals the log on failure');
+        await config.update('buildOutput', 'never', vscode.ConfigurationTarget.Global);
+        assert.equal(await commands('build'), false);
+        assert.deepEqual(outputReveals, [], 'manual mode leaves output hidden even on error');
+        await commands('output');
+        assert.deepEqual(outputReveals.splice(0), [[true]], 'manually revealing the log is always available');
+        await config.update('buildOutput', undefined, vscode.ConfigurationTarget.Global);
+        assert.equal(await commands('build'), false);
+        assert.deepEqual(outputReveals, [[true]], 'a failed build reveals the log once by default');
+        assertSource('opening error output keeps the source active');
         console.log('Extension Host: Build retains the editor and cursor while reports open only when requested.');
         console.log('Extension Host: incremental Build advisory is opt-in, nonblocking, and rejects stale confirmation.');
     } finally {
+        vscode.window.createOutputChannel = createOutput;
         prompts.forEach(prompt => prompt.answer(undefined));
         for (const [key, original] of notifications) vscode.window[key] = original;
         uv4.runUv4 = originalRun;

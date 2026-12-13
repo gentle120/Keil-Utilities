@@ -1,5 +1,6 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { reportTabs as TABS, type DisplayedReport, type HostToWebview, type ReportTab } from '../../report/protocol.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
 import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
@@ -8,6 +9,7 @@ import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { emptyState } from '../shared/widgets.js';
 import { vscode } from '../shared/webview.js';
 import { buildDisplay } from './build-display.js';
+import { remember, reportOwner, viewState } from './view-state.js';
 import './pages/overview.js';
 import './pages/compile.js';
 import './pages/diagnostics.js';
@@ -28,7 +30,7 @@ export class ReportApp extends KuLitElement {
 
     constructor() {
         super();
-        const saved = vscode.getState() as { tab?: ReportTab } | undefined;
+        const saved = viewState();
         this.tab = saved?.tab && TABS.includes(saved.tab) ? saved.tab : 'overview';
     }
 
@@ -36,6 +38,7 @@ export class ReportApp extends KuLitElement {
         super.connectedCallback();
         window.addEventListener('message', this.onMessage);
         this.addEventListener('report-tab', this.onReportTab as EventListener);
+        this.addEventListener('scroll', this.saveScroll, true);
         this.handshake = readyHandshake({
             post: message => this.post(message),
             onTimeout: () => { this.initError = panelText('init-timeout'); }
@@ -46,6 +49,7 @@ export class ReportApp extends KuLitElement {
         super.disconnectedCallback();
         window.removeEventListener('message', this.onMessage);
         this.removeEventListener('report-tab', this.onReportTab as EventListener);
+        this.removeEventListener('scroll', this.saveScroll, true);
         this.handshake?.cancel();
     }
 
@@ -53,17 +57,25 @@ export class ReportApp extends KuLitElement {
         const message = event.data as HostToWebview | undefined;
         if (!message || typeof message !== 'object') return;
         switch (message.type) {
-            case 'data':
+            case 'data': {
                 this.handshake?.cancel();
+                const owner = reportOwner(message.data);
+                const saved = viewState();
+                const diagnosticBuild = message.data.build.at ?? message.data.revision;
+                const restore = !this.data || saved.owner !== owner;
+                if (saved.owner !== owner) vscode.setState({ owner, tab: this.tab, diagnosticBuild });
+                else if (saved.diagnosticBuild !== diagnosticBuild) this.resetDiagnostics(diagnosticBuild);
                 this.data = { ...message.data, reportId: message.reportId };
+                if (restore) this.restoreScroll();
                 this.updating = false;
                 this.notice = undefined;
                 this.initError = undefined;
                 return;
+            }
             case 'tab':
                 if (TABS.includes(message.tab)) {
-                    this.tab = message.tab;
-                    vscode.setState({ tab: message.tab });
+                    this.selectTab(message.tab);
+                    if (message.tab === 'diagnostics') this.resetDiagnostics(viewState().diagnosticBuild);
                 }
                 return;
             case 'rebuild-state':
@@ -86,16 +98,42 @@ export class ReportApp extends KuLitElement {
         }
     };
 
+    private resetDiagnostics(diagnosticBuild?: number): void {
+        remember({ diagnosticBuild, filter: 'all', diagnosticQuery: '',
+            scroll: { ...viewState().scroll, diagnostics: { page: 0, inner: 0 } } });
+        this.querySelector('ku-report-diagnostics')?.dispatchEvent(new Event('reset-filter'));
+        if (this.tab === 'diagnostics') this.restoreScroll();
+    }
+
     private onReportTab = (event: Event): void => {
         const tab = (event as CustomEvent<string>).detail as ReportTab;
         if (TABS.includes(tab)) this.selectTab(tab);
     };
 
+    private saveScroll = (): void => {
+        if (!this.data) return;
+        const page = this.querySelector('.ku-content')?.scrollTop ?? 0;
+        const inner = this.querySelector('.ku-log-pre, .ku-tree-card')?.scrollTop ?? 0;
+        remember({ scroll: { ...viewState().scroll, [this.tab]: { page, inner } } });
+    };
+
+    private restoreScroll(): void {
+        const tab = this.tab;
+        const position = viewState().scroll?.[tab];
+        requestAnimationFrame(() => {
+            if (this.tab !== tab || !this.data) return;
+            this.querySelector('.ku-content')?.scrollTo(0, position?.page ?? 0);
+            this.querySelector('.ku-log-pre, .ku-tree-card')?.scrollTo(0, position?.inner ?? 0);
+        });
+    }
+
     private selectTab(id: string): void {
         const tab = id as ReportTab;
         if (!TABS.includes(tab) || this.tab === tab) return;
+        this.saveScroll();
         this.tab = tab;
-        vscode.setState({ tab });
+        remember({ tab });
+        this.restoreScroll();
     }
 
     private renderPage(): TemplateResult | typeof nothing {
@@ -137,7 +175,7 @@ export class ReportApp extends KuLitElement {
             `
         });
         const page = this.data
-            ? this.renderPage()
+            ? html`${keyed(reportOwner(this.data), this.renderPage())}`
             : emptyState(this.initError ?? this.notice ?? panelText('no-data'));
         const content = html`
             ${header}

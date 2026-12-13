@@ -2,18 +2,29 @@
  * environment panels. */
 .ku-workbench {
     --ku-page-width: 1120px;
+    --ku-page-padding: 18px 24px 20px;
+    --ku-control-height: 28px;
     --ku-workbench-line: var(--vscode-contrastBorder, var(--vscode-panel-border, var(--ku-border)));
     --ku-workbench-field-surface: color-mix(in srgb, var(--vscode-foreground) 4%, var(--vscode-editor-background));
+    --ku-workbench-card-padding: 12px 14px 14px;
+    --ku-workbench-card-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 16px 34px -32px rgba(0, 0, 0, .5);
+    --ku-workbench-card-shadow-hover: 0 1px 2px rgba(0, 0, 0, .14), 0 18px 36px -30px rgba(0, 0, 0, .55);
 }
 
-.ku-workbench .ku-content:not(.ku-content-flush) {
-    padding: 18px 24px 20px;
+body:is(.vscode-light, .vscode-high-contrast-light) .ku-workbench {
+    --ku-workbench-card-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 12px 26px -30px rgba(0, 0, 0, .22);
+    --ku-workbench-card-shadow-hover: var(--ku-workbench-card-shadow);
 }
 
 @media (max-width: 720px) {
-    .ku-workbench .ku-content:not(.ku-content-flush) {
-        padding: 14px 16px 20px;
-    }
+    .ku-workbench { --ku-page-padding: 14px 16px 24px; }
+}
+@media (max-width: 480px) {
+    .ku-workbench { --ku-workbench-card-padding: 10px 10px 12px; }
+}
+
+.ku-workbench .ku-content:not(.ku-content-flush) {
+    padding: var(--ku-page-padding);
 }
 
 /* One centered measure for the page header, tabs and active page across all
@@ -192,6 +203,71 @@ ku-page-tabs {
     background: transparent;
 }
 
+.ku-workbench :is(.ku-workbench-section, .ku-report-card, .ku-memory-card) {
+    min-width: 0;
+    padding: var(--ku-workbench-card-padding);
+    border: 1px solid var(--ku-workbench-line);
+    border-radius: var(--ku-radius);
+    background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
+    background-image: linear-gradient(180deg,
+        color-mix(in srgb, var(--vscode-focusBorder, #007acc) 4%, transparent), transparent 64px);
+    box-shadow: var(--ku-workbench-card-shadow);
+    transition: border-color .12s ease, box-shadow .12s ease;
+}
+
+.ku-workbench :is(.ku-workbench-section, .ku-report-card, .ku-memory-card):hover {
+    border-color: var(--vscode-contrastBorder, color-mix(in srgb, var(--ku-workbench-line) 55%, var(--vscode-focusBorder, #007acc) 30%));
+    box-shadow: var(--ku-workbench-card-shadow-hover);
+}
+
+.ku-workbench :is(.ku-workbench-section-title, .ku-card-title, .ku-memory-title) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+
+.ku-workbench :is(.ku-workbench-section-title, .ku-card-title, .ku-memory-title)::before {
+    content: '';
+    flex: none;
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: var(--vscode-focusBorder, #007acc);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
+}
+
+.ku-workbench .ku-select {
+    width: 100%;
+    min-width: 0;
+    height: var(--ku-control-height);
+    padding-inline: 6px;
+    background: var(--vscode-dropdown-background, var(--vscode-input-background));
+    color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+    text-overflow: ellipsis;
+}
+.ku-workbench .ku-select:disabled { color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); }
+.ku-workbench .ku-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+.ku-workbench .ku-search {
+    width: 100%;
+    min-width: 0;
+    height: var(--ku-control-height);
+    padding: 0 9px 0 28px;
+    border-radius: 6px;
+    border: 1px solid var(--vscode-input-border, var(--ku-border));
+    background: var(--vscode-input-background);
+    color: var(--vscode-input-foreground);
+    font: inherit;
+    transition: border-color .12s ease, box-shadow .12s ease;
+}
+.ku-workbench .ku-search:hover { border-color: color-mix(in srgb, var(--ku-workbench-line) 55%, var(--vscode-focusBorder, #007acc)); }
+.ku-workbench .ku-search:focus {
+    outline: none;
+    border-color: var(--vscode-focusBorder, #007fd4);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 24%, transparent);
+}
+
 .ku-workbench .ku-kv {
     display: grid;
     grid-template-columns: minmax(84px, min(32%, 144px)) minmax(0, 1fr);
@@ -222,14 +298,8 @@ ku-page-tabs {
     outline-offset: -2px;
 }
 
-body.vscode-light .ku-memory-card,
-body.vscode-light .settings-overview,
-body.vscode-light .ku-flash .ku-workbench .ku-workbench-section {
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 12px 26px -30px rgba(0, 0, 0, .22);
-}
-
-@media (max-width: 720px) {
-    .ku-workbench .ku-content:not(.ku-content-flush) {
-        padding: 14px 16px 24px;
+@media (prefers-reduced-motion: reduce) {
+    .ku-workbench :is(.ku-workbench-section, .ku-report-card, .ku-memory-card, .ku-search) {
+        transition: none;
     }
 }

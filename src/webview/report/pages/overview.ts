@@ -1,12 +1,14 @@
 import { html, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import type { DisplayedReport } from '../../../report/protocol.js';
+import { reportEntrySummary, type DisplayedReport } from '../../../report/protocol.js';
 import { KuLitElement } from '../../shared/ku-lit-element.js';
 import { panelText } from '../../shared/panel-text.js';
 import { badge, card, kv, phaseStrip, table } from '../../shared/widgets.js';
 import { format } from '../../shared/webview.js';
 import { buildDisplay } from '../build-display.js';
-import { memoryUsageRegions, memoryUsageRow } from '../memory-display.js';
+import { diagnosticContext, suggestion } from '../diagnostic-display.js';
+import '../components/history.js';
+import { memorySourceLabel, memoryUnavailable, memoryUsageRegions, memoryUsageRow } from '../memory-display.js';
 
 @customElement('ku-report-overview')
 export class OverviewPage extends KuLitElement {
@@ -28,12 +30,15 @@ export class OverviewPage extends KuLitElement {
 
     override render(): TemplateResult {
         const data = this.data;
+        const failed = buildDisplay(data.build).result === 'failed';
         return html`
             <div class="ku-page ku-overview">
+                ${failed ? this.recentDiagnostics() : nothing}
                 ${this.buildAttributes()}
                 ${this.buildAndOutputs()}
                 ${this.memorySummary()}
-                ${this.recentDiagnostics()}
+                ${failed ? nothing : this.recentDiagnostics()}
+                ${data.history?.length ? html`<ku-report-history .rows=${data.history}></ku-report-history>` : nothing}
                 ${this.topModules()}
                 ${data.phases.length ? card(`${panelText('phase-compile')} · ${panelText('elapsed')}`, phaseStrip(data.phases)) : nothing}
                 ${data.notes.length ? card(panelText('notes'), html`
@@ -103,10 +108,11 @@ export class OverviewPage extends KuLitElement {
                     ${regions.length ? html`<span class="ku-muted">${panelText('used')} / ${panelText('capacity')}</span>` : nothing}
                 </div>
                 ${regions.length ? html`
+                    ${memorySourceLabel(this.data)}
                     <div class="ku-region-list">
-                        ${regions.map(region => memoryUsageRow(region, true))}
+                        ${regions.map(region => memoryUsageRow(region, true, this.data.capacityWarningPercent))}
                     </div>
-                ` : html`<p class="ku-muted no-margin">${panelText(this.data.memory ? 'no-map-data' : 'no-map')}</p>`}
+                ` : html`<p class="ku-muted no-margin">${memoryUnavailable(this.data)}</p>`}
             </section>
         `;
     }
@@ -129,25 +135,31 @@ export class OverviewPage extends KuLitElement {
     }
 
     private recentDiagnostics(): TemplateResult | typeof nothing {
-        const recent = this.data.diagnostics.slice(0, 4);
-        if (!recent.length) return nothing;
+        const { entries, incomplete } = reportEntrySummary(this.data);
+        if (!entries.length && !incomplete) return nothing;
         return card(panelText('diagnostics'), html`
-            <div class="ku-section-head">
-                <span class="ku-muted">${this.data.diagnostics.length} ${panelText('diagnostics')}</span>
+            ${entries.length ? html`<div class="ku-section-head">
+                <span class="ku-muted">${entries.length} ${panelText('diagnostics')}</span>
                 <button type="button" class="ku-button" @click=${() => this.openDiagnostics()}>
                     ${panelText('diagnostics-filter')}
                 </button>
-            </div>
+            </div>` : nothing}
+            ${diagnosticContext(this.data, incomplete)}
             <ul class="ku-list">
-                ${recent.map(diagnostic => html`
+                ${entries.slice(0, 4).map(diagnostic => 'file' in diagnostic ? html`
                     <li>
                         <button type="button" class="ku-list-item ku-list-button ku-sev-${diagnostic.severity}"
                             @click=${() => this.postCommand('open', {
                                 reportId: this.data.reportId, path: diagnostic.file, line: diagnostic.line, column: diagnostic.column
                             })}>
                             <span class="ku-diag-loc">${diagnostic.displayFile}:${diagnostic.line}</span>
-                            <span class="ku-diag-msg">${diagnostic.message}</span>
+                            <span><span class="ku-diag-msg">${diagnostic.message}</span>${suggestion(diagnostic)}</span>
                         </button>
+                    </li>
+                ` : html`
+                    <li class="ku-list-item ku-muted ku-sev-${diagnostic.severity}">
+                        <span class="ku-diag-loc">${panelText('tool-message')}</span>
+                        <span><span class="ku-diag-msg ku-tool-message">${diagnostic.message}</span>${suggestion(diagnostic)}</span>
                     </li>
                 `)}
             </ul>

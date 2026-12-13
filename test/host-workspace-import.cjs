@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 const extension = require('vscode').extensions.getExtension(extensionId);
-// Intercept Keil Utility's VS Code API rather than the test driver's API.
+// Intercept Keil Utilities's VS Code API rather than the test driver's API.
 const vscode = createRequire(path.join(extension.extensionPath, 'package.json'))('vscode');
 
 const command = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
@@ -37,8 +37,12 @@ async function pickerChoices(name) {
 async function assertSelection(projects, active, target) {
     const choices = await pickerChoices('useProject');
     assert.deepEqual(choices.map(choice => choice.path).sort(), [...projects].sort());
-    assert.equal(choices.find(choice => choice.detail)?.path, active, 'active project');
-    assert.equal((await pickerChoices('selectTarget')).find(choice => choice.detail)?.label, target, 'active target');
+    const project = choices.find(choice => choice.detail);
+    assert.equal(project?.path, active, 'active project');
+    assert.ok(project.description.includes(target) && project.description.includes(path.dirname(active)));
+    const selection = (await pickerChoices('selectTarget')).find(choice => choice.detail);
+    assert.equal(selection?.label, target, 'active target');
+    assert.match(selection.description, /\b(AC[56]|C51|C251)\b/);
 }
 
 async function captureSwitches(action, reopen) {
@@ -62,12 +66,21 @@ async function captureSwitches(action, reopen) {
 }
 
 async function cancelPickerAndReview(at) {
-    const { createQuickPick, showOpenDialog } = vscode.window;
+    const { createQuickPick, showOpenDialog, showQuickPick } = vscode.window;
     const previews = [];
     try {
         vscode.window.showOpenDialog = async () => undefined;
+        let askedForArchitecture = false;
+        vscode.window.showQuickPick = async (...args) => {
+            askedForArchitecture = true;
+            return showQuickPick.apply(vscode.window, args);
+        };
+        await withDeadline(command('import'), 'Generic import did not open the project picker.');
+        assert.equal(askedForArchitecture, false, 'generic import infers each selected project architecture');
+        vscode.window.showQuickPick = showQuickPick;
         await withDeadline(command('importARM'), 'The cancelled import picker did not finish.');
-        vscode.window.showOpenDialog = async () => [vscode.Uri.file(at('Review.uvmpw'))];
+        vscode.window.showOpenDialog = async () => [vscode.Uri.file(at('Review.uvmpw')),
+            vscode.Uri.file(at('Product/Board/MDK-ARM/Imported.uvprojx'))];
         vscode.window.createQuickPick = function (...args) {
             const picker = createQuickPick.apply(this, args);
             setImmediate(() => {
@@ -80,10 +93,13 @@ async function cancelPickerAndReview(at) {
     } finally {
         vscode.window.showOpenDialog = showOpenDialog;
         vscode.window.createQuickPick = createQuickPick;
+        vscode.window.showQuickPick = showQuickPick;
     }
     assert.equal(previews.length, 1, 'the mixed workspace was reviewed once');
     assert(previews[0].includes('Imported.uvprojx') && previews[0].includes('Invalid.uvprojx'),
         'the cancelled preview identified eligible and rejected projects');
+    assert.equal(previews[0].filter(name => name === 'Imported.uvprojx').length, 1,
+        'the review lists a project only once even if it was also selected directly');
 }
 
 async function run(root) {
@@ -102,19 +118,36 @@ async function run(root) {
     });
     assert.equal(phase, undefined, 'this import smoke test starts in the original workspace');
     assert.equal(vscode.workspace.workspaceFile?.fsPath, originalWorkspace);
-    await withDeadline(extension.activate(), 'Keil Utility did not activate.');
+    await withDeadline(extension.activate(), 'Keil Utilities did not activate.');
 
     assert.deepEqual(explorer(), originalRoots);
     await assertSelection([auto, discovered], auto, 'Debug');
     const unexpected = await captureSwitches(async () => {
         await cancelPickerAndReview(at);
-        assert.equal(await command('import', vscode.Uri.file(at('Invalid.uvprojx'))), false);
+        const { showWarningMessage } = vscode.window;
+        let failure;
+        try {
+            vscode.window.showWarningMessage = async (message, ...actions) => { failure = { message, actions }; };
+            assert.equal(await command('import', vscode.Uri.file(at('Invalid.uvprojx'))), false);
+        } finally {
+            vscode.window.showWarningMessage = showWarningMessage;
+        }
+        assert.match(failure.message, /Invalid\.uvprojx/);
+        assert.match(failure.message, /XML/);
+        assert.ok(failure.actions.length, 'the full error log is accessible from the message');
     });
     assert.deepEqual(unexpected, [], 'cancelled and invalid imports do not request a workspace switch');
     assert.deepEqual(explorer(), originalRoots);
     await assertSelection([auto, discovered], auto, 'Debug');
 
-    const opens = await captureSwitches(() => command('import', [project, peer].map(vscode.Uri.file)));
+    const opens = await captureSwitches(async () => {
+        await command('importC51', vscode.Uri.file(project));
+        await assertSelection([auto, discovered, project], auto, 'Debug');
+        await command('useProject', project);
+        await assertSelection([auto, discovered, project], project, 'Debug');
+        await command('useProject', auto);
+        await command('import', [project, peer].map(vscode.Uri.file));
+    });
     assert.deepEqual(opens, [], 'an existing project keeps the current workspace open');
     assert.deepEqual(explorer(), [...originalRoots, ...initialRoots],
         'the imported project roots are added to the current workspace');

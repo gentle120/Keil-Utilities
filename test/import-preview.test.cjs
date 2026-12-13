@@ -33,6 +33,24 @@ const preparedPaths = ({ files }) => [...files.values()].map(({ project }) => pr
 const memberFacts = ({ inputs: [source] }) => source.members.map(({ path, reason, products, eligibleTargets }) =>
     ({ path, reason, products, eligibleTargets }));
 
+test('overlapping selections share a project snapshot but keep distinct workspace membership', async t => {
+    const { write } = fixture(t);
+    const board = write('Board.uvprojx', projectXml(['Debug', 'ARM']));
+    const workspace = write('Board.uvmpw', workspaceXml(['Board.uvprojx']));
+    const files = require('../out/src/projectFiles');
+    const read = files.readProjectSnapshot;
+    const reads = [];
+    t.mock.method(files, 'readProjectSnapshot', (...args) => { reads.push(args[0]); return read(...args); });
+    const selection = [board, workspace, board].map(fileInput);
+    const first = await prepareImport(selection);
+    assert.deepEqual(reads, [board]);
+    assert.deepEqual(first.added, [board, workspace]);
+    assert.equal(first.workspaces[0].members[0].path, board);
+    write('Board.uvprojx', projectXml(['Release', 'ARM']));
+    assert.notEqual((await prepareImport(selection)).signature, first.signature);
+    assert.equal(reads.length, 2, 'a new review must re-read the project');
+});
+
 test('prepares only eligible members and reports distinct reasons in a mixed native workspace', async t => {
     const { at, write } = fixture(t);
     const board = write('firmware/Board.uvprojx', projectXml(['Legacy', 'C251'], ['Debug', 'ARM']));

@@ -4,7 +4,7 @@ import { keilPathKey, KeilTarget } from './KeilProjectDocument';
 import { InvalidNativeOption } from './nativeTargetOptions';
 import type { ProjectEdit, ProjectSnapshot } from './projectFiles';
 import { projectSourceRoot } from './projectRoots';
-import { hasIncludeDirectory, previewSettingsPath, settingsDirectory, SettingsPathKind } from './settingsPaths';
+import { hasIncludeDirectory, previewSettingsPath, settingsDirectory, SettingsPathKind, SettingsPathPreview } from './settingsPaths';
 import { webviewDocument } from './webviewHtml';
 import { Language, translate, uiStrings } from './strings';
 
@@ -32,13 +32,14 @@ export function hasUnsavedBuildSettings(projectPath: string, targetName: string)
     return panels.get(`${keilPathKey(projectPath)}\0${targetName}`)?.hasDraft() ?? false;
 }
 
-function fields(input: unknown, names: string[]): Record<string, string> | undefined {
+function fields(input: unknown, names: string[], original?: object): Record<string, string> | undefined {
     if (!input || typeof input !== 'object') return;
     const result: Record<string, string> = {};
     for (const name of names) {
         const value = (input as Record<string, unknown>)[name];
         if (typeof value !== 'string') return;
-        result[name] = value.trim();
+        const current = (original as Record<string, unknown> | undefined)?.[name];
+        result[name] = value === current ? value : value.trim();
     }
     return result;
 }
@@ -83,6 +84,8 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
     let latest: ProjectSnapshot | undefined = snapshot;
     let needsSync = false;
     let deferred: object[] = [];
+    let previewRevision = -1;
+    let pathEntries = new Map<string, SettingsPathPreview[]>();
 
     function post(message: object) {
         if (disposed) return;
@@ -98,7 +101,9 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
         return {
             language, text: uiStrings(language), project: project.name, path: project.path,
             name: target.name, device: target.device, toolchain: target.toolchain, product: target.product,
-            compiler: target.controls, output: target.output,
+            compiler: target.controls, output: target.output, compilerVersion: target.compilerVersion,
+            hasCpp: [...target.groups?.flatMap(group => group.files) ?? [], ...target.rte ?? []]
+                .some(file => !file.excluded && /\.(?:cpp|cc|cxx|c\+\+)$/i.test(file.path)),
             native: target.native
         };
     }
@@ -125,6 +130,8 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
         const { revision, paths } = message;
         if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || !paths ||
             typeof paths !== 'object' || Array.isArray(paths)) return;
+        previewRevision = revision;
+        pathEntries.clear();
         const { snapshot: { project }, target } = source.loaded();
         const root = dirname(project.path);
         const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(project.path));
@@ -145,7 +152,9 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             const check = vscode.workspace.isTrusted && kind !== 'directory' && !inactive;
             return [previewSettingsPath(root, value, kind, check, trustedRoots).then(entries => [id, entries] as const)];
         }));
-        if (!disposed) void webview.postMessage({ type: 'pathPreviews', revision, fields: Object.fromEntries(previews) });
+        if (disposed || previewRevision !== revision) return;
+        pathEntries = new Map(previews);
+        void webview.postMessage({ type: 'pathPreviews', revision, fields: Object.fromEntries(previews) });
     }
 
     async function browse(message: { field?: unknown; includePaths?: unknown }) {
@@ -160,17 +169,19 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
         try {
             const root = dirname(loaded.project.path);
             const selected = (await vscode.window.showOpenDialog({
-                canSelectFolders: !file, canSelectFiles: file, canSelectMany: false,
+                canSelectFolders: !file, canSelectFiles: file, canSelectMany: list,
                 defaultUri: vscode.Uri.file(projectSourceRoot(loaded.project.path))
-            }))?.[0];
-            if (disposed || busy || source.loaded().snapshot !== loaded || selected?.scheme !== 'file') return;
+            }))?.filter(uri => uri.scheme === 'file');
+            if (disposed || busy || source.loaded().snapshot !== loaded || latest !== loaded || !selected?.length) return;
             if (list) {
                 const saved = field === 'includePath' ? target.controls?.includePath : native?.value;
                 const paths = typeof message.includePaths === 'string' ? message.includePaths : String(saved ?? '');
-                if (hasIncludeDirectory(root, paths, selected.fsPath)) return;
+                const values = selected.filter(uri => !hasIncludeDirectory(root, paths, uri.fsPath))
+                    .map(uri => settingsDirectory(root, uri.fsPath, 'includePath'));
+                if (values.length) post({ type: 'picked', field, values });
+            } else {
+                post({ type: 'picked', field, value: settingsDirectory(root, selected[0].fsPath, file ? 'linkerFile' : 'directory') });
             }
-            const format = file ? 'linkerFile' : directory ? 'directory' : 'includePath';
-            if (panel.visible) void webview.postMessage({ type: 'picked', field, value: settingsDirectory(root, selected.fsPath, format) });
         } catch {
             if (!disposed) void vscode.window.showErrorMessage(t(file ? 'browseFileFailed' : 'browseFolderFailed'));
         } finally {
@@ -207,7 +218,27 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             }
             return;
         }
-        if (message?.action === 'browse') {
+        if (message?.action === 'compareTargets' || message?.action === 'previewFileOptions' ||
+            message?.action === 'copyPath' || message?.action === 'revealPath') {
+            const { snapshot: loaded, target } = source.loaded();
+            if (latest !== loaded || target.name !== initialTarget.name || keilPathKey(loaded.project.path) !== projectKey) return;
+            try {
+                if (message.action === 'compareTargets' || message.action === 'previewFileOptions') {
+                    if (!dirty) await vscode.commands.executeCommand(`keilUtility.${message.action}`);
+                    return;
+                }
+                const entry = message.field === 'project' ? { resolved: loaded.project.path, configured: loaded.project.path } :
+                    message.revision === previewRevision && Number.isSafeInteger(message.index)
+                        ? pathEntries.get(message.field)?.[message.index] : undefined;
+                if (!entry) return;
+                if (message.action === 'copyPath') await vscode.env.clipboard.writeText(entry.resolved ?? entry.configured);
+                else if (entry.resolved && !entry.status && vscode.workspace.isTrusted) {
+                    await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(entry.resolved));
+                }
+            } catch (error) {
+                void vscode.window.showErrorMessage(error instanceof Error ? error.message : t('openProjectFoldersFailed'));
+            }
+        } else if (message?.action === 'browse') {
             await browse(message);
         } else if (message?.action === 'reload') {
             busy = true;
@@ -239,8 +270,8 @@ export function showTargetSettings(extension: vscode.Uri, language: Language, so
             try {
                 const { snapshot: loaded, target } = source.loaded();
                 if (latest !== loaded) throw new TargetSettingsConflict(t('settingsChanged'));
-                const compiler = fields(message.compiler, ['includePath', 'define', 'undefine', 'misc']);
-                const output = fields(message.output, ['directory', 'name']);
+                const compiler = fields(message.compiler, ['includePath', 'define', 'undefine', 'misc'], target.controls);
+                const output = fields(message.output, ['directory', 'name'], target.output);
                 if ((target.controls && !compiler) || (target.output && (!output || typeof message.output.hex !== 'boolean'))) {
                     throw new Error(t('invalidSettings'));
                 }

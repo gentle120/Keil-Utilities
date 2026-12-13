@@ -4,6 +4,7 @@
 /.vscode-test/
 /.vscode/*
 !/.vscode/launch.json
+!/.vscode/settings.json
 /compile-probe.log
 *.vsix
 lint.json

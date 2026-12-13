@@ -18,7 +18,8 @@ async function main() {
         await fs.writeFile(workspaceFile, JSON.stringify({ folders: [{ path: anchor }, { path: workspace }] }));
         await fs.mkdir(path.join(profile, 'User'), { recursive: true });
         await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({ 'chat.disableAIFeatures': true }));
-        for (const file of ['TwoTargets.uvprojx', 'debug.c', 'release.c']) {
+        // The driver creates the project once it can observe the extension's output channel.
+        for (const file of ['debug.c', 'release.c']) {
             await fs.copyFile(path.join(__dirname, 'fixtures', file), path.join(workspace, file));
         }
         await runTests({

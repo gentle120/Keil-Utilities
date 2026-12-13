@@ -1,12 +1,12 @@
 /*
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/webview_shared/webview-base.css, Apache License 2.0.
- * Modified for Keil Utility: token prefix --zephyr- renamed to --ku-, class
+ * Modified for Keil Utilities: token prefix --zephyr- renamed to --ku-, class
  * names and selectors renamed, unused rules removed, layout adjusted.
  * The full license text is in LICENSES/Zephyr-IDE-Apache-2.0.txt.
  */
 /*
- * Shared base styles for all Keil Utility webview panels.
+ * Shared base styles for all Keil Utilities webview panels.
  *
  * Every panel CSS file should import this file first so that body resets,
  * typography, color tokens, and status indicators look identical across panels.

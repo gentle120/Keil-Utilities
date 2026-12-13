@@ -33,6 +33,40 @@ test('settings opens the extension settings through the host', async () => {
     assert.deepEqual(calls, [['settings']]);
 });
 
+test('choosing a valid installation resumes the pending operation, cancelling does not', async t => {
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'ku-install-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const executable = path.join(root, 'UV4.exe');
+    await fs.writeFile(executable, '');
+    let configured = path.join(root, 'missing');
+    let accept = false;
+    const vscode = {
+        workspace: { getConfiguration: () => ({ get: () => configured, update: async (_, value) => { configured = value; } }) },
+        Uri: { file: fsPath => ({ scheme: 'file', fsPath }) }, ConfigurationTarget: { Global: 1 },
+        window: { showWarningMessage: async (_, action) => action, showOpenDialog: async () => accept ? [vscode.Uri.file(root)] : undefined }
+    };
+    const Module = require('node:module');
+    const load = Module._load;
+    const id = require.resolve('../out/src/features/installation');
+    delete require.cache[id];
+    let Installation;
+    try {
+        Module._load = function (name, ...args) {
+            if (name === 'vscode') return vscode;
+            if (name === '../nativeFlash') return {};
+            return load.call(this, name, ...args);
+        };
+        ({ Installation } = require(id));
+    } finally { Module._load = load; }
+    const feature = new Installation({ windows: true, isDisposed: () => false, output: { appendLine() {} },
+        t: key => key, uv4: () => undefined, setUv4() {}, syncCpp: async () => {} });
+    assert.equal(await feature.find(), undefined);
+    accept = true;
+    assert.equal(await feature.find(), executable);
+});
+
 test('flash tool auto-detect tolerates a null path setting', async () => {
     const Module = require('node:module');
     const updates = [];

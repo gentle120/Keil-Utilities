@@ -3,7 +3,7 @@
     "displayName": "Keil Utilities",
     "publisher": "gentle120",
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
-    "version": "0.0.2",
+    "version": "0.0.3",
     "license": "MIT",
     "icon": "image/icon.png",
     "repository": {
@@ -45,9 +45,10 @@
         "esbuild:webview": "node scripts/esbuild-webview.cjs",
         "watch": "tsc -watch -p ./",
         "lint": "eslint .",
-        "test": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
-        "test:unit": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs",
-        "test:ui": "npm run compile && node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs && node test/ui/environment-smoke.cjs && node test/ui/frontend-edge-cases.cjs",
+        "test": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/source-options-preview.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs test/source-dependencies.test.cjs test/target-comparison.test.cjs test/flash-diagnosis.test.cjs",
+        "test:unit": "npm run compile && node --test test/action-inventory.test.cjs test/error-envelope.test.cjs test/build-commands.test.cjs test/baseline-paths.test.cjs test/menu-consistency.test.cjs test/keil-utility.test.cjs test/source-corrections.test.cjs test/workflow-corrections.test.cjs test/cpp-corrections.test.cjs test/import-preview.test.cjs test/debug-readiness-regression.cjs test/process-quality.test.cjs test/environment-quality.test.cjs test/environment-panel.test.cjs test/flash-panel.test.cjs test/debug-tools.test.cjs test/source-management.test.cjs test/compiler-selection.test.cjs test/native-flash.test.cjs test/chip-detect.test.cjs test/functional-completion.test.cjs test/target-lifecycle.test.cjs test/build-workflows.test.cjs test/cmsis-intellisense.test.cjs test/target-settings-draft.test.cjs test/source-options-edit.test.cjs test/source-options-preview.test.cjs test/debug-export.test.cjs test/output-mirror.test.cjs test/artifact-publish.test.cjs test/report-capacity.test.cjs test/report-panel.test.cjs test/native-flash-tools.test.cjs test/build-history.test.cjs test/task-scheduler.test.cjs test/command-router.test.cjs test/operation-coordinator.test.cjs test/cmsis-packs.test.cjs test/debug-config.test.cjs test/navigation-handlers.test.cjs test/intellisense-doctor.test.cjs test/rte-report.test.cjs test/map-browser.test.cjs test/rtos-detect.test.cjs test/installation-handlers.test.cjs test/cppcheck.test.cjs test/probe-inventory.test.cjs test/serial-monitor.test.cjs test/armcc-macros.test.cjs test/source-dependencies.test.cjs test/target-comparison.test.cjs test/flash-diagnosis.test.cjs",
+        "test:ui": "npm run compile && npm run test:ui:compiled",
+        "test:ui:compiled": "node test/target-settings-smoke.cjs && node test/ui/report-smoke.cjs && node test/ui/flash-smoke.cjs && node test/ui/environment-smoke.cjs && node test/ui/source-smoke.cjs && node test/ui/frontend-edge-cases.cjs",
         "test:host": "npm run compile && node test/run-host.cjs",
         "test:host:incremental": "npm run compile && node test/run-host-incremental-build.cjs",
         "test:host:import": "npm run compile && node test/run-host-workspace-import.cjs && node test/run-host-workspace-sync-restart.cjs",
@@ -56,10 +57,10 @@
         "package": "node -e \"require('node:fs').mkdirSync('dist', { recursive: true })\" && vsce package --target win32-x64 --out dist/"
     },
     "devDependencies": {
-        "@vscode/codicons": "^0.0.45",
         "@eslint/js": "^10.0.1",
         "@types/node": "^18.18.2",
         "@types/vscode": "^1.89.0",
+        "@vscode/codicons": "^0.0.45",
         "@vscode/test-electron": "^3.1.0",
         "@vscode/vsce": "^4.1.1",
         "esbuild": "^0.28.2",
@@ -77,7 +78,7 @@
     },
     "contributes": {
         "configuration": {
-            "title": "Keil Utility",
+            "title": "Keil Utilities",
             "properties": {
                 "keilUtility.installDirectory": {
                     "type": "string",
@@ -135,6 +136,29 @@
                     "default": "python -m serial.tools.miniterm {port} {baud}",
                     "scope": "machine",
                     "description": "%setting.serialCommand%"
+                },
+                "keilUtility.simpleMode": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "%setting.simpleMode%"
+                },
+                "keilUtility.buildOutput": {
+                    "type": "string",
+                    "enum": ["onError", "always", "never"],
+                    "enumDescriptions": [
+                        "%setting.buildOutput.onError%",
+                        "%setting.buildOutput.always%",
+                        "%setting.buildOutput.never%"
+                    ],
+                    "default": "always",
+                    "description": "%setting.buildOutput%"
+                },
+                "keilUtility.capacityWarningPercent": {
+                    "type": "integer",
+                    "default": 90,
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "%setting.capacityWarningPercent%"
                 },
                 "keilUtility.memoryDelta": {
                     "type": "boolean",
@@ -205,538 +229,562 @@
             {
                 "command": "keilUtility.import",
                 "title": "%command.import%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(new-folder)"
             },
             {
                 "command": "keilUtility.importC251",
                 "title": "%command.importC251%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.importC51",
                 "title": "%command.importC51%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.importARM",
                 "title": "%command.importARM%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.discover",
                 "title": "%command.discover%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(refresh)"
             },
             {
                 "command": "keilUtility.useProject",
                 "title": "%command.useProject%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(check)",
                 "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.exitProject",
                 "title": "%command.exitProject%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(close)",
                 "enablement": "keilUtility.hasProjects && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.restoreProject",
                 "title": "%command.restoreProject%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(discard)",
                 "enablement": "keilUtility.hasClosedProjects && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.revealProjectFolder",
                 "title": "%command.revealProjectFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.hasProject && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.selectTarget",
                 "title": "%command.target%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(list-selection)",
                 "enablement": "keilUtility.hasProject"
             },
             {
+                "command": "keilUtility.compareTargets",
+                "title": "%command.compareTargets%",
+                "category": "Keil Utilities",
+                "enablement": "keilUtility.hasMultipleTargets"
+            },
+            {
                 "command": "keilUtility.createTarget",
                 "title": "%command.createTarget%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.deleteTarget",
                 "title": "%command.deleteTarget%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.workspaceBuild",
                 "title": "%command.workspaceBuild%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(tools)",
                 "enablement": "keilUtility.canWorkspaceBuild"
             },
             {
                 "command": "keilUtility.workspaceRebuild",
                 "title": "%command.workspaceRebuild%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(sync)",
                 "enablement": "keilUtility.canWorkspaceBuild"
             },
             {
                 "command": "keilUtility.refresh",
                 "title": "%command.refresh%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.openProject",
                 "title": "%command.openProject%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.openKeil",
                 "title": "%command.openKeil%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canBuild"
             },
             {
                 "command": "keilUtility.targetSettings",
                 "title": "%command.targetSettings%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(settings-gear)",
                 "enablement": "keilUtility.hasProject && isWorkspaceTrusted"
             },
             {
                 "command": "keilUtility.selectCompiler",
                 "title": "%command.selectCompiler%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(tools)",
                 "enablement": "keilUtility.canSelectCompiler"
             },
             {
                 "command": "keilUtility.exportCompilationDatabase",
                 "title": "%command.exportCompilationDatabase%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.compileFile",
                 "title": "%command.compileFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.addGroup",
                 "title": "%command.addGroup%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.createFolder",
                 "title": "%command.createFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(new-folder)",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.renameGroup",
                 "title": "%command.renameGroup%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.removeGroup",
                 "title": "%command.removeGroup%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.createFile",
                 "title": "%command.createFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(new-file)",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.addFolder",
                 "title": "%command.addFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.addFiles",
                 "title": "%command.addFiles%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.includeSource",
                 "title": "%command.includeSource%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.excludeSource",
                 "title": "%command.excludeSource%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.removeFile",
                 "title": "%command.removeFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.moveFile",
                 "title": "%command.moveFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.deleteFile",
                 "title": "%command.deleteFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(trash)",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.deleteFolder",
                 "title": "%command.deleteFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(trash)",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.removeExternalSources",
                 "title": "%command.removeExternalSources%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(remove)",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.renameFile",
                 "title": "%command.renameFile%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.renameFolder",
                 "title": "%command.renameFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.openArtifact",
                 "title": "%command.openArtifact%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.revealArtifact",
                 "title": "%command.revealArtifact%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.copyArtifactPath",
                 "title": "%command.copyArtifactPath%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.refreshOutput",
                 "title": "%command.refreshOutput%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(refresh)"
             },
             {
                 "command": "keilUtility.renameSelection",
                 "title": "%command.renameSelection%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.deleteSelection",
                 "title": "%command.deleteSelection%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.revealSource",
                 "title": "%command.revealSource%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.inspectSourceOptions",
                 "title": "%command.inspectSourceOptions%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
+            },
+            {
+                "command": "keilUtility.previewFileOptions",
+                "title": "%command.previewFileOptions%",
+                "category": "Keil Utilities",
+                "enablement": "keilUtility.hasProject && isWorkspaceTrusted"
+            },
+            {
+                "command": "keilUtility.sourceDependencies",
+                "title": "%command.sourceDependencies%",
+                "category": "Keil Utilities",
+                "enablement": "keilUtility.hasArmTarget && isWorkspaceTrusted"
             },
             {
                 "command": "keilUtility.editSourceOptions",
                 "title": "%command.editSourceOptions%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canEdit"
             },
             {
                 "command": "keilUtility.build",
                 "title": "%command.build%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(tools)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.stop",
                 "title": "%command.stop%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(debug-stop)",
                 "enablement": "keilUtility.canStop"
             },
             {
                 "command": "keilUtility.checkEnvironment",
                 "title": "%command.checkEnvironment%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(checklist)",
                 "enablement": "isWorkspaceTrusted && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.pythonSettings",
                 "title": "%command.pythonSettings%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.debuggerSettings",
                 "title": "%command.debuggerSettings%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.debuggerDetails",
                 "title": "%command.debuggerDetails%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.buildFlash",
                 "title": "%command.buildFlash%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(tools)"
             },
             {
                 "command": "keilUtility.buildAndProgram",
                 "title": "%command.buildAndProgram%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(cloud-download)",
                 "enablement": "keilUtility.canBuildAndProgram"
             },
             {
                 "command": "keilUtility.rebuild",
                 "title": "%command.rebuild%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(sync)",
                 "enablement": "keilUtility.canBuild"
             },
             {
                 "command": "keilUtility.clean",
                 "title": "%command.clean%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(clear-all)",
                 "enablement": "keilUtility.canBuild"
             },
             {
                 "command": "keilUtility.flash",
                 "title": "%command.flash%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(cloud-download)",
                 "enablement": "keilUtility.canFlash"
             },
             {
                 "command": "keilUtility.selectFlashBackend",
                 "title": "%command.selectFlashBackend%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(settings-gear)",
                 "enablement": "keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.selectFlashProbe",
                 "title": "%command.selectFlashProbe%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(plug)",
                 "enablement": "keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.configureFlash",
                 "title": "%command.configureFlash%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(settings-gear)",
                 "enablement": "keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.flashToolSettings",
                 "title": "%command.flashToolSettings%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.debug",
                 "title": "%command.debug%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(debug-alt)",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.attach",
                 "title": "%command.attach%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(plug)",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.configureLaunch",
                 "title": "%command.configureLaunch%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.configureAttach",
                 "title": "%command.configureAttach%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.exportLaunch",
                 "title": "%command.exportLaunch%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.exportAttach",
                 "title": "%command.exportAttach%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.canDebug"
             },
             {
                 "command": "keilUtility.output",
                 "title": "%command.output%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(output)"
             },
             {
                 "command": "keilUtility.problems",
                 "title": "%command.problems%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.openOutputFolder",
                 "title": "%command.openOutputFolder%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(folder-opened)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.settings",
                 "title": "%command.settings%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(folder-opened)",
                 "enablement": "isWindows"
             },
             {
                 "command": "keilUtility.configureInstallation",
                 "title": "%command.configureInstallation%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(settings-gear)",
                 "enablement": "isWindows && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.detectInstallation",
                 "title": "%command.detectInstallation%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "isWindows && keilUtility.canChangeProject"
             },
             {
                 "command": "keilUtility.setupCpp",
                 "title": "%command.setupCpp%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.language",
                 "title": "%command.language%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.flashDebug",
                 "title": "%command.flashDebug%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(zap)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.buildReport",
                 "title": "%command.buildReport%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(graph)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.buildHistory",
                 "title": "%command.buildHistory%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(history)"
+            },
+            {
+                "command": "keilUtility.compareBuilds",
+                "title": "%command.compareBuilds%",
+                "category": "Keil Utilities",
+                "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.flashOrBuild",
                 "title": "%command.flashOrBuild%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(zap)",
                 "enablement": "keilUtility.hasDebug && keilUtility.canConfigureFlash"
             },
             {
                 "command": "keilUtility.showEnvironment",
                 "title": "%command.showEnvironment%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(checklist)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.intellisenseReport",
                 "title": "%command.intellisenseReport%",
-                "category": "Keil Utility"
+                "category": "Keil Utilities"
             },
             {
                 "command": "keilUtility.doctor",
                 "title": "%command.doctor%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(stethoscope)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.rteComponents",
                 "title": "%command.rteComponents%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(list-tree)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.mapSymbols",
                 "title": "%command.mapSymbols%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(symbol-structure)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.cppcheck",
                 "title": "%command.cppcheck%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(checklist)",
                 "enablement": "keilUtility.hasProject"
             },
             {
                 "command": "keilUtility.serialMonitor",
                 "title": "%command.serialMonitor%",
-                "category": "Keil Utility",
+                "category": "Keil Utilities",
                 "icon": "$(terminal)",
                 "enablement": "keilUtility.hasProject"
             }
@@ -744,15 +792,20 @@
         "submenus": [
             {
                 "id": "keilUtility.importArchitecture",
-                "label": "%command.import%"
+                "label": "%menu.importArchitecture%"
             }
         ],
         "menus": {
             "explorer/context": [
                 {
+                    "command": "keilUtility.import",
+                    "when": "resourceScheme == file && resourceExtname =~ /\\.(uvprojx?|uvmpw)$/i",
+                    "group": "navigation@1"
+                },
+                {
                     "submenu": "keilUtility.importArchitecture",
                     "when": "resourceScheme == file && resourceExtname =~ /\\.(uvprojx?|uvmpw)$/i",
-                    "group": "navigation"
+                    "group": "navigation@2"
                 }
             ],
             "keilUtility.importArchitecture": [
@@ -831,6 +884,11 @@
                     "command": "keilUtility.createTarget",
                     "when": "view == keilUtility.activeProject && viewItem == activeTarget",
                     "group": "1_target@3"
+                },
+                {
+                    "command": "keilUtility.compareTargets",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget && keilUtility.hasMultipleTargets",
+                    "group": "1_target@2"
                 },
                 {
                     "command": "keilUtility.deleteTarget",
@@ -1068,12 +1126,43 @@
                     "group": "2_build@1"
                 },
                 {
+                    "command": "keilUtility.sourceDependencies",
+                    "when": "view == keilUtility.activeProject && viewItem =~ /^(sourceFile(Protected)?|rteFile)$/ && keilUtility.hasArmTarget && isWorkspaceTrusted",
+                    "group": "2_build@4"
+                },
+                {
                     "command": "keilUtility.editSourceOptions",
                     "when": "view == keilUtility.activeProject && viewItem =~ /^source(Group|File)(Excluded)?(Protected)?$/",
                     "group": "2_build@3"
+                },
+                {
+                    "command": "keilUtility.buildHistory",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "3_reports@1"
+                },
+                {
+                    "command": "keilUtility.compareBuilds",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "3_reports@2"
+                },
+                {
+                    "command": "keilUtility.mapSymbols",
+                    "when": "view == keilUtility.activeProject && viewItem == activeTarget",
+                    "group": "3_reports@3"
+                }
+            ],
+            "editor/context": [
+                {
+                    "command": "keilUtility.previewFileOptions",
+                    "when": "keilUtility.hasProject && isWorkspaceTrusted && resourceScheme == file && editorLangId =~ /^(c|cpp)$/",
+                    "group": "keil@1"
                 }
             ],
             "commandPalette": [
+                {
+                    "command": "keilUtility.previewFileOptions",
+                    "when": "keilUtility.hasProject && isWorkspaceTrusted"
+                },
                 {
                     "command": "keilUtility.targetSettings",
                     "when": "keilUtility.hasProject && isWorkspaceTrusted"
@@ -1225,6 +1314,18 @@
                 {
                     "command": "keilUtility.deleteSelection",
                     "when": "false"
+                },
+                {
+                    "command": "keilUtility.compareTargets",
+                    "when": "keilUtility.hasMultipleTargets"
+                },
+                {
+                    "command": "keilUtility.sourceDependencies",
+                    "when": "false"
+                },
+                {
+                    "command": "keilUtility.compareBuilds",
+                    "when": "keilUtility.hasProject"
                 }
             ],
             "editor/title": [
@@ -1263,7 +1364,7 @@
             "activitybar": [
                 {
                     "id": "keilUtility",
-                    "title": "Keil Utility",
+                    "title": "Keil Utilities",
                     "icon": "res/icon/keil-utility-muted.svg"
                 }
             ]

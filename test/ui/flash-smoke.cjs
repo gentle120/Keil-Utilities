@@ -22,6 +22,7 @@ const projectView = {
     project: { name: 'motion', path: 'D:/work/motion/Objects/motion.uvprojx', target: 'Debug', device: 'STM32F407VGTx', toolchain: 'ARMCC', multipleTargets: false },
     idle: true,
     firmwareSource: 'target',
+    canBuildFirmware: true,
     targetFirmwarePath: 'D:/work/motion/Objects/motion.elf',
     firmware: { name: 'motion.elf', path: 'D:/work/motion/Objects/motion.elf', provenance: 'old' },
     build: { enabled: true, result: 'warnings', label: '编译成功（1 警告）', summary: '0 错误 · 1 警告', elapsed: '4.2 s', metrics: [{ label: 'Flash', value: '40.3 KB' }, { label: 'RAM', value: '18.5 KB' }], artifacts: [{ name: 'motion.axf', path: 'D:/work/motion/Objects/motion.axf' }] },
@@ -66,6 +67,8 @@ test('a C251 target offers the native HEX without ARM controls', async t => {
     assert.equal(await page.locator('.ku-flash-path').innerText(), hex);
     assert.equal(await page.getByText('Browse ELF…', { exact: true }).count(), 0);
     assert.equal(await page.locator('#ku-tab-probe, #ku-tab-debug, #ku-tab-connection').count(), 0);
+    await action('openArtifact').click();
+    await posted(page, 'openArtifact', legacy.revision, hex);
     await action('flash').click();
     await posted(page, 'flash', legacy.revision);
     await update(page, {
@@ -75,7 +78,7 @@ test('a C251 target offers the native HEX without ARM controls', async t => {
     });
     assert.equal(await action('flash').isDisabled(), true);
     await action('openKeil').click();
-    await posted(page, 'openKeil', legacy.revision + 1);
+    await posted(page, 'openKeil', legacy.revision + 1, legacy.project.path);
 });
 const detector = {
     scanning: false, canScan: true, detecting: false, canDetect: false,
@@ -92,10 +95,10 @@ const standaloneView = {
     detector: { ...detector, probes: [] }
 };
 
-const update = (page, data) => page.evaluate(data => new Promise(resolve => {
+const update = (page, data, messages) => page.evaluate(({ data, messages }) => new Promise(resolve => {
     window.addEventListener('message', () => requestAnimationFrame(() => resolve()), { once: true });
-    window.postMessage({ type: 'data', data, epoch: `${data.revision}` }, '*');
-}), data);
+    window.postMessage({ type: 'data', data, messages, epoch: `${data.revision}` }, '*');
+}), { data, messages });
 const posted = (page, action, revision, value) => page.waitForFunction(expected => window.__posted.some(message =>
     message.type === 'action' && message.action === expected.action && message.revision === expected.revision &&
     message.value === expected.value), { action, revision, value });
@@ -180,6 +183,49 @@ async function openFlash(t, view, language = 'zh-cn', width = 900) {
     return { page, tabs, main, tab, action, switchTo };
 }
 
+test('Flash guides an empty workspace into import and then switches project or target in place', async t => {
+    const { page, action, main } = await openFlash(t, standaloneView);
+    assert.equal(await action('import').count(), 1);
+    assert.equal(await action('flash').count(), 0);
+    await page.screenshot({ path: join(shotDir, 'flash-start-zh.png') });
+    await action('import').click();
+    await posted(page, 'import', 21);
+    const view = { ...readyView, revision: 22, multipleProjects: true,
+        project: { ...readyView.project, multipleTargets: true } };
+    await update(page, view);
+    assert.equal(await action('import').count(), 0);
+    for (const command of ['project', 'target', 'buildAndProgram']) {
+        await action(command).click();
+        await posted(page, command, 22);
+    }
+    await page.screenshot({ path: join(shotDir, 'flash-multi-zh.png') });
+    await update(page, { ...view, idle: false, operation: { label: '正在编译', cancelling: false } });
+    for (const command of ['project', 'target', 'buildAndProgram']) assert.ok(await action(command).isDisabled());
+    await update(page, { ...view, firmwareSource: 'manual' });
+    assert.equal(await action('buildAndProgram').count(), 0);
+    assert.ok(await main.getByText('手选 ELF').isVisible());
+});
+
+test('Debug keeps independent choices per project and target across refreshes', async t => {
+    const { page, main, switchTo, action } = await openFlash(t, readyView);
+    await switchTo('调试');
+    const backend = main.getByRole('combobox');
+    await backend.selectOption('openocd');
+    await update(page, { ...readyView, project: { ...readyView.project, target: 'Release' } });
+    assert.equal(await backend.inputValue(), 'pyocd');
+    await backend.selectOption('jlink');
+    await update(page, { ...readyView, project: { ...readyView.project, path: 'D:/another/motion.uvprojx' } });
+    assert.equal(await backend.inputValue(), 'pyocd');
+    await update(page, { ...readyView, revision: 9 });
+    assert.equal(await backend.inputValue(), 'openocd');
+    await update(page, { ...readyView, revision: 9, language: 'en' }, webviewMessages('flash', 'en'));
+    assert.equal(await page.locator('.page-title').textContent(), 'Flash & Debug');
+    assert.equal(await main.getByRole('combobox', { name: 'Debug server' }).inputValue(), 'openocd');
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+    await action('configureEditorDebug').click();
+    await posted(page, 'configureEditorDebug', 9, 'openocd');
+});
+
 test('Flash opens on the project ELF and programs without a detector result', async t => {
     const { page, main, tabs, action } = await openFlash(t, { ...readyView, detector });
     assert.equal(await tabs.count(), 1, 'one top navigation bar');
@@ -187,7 +233,9 @@ test('Flash opens on the project ELF and programs without a detector result', as
     assert.ok(navBounds.y + navBounds.height <= (await main.boundingBox()).y, 'tabs are above the content');
     assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
     assert.equal(await page.locator('#ku-tab-workbench').getAttribute('aria-selected'), 'true');
-    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug');
+    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug · STM32F407VGTx');
+    await page.getByRole('button', { name: '复制路径' }).click();
+    assert.ok(await page.evaluate(() => window.__posted.some(m => m.type === 'firmwarePath' && m.mode === 'copy')));
     assert.ok(await page.locator('.ku-panel-header .page-subtitle').isVisible());
     assert.ok(await main.getByText(projectView.firmware.path, { exact: true }).isVisible());
     assert.ok(await main.getByText('CMSIS-DAP (E6624A8D)', { exact: true }).isVisible());
@@ -375,7 +423,7 @@ test('Flash offers to install pyOCD or open the J-Link download', async t => {
     ]);
 });
 
-test('missing ELF stays blocked without switching to another artifact or recovery', async t => {
+test('missing ELF offers a build without programming or switching to another artifact', async t => {
     const noElf = '请先编译活动目标，生成 ELF 固件。';
     const { page, main, action, switchTo } = await openFlash(t, {
         ...readyView, firmware: undefined, firmwareIssue: noElf,
@@ -384,6 +432,17 @@ test('missing ELF stays blocked without switching to another artifact or recover
     assert.ok(await action('flash').isDisabled());
     assert.ok(await main.getByRole('status').filter({ hasText: noElf }).isVisible());
     assert.equal(await action('configureFlash').count(), 0);
+    assert.equal(await action('build').count(), 1);
+    await action('build').click();
+    await posted(page, 'build', 7);
+    assert.deepEqual(await page.evaluate(() => window.__posted.filter(m => m.type === 'action').map(m => m.action)), ['build']);
+    await update(page, {
+        ...readyView, firmware: undefined, firmwareIssue: '已关闭输出镜像。', canBuildFirmware: false,
+        connection: { ...readyView.connection, canProgram: false, canBuildAndProgram: false }
+    });
+    assert.equal(await action('build').count(), 0, 'do not suggest a build when it cannot produce the target ELF');
+    assert.equal(await action('buildAndProgram').count(), 0);
+    assert.ok(await action('browseFirmware').isEnabled());
     const manualPath = 'D:/work/firmware/validation/release.elf';
     await update(page, {
         ...readyView, revision: 8, firmwareSource: 'manual',
@@ -396,6 +455,28 @@ test('missing ELF stays blocked without switching to another artifact or recover
     assert.ok(await action('flash').isDisabled());
     await switchTo('编译');
     assert.ok(await action('buildAndProgram').isDisabled());
+});
+
+test('an active project without µVision explains why it cannot build and offers installation settings', async t => {
+    const reason = '未检测到 µVision';
+    const recoveryAction = { action: 'configureInstallation', label: '选择 Keil 安装目录' };
+    const { page, action, switchTo } = await openFlash(t, {
+        ...readyView, firmware: undefined, firmwareIssue: reason, canBuildFirmware: false,
+        build: { ...readyView.build, enabled: false, reason, recoveryAction },
+        connection: { ...readyView.connection, reason, recoveryAction, canProgram: false, canBuildAndProgram: false }
+    });
+    assert.equal(await action('build').count(), 0);
+    await action('configureInstallation').click();
+    await posted(page, 'configureInstallation', readyView.revision);
+    await switchTo('编译');
+    assert.equal(await action('build').getAttribute('title'), reason);
+    assert.ok(await action('configureInstallation').isEnabled());
+    await update(page, { ...readyView, connection: {
+        ...readyView.connection, canBuildAndProgram: false, buildAndProgramReason: '已关闭输出镜像。'
+    } });
+    assert.equal(await action('buildAndProgram').getAttribute('title'), '已关闭输出镜像。');
+    assert.ok(await action('build').isEnabled());
+    assert.equal(await action('configureInstallation').count(), 0);
 });
 
 test('Advanced connection shows passive USB arrivals without submitting any scan action', async t => {
@@ -530,7 +611,7 @@ test('detector selection stays separate from the programming connection', async 
     const { page, main, action, switchTo } = await openFlash(t, { ...readyView, idle: false, detector });
     await switchTo('芯片识别');
     assert.equal(await page.locator('.ku-panel-header .page-title').textContent(), '烧录与调试');
-    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug');
+    assert.equal(await page.locator('.ku-panel-header .page-subtitle').textContent(), 'motion / Debug · STM32F407VGTx');
     assert.equal(await main.locator('.page-subtitle').count(), 0);
     assert.ok(await action('scanDetectionProbes').isEnabled(), 'a broken project does not prevent standalone detection');
     await main.locator('#ku-detection-probe-select').selectOption('USB-101');
@@ -608,6 +689,10 @@ test('Programming progress remains visible in Flash and the log', async t => {
     assert.ok(await main.getByRole('status').filter({ hasText: '正在停止…' }).isVisible());
     assert.ok(await action('stop').isDisabled());
     assert.equal(await tab('烧录日志').getAttribute('aria-selected'), 'true');
+    await switchTo('编译');
+    assert.ok(await action('output').isVisible(), 'show the live log even when another operation is running');
+    await action('output').click();
+    await posted(page, 'output', 10);
     await update(page, { ...readyView, revision: 11 });
     await switchTo('编译');
     for (const command of ['build', 'rebuild', 'clean', 'openReport', 'buildAndProgram', 'problems', 'refreshArtifacts', 'openOutputFolder']) {
@@ -671,4 +756,7 @@ test('compact tabs stay readable and panes scroll without horizontal overflow', 
     const tabsAfterScroll = await tabs.boundingBox();
     assert.ok(tabsAfterScroll && tabsAfterScroll.y >= 0 && tabsAfterScroll.y + tabsAfterScroll.height <= 640,
         'top navigation stays in view while the log scrolls');
+    await switchTo('Build');
+    await switchTo('Flash log');
+    await page.waitForFunction(() => document.querySelector('.ku-content').scrollTop > 0, undefined, { timeout: 2000 });
 });

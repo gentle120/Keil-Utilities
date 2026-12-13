@@ -80,12 +80,17 @@ const fixture = {
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
     await page.waitForSelector('.ku-env-row');
 
-    // Overview + 5 non-empty groups (keil, compiler, python, debugger, flash).
+    // Missing optional tools must not downgrade a build-ready installation.
     const navIds = await page.$$eval('.ku-nav-item', nodes => nodes.map(node => node.getAttribute('data-page-id')));
-    assert.deepEqual(navIds, ['overview', 'keil', 'compiler', 'python', 'debugger', 'flash'], `group nav: ${navIds.join(',')}`);
+    assert.deepEqual(navIds, ['overview', 'build', 'flash', 'debugger', 'optional'], `group nav: ${navIds.join(',')}`);
     assert.equal(await page.locator('.ku-env-row').count(), 7, 'overview shows every row');
     const pill = await page.locator('.ku-header-actions .status').textContent();
-    assert.ok(pill.includes('4/7'), `ready pill shows 4/7, got "${pill}"`);
+    assert.ok(pill.includes('2/2'), `build requirements only, got "${pill}"`);
+    assert.equal(await page.locator('.ku-env-card').count(), 4);
+    await page.locator('.ku-env-row').first().getByRole('button', { name: '复制路径' }).click();
+    assert.ok(await page.evaluate(() => window.__posted.some(m => m.type === 'copy' && m.path === 'C:/Keil_v5/UV4/UV4.exe')));
+    mkdirSync(shotDir, { recursive: true });
+    await page.screenshot({ path: join(shotDir, 'environment-overview-zh.png') });
 
     // Group page filters rows and shows the group count badge.
     await page.click('.ku-nav-item[data-page-id="debugger"]');
@@ -97,7 +102,7 @@ const fixture = {
     assert.equal(count, '2/2', 'debugger group count badge');
 
     // Locate / fix / recheck messages keep the host protocol.
-    await page.click('.ku-nav-item[data-page-id="python"]');
+    await page.click('.ku-nav-item[data-page-id="optional"]');
     await page.waitForSelector('.ku-env-row');
     await page.locator('.ku-env-actions button', { hasText: '打开设置' }).click();
     await page.click('#ku-env-recheck');
@@ -155,6 +160,17 @@ const fixture = {
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), fixture);
     await page.waitForSelector('.ku-nav-item[data-page-id="debugger"][aria-selected="true"]');
     assert.equal(await page.locator('.ku-env-row').count(), 2, 'automatic checks restore the selected group when its tools remain');
+
+    for (const language of ['en', 'zh-cn']) {
+        const messages = webviewMessages('environment', language);
+        await page.evaluate(message => window.postMessage(message, '*'), {
+            type: 'data', data: { ...fixture, language }, messages
+        });
+        await page.waitForFunction(lang => document.documentElement.lang === lang, language, { timeout: 3000 });
+        assert.equal(await topHeading.textContent(), messages.title);
+        assert.ok(await page.getByRole('button', { name: messages.recheck }).isVisible());
+        assert.equal(await page.locator('.ku-nav-item[aria-selected="true"]').getAttribute('data-page-id'), 'debugger');
+    }
 
     const remaining = fixture.rows.filter(row => row.kind !== 'gdb');
     await page.evaluate(data => window.postMessage({ type: 'data', data }, '*'), { ...fixture, rows: remaining });

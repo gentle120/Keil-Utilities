@@ -16,7 +16,7 @@ function baseOptions(overrides = {}) {
 
 test('generated launch stops at reset when no entry point is requested', () => {
     assert.deepEqual(createDebugConfiguration(baseOptions()), {
-        name: 'Keil Utility: Debug',
+        name: 'Keil Utilities: Debug',
         type: 'cortex-debug',
         request: 'launch',
         cwd: 'C:\\work',
@@ -53,7 +53,7 @@ test('createDebugConfiguration omits blank optional settings and preserves attac
         runToEntryPoint: '  '
     }));
     assert.deepEqual(configuration, {
-        name: 'Keil Utility: Debug',
+        name: 'Keil Utilities: Debug',
         type: 'cortex-debug',
         request: 'attach',
         cwd: 'C:\\work',

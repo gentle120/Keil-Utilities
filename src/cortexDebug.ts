@@ -395,7 +395,7 @@ async function exportDebugConfiguration(folder: vscode.Uri, request: DebugReques
     try {
         const document = await readDebugExport(folder);
         const names = new Set(document.names);
-        const preferred = `Keil Utility: ${targetName} (${request})`;
+        const preferred = `Keil Utilities: ${targetName} (${request})`;
         let suggested = preferred;
         for (let suffix = 2; names.has(suggested); suffix++) suggested = `${preferred} (${suffix})`;
         const validateInput = (value: string): string | undefined => {
@@ -696,7 +696,7 @@ export async function prepareEditorOpenOcdLaunch(configuration: vscode.DebugConf
         'reset init',
         'flash write_image erase $ku_debug_image 0 elf',
         'verify_image $ku_debug_image 0 elf',
-        'reset halt} ku_debug_error]} {echo [format {Keil Utility: OpenOCD debug preparation failed: %s} $ku_debug_error]',
+        'reset halt} ku_debug_error]} {echo [format {Keil Utilities: OpenOCD debug preparation failed: %s} $ku_debug_error]',
         // Some older OpenOCD builds do not return the Tcl failure to GDB, so terminate the server on error.
         'shutdown error}',
         'unset ku_debug_image'

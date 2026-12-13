@@ -9,15 +9,16 @@ import type { SunburstRoot } from '../components/memory-sunburst.js';
 import '../components/memory-sunburst.js';
 import type { TreeEntry } from '../components/memory-tree.js';
 import '../components/memory-tree.js';
-import { memoryUsageRegions, memoryUsageRow } from '../memory-display.js';
+import { memorySourceLabel, memoryUnavailable, memoryUsageRegions, memoryUsageRow } from '../memory-display.js';
+import { remember, viewState } from '../view-state.js';
 
 type Mode = 'all' | 'ram' | 'rom';
 
 @customElement('ku-report-memory')
 export class MemoryPage extends KuLitElement {
     @property({ attribute: false }) data!: ReportData;
-    @state() private mode: Mode = 'all';
-    @state() private query = '';
+    @state() private mode: Mode = viewState().mode ?? 'all';
+    @state() private query = viewState().query ?? '';
     @state() private selected = '';
 
     protected override willUpdate(changed: PropertyValues<this>): void {
@@ -63,6 +64,7 @@ export class MemoryPage extends KuLitElement {
         }
         event.preventDefault();
         this.mode = order[next];
+        remember({ mode: this.mode });
         this.selected = '';
         requestAnimationFrame(() => this.querySelector<HTMLElement>(`#ku-memory-tab-${order[next]}`)?.focus());
     }
@@ -80,22 +82,28 @@ export class MemoryPage extends KuLitElement {
 
     private capacities(regions: ReturnType<typeof memoryUsageRegions>): TemplateResult | typeof nothing {
         return regions.length ? html`
-            <div class="ku-memory-capacities">${regions.map(region => memoryUsageRow(region))}</div>
+            <div class="ku-memory-capacities">${regions.map(region => memoryUsageRow(region, false, this.data.capacityWarningPercent))}</div>
         ` : nothing;
     }
 
     override render(): TemplateResult {
+        const heading = html`
+            <header class="ku-memory-head">
+                <h2 id="ku-memory-heading" class="ku-memory-title">${panelText('memory-title')}</h2>
+                ${memorySourceLabel(this.data)}
+            </header>
+        `;
         if (!this.data.memory?.regions.length) {
-            const unavailable = this.data.memory ? emptyState(panelText('no-map-data'))
-                : emptyState(panelText('no-map'), panelText('enable-listing'));
+            const usage = memoryUsageRegions(this.data);
+            const hint = this.data.listingIssue === 'missing' ? panelText('enable-listing') : undefined;
             return html`
                 <div class="ku-page ku-memory">
                     <section class="ku-memory-card" aria-labelledby="ku-memory-heading">
-                        <header class="ku-memory-head">
-                            <h2 id="ku-memory-heading" class="ku-memory-title">${panelText('memory-title')}</h2>
-                        </header>
-                        ${this.capacities(memoryUsageRegions(this.data))}
-                        <div class="ku-memory-empty">${unavailable}</div>
+                        ${heading}
+                        ${this.capacities(usage)}
+                        <div class="ku-memory-empty">
+                            ${usage.length ? emptyState(panelText('noMemoryBreakdown')) : emptyState(memoryUnavailable(this.data), hint)}
+                        </div>
                     </section>
                 </div>
             `;
@@ -105,9 +113,7 @@ export class MemoryPage extends KuLitElement {
         return html`
             <div class="ku-page ku-memory">
                 <section class="ku-memory-card" aria-labelledby="ku-memory-heading">
-                    <header class="ku-memory-head">
-                        <h2 id="ku-memory-heading" class="ku-memory-title">${panelText('memory-title')}</h2>
-                    </header>
+                    ${heading}
                     <div class="ku-memory-toolbar">
                     <div class="ku-tabs" role="tablist" aria-label=${panelText('memory-mode')}>
                         ${options.map(([value, label]) => html`
@@ -117,7 +123,7 @@ export class MemoryPage extends KuLitElement {
                                 tabindex=${this.mode === value ? '0' : '-1'}
                                 class="ku-tab${this.mode === value ? ' ku-tab-active' : ''}"
                                 aria-selected=${String(this.mode === value)}
-                                @click=${() => { this.mode = value; this.selected = ''; }}
+                                @click=${() => { this.mode = value; this.selected = ''; remember({ mode: value }); }}
                                 @keydown=${(event: KeyboardEvent) => this.onTabKey(event, value)}
                             >${label}</button>
                         `)}
@@ -126,7 +132,11 @@ export class MemoryPage extends KuLitElement {
                         <span class="codicon codicon-search" aria-hidden="true"></span>
                         <input type="search" class="ku-search" aria-label=${panelText('search')} placeholder=${panelText('search')}
                             title=${panelText('searchListOnly')}
-                            @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value.toLowerCase(); }}>
+                            .value=${this.query}
+                            @input=${(event: Event) => {
+                                this.query = (event.target as HTMLInputElement).value;
+                                remember({ query: this.query });
+                            }}>
                     </label>
                 </div>
                     ${this.capacities(memoryUsageRegions({ ...this.data, memory: { ...this.data.memory, regions } }))}
@@ -145,7 +155,7 @@ export class MemoryPage extends KuLitElement {
                         <div class="ku-tree-card">
                             <ku-memory-tree
                                 .entries=${guard([this.data.memory, this.mode], () => this.entries(regions))}
-                                query=${this.query}
+                                query=${this.query.toLowerCase()}
                                 selected=${this.selected}
                                 @row-select=${(event: CustomEvent<{ key: string }>) => { this.selected = event.detail.key; }}
                             ></ku-memory-tree>

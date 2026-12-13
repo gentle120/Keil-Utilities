@@ -18,6 +18,7 @@ export type BuildSize = { kind: 'arm'; code: number; ro: number; rw: number; zi:
 export interface BuildReport {
     diagnostics: BuildDiagnostic[];
     messages: string[];
+    messagesTruncated?: boolean;
     compiler?: { version: string; path?: string };
     errors: number;
     warnings: number;
@@ -33,10 +34,6 @@ const nativeStopPattern = /^\*+\s*(?:Target .{1,240} uses ARM-Compiler .{1,120} 
 const legacyLinkerPattern = /^(?:\*+\s*)?(?:error|warning)\s+L\d+\s*:/i;
 const legacyContinuation = /^\s+(?:ADDRESS|FILE|FUNCTION|LENGTH|MODULE|SECTION|SEGMENT|SIZE|SPACE|SYMBOL)\s*:/i;
 const buildTotals = /^"[^"]+"\s+-\s+(\d+)\s+error(?:\(s\)|s)?,\s*(\d+)\s+warning(?:\(s\)|s)?\.?$/i;
-
-function boundedMessage(message: string) {
-    return message.length <= messageLength ? message : `${message.slice(0, messageLength - 3)}...`;
-}
 
 export function unlocatedHeadline(line: string) {
     const headline = line.replace(diagnosticPrefix, '');
@@ -123,6 +120,12 @@ export function findDiagnostic(root: string, line: string): BuildDiagnostic | 'u
 export function parseBuildLog(root: string, log: string): BuildReport {
     const diagnostics: BuildDiagnostic[] = [];
     const messages: string[] = [];
+    let messagesTruncated = false;
+    function boundedMessage(message: string) {
+        if (message.length <= messageLength) return message;
+        messagesTruncated = true;
+        return `${message.slice(0, messageLength - 3)}...`;
+    }
     let compiler: BuildReport['compiler'];
     let continuationIndex: number | undefined;
     let size: BuildSize | undefined;
@@ -133,15 +136,18 @@ export function parseBuildLog(root: string, log: string): BuildReport {
         if (continuationIndex !== undefined && legacyContinuation.test(message)) {
             const previous = messages[continuationIndex];
             if (previous.length < messageLength) messages[continuationIndex] = boundedMessage(`${previous}\n${message}`);
+            else messagesTruncated = true;
             continue;
         }
         continuationIndex = undefined;
         const diagnostic = findDiagnostic(root, line);
         if (diagnostic && diagnostic !== 'unlocated') {
             diagnostics.push(diagnostic);
-        } else if (messages.length < messageLimit) {
+        } else if (messages.length < messageLimit || !messagesTruncated) {
             const headline = diagnostic === 'unlocated' ? line : unlocatedHeadline(line);
-            if (headline) {
+            if (headline && messages.length === messageLimit) {
+                messagesTruncated = true;
+            } else if (headline) {
                 if (legacyLinkerPattern.test(headline)) continuationIndex = messages.length;
                 messages.push(boundedMessage(message));
             }
@@ -162,6 +168,7 @@ export function parseBuildLog(root: string, log: string): BuildReport {
     }
     return {
         diagnostics, messages, compiler, size, hasTotals: totals !== null,
+        ...(messagesTruncated ? { messagesTruncated } : {}),
         errors: Math.max(Number(totals?.[1] ?? 0), diagnostics.filter(entry => entry.severity === 'error').length),
         warnings: Math.max(Number(totals?.[2] ?? 0), diagnostics.filter(entry => entry.severity === 'warning').length)
     };

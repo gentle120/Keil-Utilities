@@ -284,12 +284,12 @@ export async function pickSourceFolder(parent: string, project: string, target: 
 export const importProducts = ['C251', 'C51', 'ARM'] as const satisfies readonly KeilProduct[];
 
 export async function chooseProjects(t: Text, path?: string, architecture?: KeilProduct) {
-    const product = architecture ?? (await vscode.window.showQuickPick(importProducts.map(product => ({
-        label: product, detail: t('chooseProjectArchitecture', product), product
-    })), { title: t('chooseArchitecture') }))?.product;
-    if (!product) return;
+    // The generic import reads each selected project and discovers its product
+    // from the Keil XML. Keep architecture selection for the dedicated commands.
+    const product = architecture;
     const uris = await vscode.window.showOpenDialog({
-        title: t('chooseProjectArchitecture', product), openLabel: t('import'),
+        title: product ? t('chooseProjectArchitecture', product) : t('importProject'),
+        openLabel: t('import'),
         defaultUri: path ? vscode.Uri.file(projectSourceRoot(path)) : vscode.workspace.workspaceFolders?.[0]?.uri,
         canSelectFiles: true, canSelectMany: true,
         filters: { [t('keilProjects')]: ['uvprojx', 'uvproj', 'uvmpw'] }
@@ -313,10 +313,10 @@ function importMemberPath(path: string, workspace?: string, errorPath?: string) 
 
 export function importSkipDetails(prepared: PreparedImport, t: Text) {
     return prepared.inputs.flatMap(input => [
-        ...(input.reason ? [{ reason: input.reason, path: input.path, detail: importMemberPath(input.path, undefined, input.errorPath),
+        ...(input.reason ? [{ reason: input.reason, path: input.errorPath ?? input.path, detail: importMemberPath(input.path, undefined, input.errorPath),
             error: input.error, products: [] as readonly KeilProduct[] }] : []),
         ...input.members.flatMap(member => member.reason ? [{
-            reason: member.reason, path: member.path, detail: importMemberPath(member.path,
+            reason: member.reason, path: member.errorPath ?? member.path, detail: importMemberPath(member.path,
                 input.kind === 'workspace' ? input.path : undefined, member.errorPath),
             error: member.error, products: member.products
         }] : [])
@@ -335,16 +335,28 @@ export function confirmImportPreview(prepared: PreparedImport, t: Text, changed:
     picker.ignoreFocusOut = true;
     picker.matchOnDescription = true;
     picker.matchOnDetail = true;
-    const eligible = prepared.inputs.flatMap(input => input.members.filter(member => !member.reason).map(member => ({
-        label: basename(member.path) || member.path,
-        description: member.eligibleTargets.map(target => `${target.name} (${target.product})`).join(', '),
-        detail: importMemberPath(member.path, input.kind === 'workspace' ? input.path : undefined)
-    })));
+    const eligible = new Map<string, Item>();
+    for (const input of prepared.inputs) {
+        for (const member of input.members) {
+            if (member.reason) continue;
+            const key = keilPathKey(member.path);
+            const item = eligible.get(key);
+            if (item) {
+                if (input.kind === 'workspace') item.detail += ` | ${input.path}`;
+                continue;
+            }
+            eligible.set(key, {
+                label: basename(member.path) || member.path,
+                description: member.eligibleTargets.map(target => `${target.name} (${target.product})`).join(', '),
+                detail: importMemberPath(member.path, input.kind === 'workspace' ? input.path : undefined)
+            });
+        }
+    }
     const skipped = importSkipDetails(prepared, t).map(({ path, description, detail }) => ({
         label: basename(path) || path, description, detail
     }));
     picker.items = [cancel, { label: t('importContinue'), proceed: true },
-        group('importEligible'), ...eligible, ...(skipped.length ? [group('importSkipped'), ...skipped] : [])];
+        group('importEligible'), ...eligible.values(), ...(skipped.length ? [group('importSkipped'), ...skipped] : [])];
     picker.activeItems = [cancel];
     return new Promise(resolve => {
         let approved = false;

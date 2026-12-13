@@ -57,7 +57,7 @@ export class Installation {
         return result;
     }
 
-    async configure(): Promise<void> {
+    async configure(): Promise<string | undefined> {
         if (!this.host.windows) throw new UserError('windowsOnly');
         const configured = this.configuredDirectory();
         const uv4 = this.host.uv4();
@@ -70,7 +70,7 @@ export class Installation {
         if (!await findKeilExecutable(picked.fsPath, undefined, [])) throw new UserError('keilInvalidDirectory');
         await vscode.workspace.getConfiguration('keilUtility')
             .update(this.host.installSetting, picked.fsPath, vscode.ConfigurationTarget.Global);
-        await this.refresh();
+        return this.refresh();
     }
 
     async find(): Promise<string | undefined> {
@@ -87,7 +87,7 @@ export class Installation {
         void this.host.syncCpp();
         this.host.output.appendLine(message);
         const action = this.host.t('keilSelectDirectory');
-        if (await vscode.window.showWarningMessage(message, action) === action) await this.configure();
+        if (await vscode.window.showWarningMessage(message, action) === action) return this.configure();
     }
 
     /** Fills empty tool settings from PATH and the usual Windows install folders. */

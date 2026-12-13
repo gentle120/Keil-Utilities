@@ -25,9 +25,10 @@ function view(target) {
     };
 }
 
-function reportHarness() {
+function reportHarness(getLanguage) {
     const panels = [];
     const opened = [];
+    const errors = [];
     const saved = [];
     const commands = [];
     const builds = [];
@@ -67,6 +68,7 @@ function reportHarness() {
                 return panel;
             },
             async showTextDocument(document) { opened.push(document); },
+            showErrorMessage(message) { errors.push(message); },
             showSaveDialog(options) { return save(options); }
         },
         workspace: {
@@ -87,13 +89,13 @@ function reportHarness() {
         delete require.cache[require.resolve('../out/src/mapProvider')];
         const { BuildReportPanel } = require(filename);
         const { MapDocumentProvider } = require('../out/src/mapProvider');
-        panel = new BuildReportPanel(vscode.Uri.file('extension'), () => { reads++; return next(); });
+        panel = new BuildReportPanel(vscode.Uri.file('extension'), () => { reads++; return next(); }, undefined, getLanguage);
         maps = new MapDocumentProvider();
     } finally {
         Module._load = originalLoad;
     }
     return {
-        panel, panels, opened, saved, commands, builds, maps,
+        panel, panels, opened, saved, commands, builds, maps, errors, workspace: vscode.workspace,
         get reads() { return reads; },
         set save(handler) { save = handler; },
         set next(provider) { next = provider; },
@@ -102,6 +104,23 @@ function reportHarness() {
 }
 
 const delivered = panel => panel.posts.filter(entry => entry.type === 'data').at(-1);
+
+test('the open report follows the extension language even when VS Code uses English', async () => {
+    let language = 'zh-CN';
+    const h = reportHarness(() => language);
+    h.next = async () => h.snapshot('Board');
+    await h.panel.show();
+    const [editor] = h.panels;
+    editor.receive({ type: 'ready' });
+    assert.match(editor.webview.html, /<html lang="zh-CN">/);
+    assert.match(editor.title, /构建报告.*Board/);
+    language = 'en';
+    h.next = async () => undefined;
+    await h.panel.refresh();
+    assert.match(editor.webview.html, /<html lang="en">/);
+    editor.receive({ type: 'ready' });
+    assert.match(editor.posts.at(-1).message, /No active Keil target/);
+});
 
 test('a report collected before ready can open its own raw linker map', async () => {
     const h = reportHarness();
@@ -192,6 +211,50 @@ test('export uses the delivered data even if another target renders while saving
     assert.doesNotMatch(h.saved[0]?.[1] ?? '', /B \/ B/);
 });
 
+test('diagnostics export preserves tool context, pipes and actual source locations', async () => {
+    const h = reportHarness();
+    const snapshot = h.snapshot('A');
+    snapshot.data.toolMessages = [{ severity: 'error', message: 'L107: OVERFLOW | DATA\n    SPACE: DATA' }];
+    snapshot.data.diagnostics = [{ severity: 'warning', displayFile: 'main.c', file: 'src/main.c', line: 3, column: 4, message: 'a | b' }];
+    snapshot.data.build.errors = 2;
+    h.next = async () => snapshot;
+    await h.panel.show('diagnostics');
+    const [editor] = h.panels;
+    editor.receive({ type: 'ready' });
+    editor.receive({ type: 'export', reportId: delivered(editor).reportId, tab: 'diagnostics' });
+    await turn();
+    const markdown = h.saved[0][1];
+    assert.ok(markdown.includes('| error | Tool | L107: OVERFLOW \\| DATA<br>    SPACE: DATA |'));
+    assert.ok(markdown.includes('| warning | main.c:3:4 | a \\| b |'));
+    assert.match(markdown, /Only parsed messages are listed/);
+});
+
+test('overview and memory exports identify verified reuse, and artifact dates stay independent of build start', async () => {
+    const h = reportHarness();
+    const snapshot = h.snapshot('A');
+    snapshot.data.memorySource = 'reused';
+    snapshot.data.build.at = Date.UTC(2026, 11, 13);
+    snapshot.data.memory.regions = [{ id: 'rom', label: 'Flash', used: 100, segments: [] }];
+    snapshot.data.artifacts.push({ name: 'A.map', size: 32, modified: Date.UTC(2026, 11, 10) });
+    h.next = async () => snapshot;
+    await h.panel.show();
+    const [editor] = h.panels;
+    editor.receive({ type: 'ready' });
+    for (const tab of ['overview', 'memory', 'artifacts']) {
+        editor.receive({ type: 'export', reportId: delivered(editor).reportId, tab });
+        await turn();
+        const markdown = h.saved.at(-1)[1];
+        if (tab === 'artifacts') {
+            assert.match(markdown, /Files on disk/);
+            assert.match(markdown, /A\.map \| 32 B \| 2026-12-10/);
+        } else {
+            assert.match(markdown, /Memory source: .*verified/i);
+            assert.match(markdown, /Flash: 100 B/);
+            assert.match(markdown, /Started: 2026-12-13/);
+        }
+    }
+});
+
 test('disposing a panel cannot let an older report publish into its replacement', async () => {
     const h = reportHarness();
     const previous = deferred();
@@ -237,6 +300,39 @@ test('a compiled source can be opened without diagnostics only from its delivere
     editor.receive({ type: 'open', reportId, path: 'src/a.c' });
     await turn();
     assert.deepEqual(h.opened.map(uri => uri.fsPath), ['src/a.c']);
+});
+
+test('the report ignores a pending source jump after switching targets', async () => {
+    const h = reportHarness(() => 'zh-CN');
+    const pending = deferred();
+    const a = h.snapshot('A');
+    a.data.diagnostics = [{ severity: 'error', file: 'src/missing.c', line: 2, column: 4 }];
+    h.next = async () => a;
+    await h.panel.show('diagnostics');
+    const [editor] = h.panels;
+    editor.receive({ type: 'ready' });
+    const jump = { type: 'open', reportId: delivered(editor).reportId, path: 'src/missing.c', line: 2, column: 4 };
+    h.workspace.openTextDocument = () => pending.promise;
+    editor.receive(jump);
+    h.next = async () => h.snapshot('B');
+    await h.panel.refresh();
+    pending.resolve({ fsPath: jump.path });
+    await turn();
+    assert.deepEqual(h.opened, []);
+});
+
+test('the report explains missing files in the selected language', async () => {
+    const h = reportHarness(() => 'zh-CN');
+    const a = h.snapshot('A');
+    a.data.diagnostics = [{ severity: 'error', file: 'src/missing.c', line: 2, column: 4 }];
+    h.next = async () => a;
+    await h.panel.show('diagnostics');
+    const [editor] = h.panels;
+    editor.receive({ type: 'ready' });
+    h.workspace.openTextDocument = async () => { throw new Error('ENOENT'); };
+    editor.receive({ type: 'open', reportId: delivered(editor).reportId, path: 'src/missing.c', line: 2, column: 4 });
+    await turn();
+    assert.match(h.errors[0] ?? '', /无法打开.*missing\.c/);
 });
 
 test('raw map documents reject altered bytes and refresh their identity when a listing changes', async t => {

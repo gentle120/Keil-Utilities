@@ -30,12 +30,14 @@ export interface WorkbenchState {
     report?: BuildReport;
     buildStatus: string;
     buildKind: string;
+    buildControl?: 'stop' | 'stopping';
     buildElapsed?: string;
     windows: boolean;
     trusted: boolean;
     busy: boolean;
     broken: boolean;
     canSelectCompiler: boolean;
+    simpleMode?: boolean;
     installation?: string;
     installedTools?: EditorEnvironment;
     environment?: readonly EnvironmentDiagnostic[];
@@ -112,8 +114,10 @@ export class WorkbenchViews implements vscode.Disposable {
     private readonly projects = vscode.window.createTreeView('keilUtility.projects', { treeDataProvider: this.projectTree });
     private readonly tools = vscode.window.createTreeView('keilUtility.tools', { treeDataProvider: this.toolTree });
     private readonly activeProject = vscode.window.createTreeView('keilUtility.activeProject', { treeDataProvider: this.activeProjectTree });
+    private readonly projectPicker = vscode.window.createStatusBarItem('keilUtility.project', vscode.StatusBarAlignment.Left, 26);
     private readonly targetStatus = vscode.window.createStatusBarItem('keilUtility.target', vscode.StatusBarAlignment.Left, 25);
     private readonly buildStatus = vscode.window.createStatusBarItem('keilUtility.build', vscode.StatusBarAlignment.Left, 24);
+    private readonly diagnostics = vscode.window.createStatusBarItem('keilUtility.diagnostics', vscode.StatusBarAlignment.Left, 23);
     private projectStatus?: vscode.Disposable;
     private sourceTreeState?: readonly [ProjectSnapshot | undefined, KeilTarget | undefined, number, string, string];
     private projectSignature?: string;
@@ -121,10 +125,7 @@ export class WorkbenchViews implements vscode.Disposable {
     private writableCache?: Map<string, boolean>;
     private writableCacheKey?: string;
 
-    constructor(private readonly state: () => WorkbenchState, private readonly t: Text) {
-        this.targetStatus.command = 'keilUtility.selectTarget';
-        this.buildStatus.command = 'keilUtility.build';
-    }
+    constructor(private readonly state: () => WorkbenchState, private readonly t: Text) {}
 
     selectedItem(): TreeReference | undefined {
         const node = this.activeProject.selection[0];
@@ -132,8 +133,8 @@ export class WorkbenchViews implements vscode.Disposable {
         return { revision: node.revision, ref: node.ref, path: node.path, contextValue: node.contextValue };
     }
 
-    private projectItems(): WorkbenchItem[] {
-        const { projects, snapshot, revision } = this.state();
+    private projectItems(state = this.state()): WorkbenchItem[] {
+        const { projects, snapshot, revision } = state;
         const activePath = snapshot && keilPathKey(snapshot.project.path);
         const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
         const nameOf = (path: string) => basename(path, extname(path));
@@ -299,8 +300,8 @@ export class WorkbenchViews implements vscode.Disposable {
         return parent.source ? sourceChildren(parent.source) : [];
     }
 
-    private toolItems(parent?: WorkbenchItem): WorkbenchItem[] {
-        const { revision, target, buildKind, buildStatus, report, canSelectCompiler } = this.state();
+    private toolItems(parent?: WorkbenchItem, state = this.state()): WorkbenchItem[] {
+        const { revision, target, buildKind, buildStatus, report, canSelectCompiler, simpleMode } = state;
         const t = this.t;
         const node = (label: string, icon: string | vscode.ThemeIcon | vscode.Uri,
             options: Omit<ConstructorParameters<typeof WorkbenchItem>[2], 'revision'> = {}) =>
@@ -348,6 +349,7 @@ export class WorkbenchViews implements vscode.Disposable {
             id: 'tool:targetSettings', action: 'targetSettings'
         });
         targetRow.description = target?.name;
+        if (simpleMode) return [targetRow, ...buildRows, environmentRows[0]];
         return [buildGroup, environmentGroup, targetRow];
     }
 
@@ -395,12 +397,13 @@ export class WorkbenchViews implements vscode.Disposable {
     }
 
     update(refreshSources = false) {
-        const { snapshot, target, revision, buildKind, buildStatus, broken, windows, trusted, report } = this.state();
+        const state = this.state();
+        const { projects, snapshot, target, revision, buildKind, buildStatus, buildControl, busy, broken, windows, trusted, report } = state;
         const t = this.t;
         this.projects.title = t('projectView');
         this.tools.title = t('toolView');
         const counts = report ? buildCounts(report, t) : '';
-        const projectSignature = WorkbenchViews.treeSignature(this.projectItems());
+        const projectSignature = WorkbenchViews.treeSignature(this.projectItems(state));
         if (refreshSources || projectSignature !== this.projectSignature) {
             this.projectSignature = projectSignature;
             this.projectTree.update();
@@ -412,36 +415,64 @@ export class WorkbenchViews implements vscode.Disposable {
             this.sourceTreeState = sourceState;
             this.activeProjectTree.update();
         }
-        const toolItems = this.toolItems();
+        const toolItems = this.toolItems(undefined, state);
         const toolSignature = JSON.stringify([revision, WorkbenchViews.treeSignature(toolItems),
-            ...toolItems.filter(item => item.group).map(item => WorkbenchViews.treeSignature(this.toolItems(item)))]);
+            ...toolItems.filter(item => item.group).map(item => WorkbenchViews.treeSignature(this.toolItems(item, state)))]);
         if (refreshSources || toolSignature !== this.toolSignature) {
             this.toolSignature = toolSignature;
             this.toolTree.update();
         }
-        if (!snapshot || !target) {
+        const project = snapshot?.project;
+        if (projects.length > 1 || (projects.length && !project)) {
+            this.projectPicker.name = `Keil Utilities · ${t('project')}`;
+            this.projectPicker.text = `$(folder) ${project?.name ?? t('selectProject')}`;
+            this.projectPicker.command = busy ? undefined : 'keilUtility.useProject';
+            this.projectPicker.tooltip = [t(busy ? 'operationBusy' : 'switchProject'), project?.path].filter(Boolean).join('\n');
+            this.projectPicker.show();
+        } else this.projectPicker.hide();
+        const building = buildKind === 'running' || buildKind === 'cancelling';
+        const icon = building ? 'sync~spin' : buildKind === 'success' ? 'check'
+            : buildKind === 'failed' ? 'error' : buildKind === 'warnings' ? 'warning' : 'tools';
+        const elapsed = state.buildElapsed;
+        this.buildStatus.name = `Keil Utilities · ${t('build')}`;
+        this.buildStatus.command = buildControl === 'stop'
+            ? { command: 'keilUtility.stop', title: t('stopBuild'), arguments: [{ revision }] }
+            : busy || building ? undefined : 'keilUtility.build';
+        this.buildStatus.text = buildControl === 'stop' ? `$(debug-stop) ${t('stopBuild')}`
+            : buildControl === 'stopping' ? `$(sync~spin) ${t('stopping')}`
+            : `$(${icon}) ${t('build')}${report && elapsed ? ` · ${elapsed}` : ''}`;
+        this.buildStatus.tooltip = [buildControl === 'stop' ? t('stopBuild') : undefined, project?.name, buildStatus, counts]
+            .filter(Boolean).join('\n');
+        if (windows && trusted && (buildControl || (project && target && !broken))) this.buildStatus.show();
+        else this.buildStatus.hide();
+        if (!project || !target) {
             this.targetStatus.hide();
-            this.buildStatus.hide();
+            this.diagnostics.hide();
             return;
         }
-        const project = snapshot.project;
+        const single = project.targets.length === 1 && trusted;
+        this.targetStatus.name = `Keil Utilities · ${t('target')}`;
+        this.targetStatus.command = broken ? undefined : single ? 'keilUtility.targetSettings' : busy ? undefined : 'keilUtility.selectTarget';
         this.targetStatus.text = `$(circuit-board) ${target.name}`;
-        this.targetStatus.tooltip = `${project.name} / ${target.name}\n${this.t(snapshot.activeTarget === target.name ? 'savedSync' : 'localTarget')}`;
+        this.targetStatus.tooltip = [
+            t(broken ? 'projectUnavailable' : single ? 'actionTargetSettings' : busy ? 'operationBusy' : 'switchTarget'),
+            project.path, [target.name, target.device, target.toolchain, target.compilerVersion].filter(Boolean).join(' · '),
+            t(snapshot.activeTarget === target.name ? 'savedSync' : 'localTarget')
+        ].join('\n');
         this.targetStatus.show();
-        const icon = buildKind === 'running' || buildKind === 'cancelling' ? 'sync~spin' : buildKind === 'success' ? 'check'
-            : buildKind === 'failed' ? 'error' : buildKind === 'warnings' ? 'warning' : 'tools';
-        const elapsed = this.state().buildElapsed;
-        this.buildStatus.text = `$(${icon}) ${report ? `$(error) ${report.errors}  $(warning) ${report.warnings}${elapsed ? ` · ${elapsed}` : ''}` : t('build')}`;
-        this.buildStatus.tooltip = [project.name, buildStatus, counts].filter(Boolean).join('\n');
-        this.buildStatus.backgroundColor = buildKind === 'failed' ? new vscode.ThemeColor('statusBarItem.errorBackground')
-            : buildKind === 'warnings' ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
-        if (windows && trusted && !broken) this.buildStatus.show();
-        else this.buildStatus.hide();
+        if (report && !broken && !building) {
+            this.diagnostics.command = { command: 'keilUtility.buildReport', title: t('actionReport'), arguments: ['diagnostics'] };
+            this.diagnostics.text = `$(error) ${report.errors}  $(warning) ${report.warnings}`;
+            this.diagnostics.tooltip = `${t('actionReport')} · ${project.name} / ${target.name}\n${counts}`;
+            this.diagnostics.backgroundColor = buildKind === 'failed' ? new vscode.ThemeColor('statusBarItem.errorBackground')
+                : buildKind === 'warnings' ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+            this.diagnostics.show();
+        } else this.diagnostics.hide();
     }
 
     dispose() {
         this.projectStatus?.dispose();
         for (const item of [this.projects, this.tools, this.activeProject, this.projectTree, this.activeProjectTree,
-            this.toolTree, this.targetStatus, this.buildStatus]) item.dispose();
+            this.toolTree, this.projectPicker, this.targetStatus, this.buildStatus, this.diagnostics]) item.dispose();
     }
 }

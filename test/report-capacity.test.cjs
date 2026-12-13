@@ -5,8 +5,47 @@ const os = require('node:os');
 const path = require('node:path');
 const { captureReportMemory, collectReportData, memoryCapacity } = require('../out/src/buildReportData');
 const { parseBuildLog } = require('../out/src/buildLog');
+const { reportEntrySummary } = require('../out/src/report/protocol');
 const { keilPathKey } = require('../out/src/KeilProjectDocument');
 const { mapTotals, parseMapText, readMapReport } = require('../out/src/mapFile');
+
+test('failure triage prioritizes errors without moving compile unit links and suggests fixes in both languages', () => {
+    const { diagnosticHint } = require('../out/src/report/protocol');
+    const { webviewMessages } = require('../out/src/webviewText');
+    const data = {
+        build: { result: 'failed', errors: 1, warnings: 1 },
+        toolMessages: [{ severity: 'warning', message: '*** WARNING L16: UNCALLED SEGMENT' }],
+        diagnostics: [{ severity: 'error', code: '#20', file: 'main.c', message: 'identifier "foo" is undefined' }]
+    };
+    const entries = reportEntrySummary(data).entries;
+    assert.equal(entries[0], data.diagnostics[0]);
+    const key = diagnosticHint(entries[0]);
+    assert.match(webviewMessages('report', 'en')[key], /declar/i);
+    assert.match(webviewMessages('report', 'zh-cn')[key], /声明/);
+    for (const [message, hint] of [
+        ['demo.axf: Error: L6218E: Undefined symbol missing', /definition/i],
+        ['*** ERROR L107: ADDRESS SPACE OVERFLOW\nSPACE: DATA', /DATA/],
+        ['fatal error: "board.h" file not found', /include/i],
+        ['Error: L6200E: Symbol foo multiply defined', /duplicate/i]
+    ]) assert.match(webviewMessages('report', 'en')[diagnosticHint({ severity: 'error', message })], hint);
+    assert.equal(diagnosticHint({ severity: 'error', message: 'unknown error' }), undefined);
+});
+
+test('report warning threshold respects zero, validates configuration and includes scoped history', async t => {
+    const { input } = await reportFixture(t);
+    const { capacityWarning } = require('../out/src/report/protocol');
+    const { BuildHistoryStore } = require('../out/src/features/buildHistory');
+    const history = new BuildHistoryStore(path.join(path.dirname(input.project.path), 'history.jsonl'));
+    await history.record({ projectPath: input.project.path, target: input.target.name, action: 'build', started: 123, status: 'failed' });
+    const data = await collectReportData(input, undefined, { history, capacityWarningPercent: 75 });
+    assert.deepEqual(data.history?.map(row => row.started), [123]);
+    assert.equal(capacityWarning(75, 100, data.capacityWarningPercent), true);
+    assert.equal(capacityWarning(74, 100, data.capacityWarningPercent), false);
+    assert.equal(capacityWarning(99, 100, 0), false);
+    assert.equal(capacityWarning(99, undefined, 90), false);
+    assert.equal((await collectReportData(input, undefined, { capacityWarningPercent: -1 })).capacityWarningPercent, 90);
+    assert.equal((await collectReportData(input, undefined, { capacityWarningPercent: 0 })).capacityWarningPercent, 0);
+});
 
 function project(body) {
     return `<?xml version="1.0"?><Project><Targets>${body}</Targets></Project>`;
@@ -72,6 +111,8 @@ test('an unsupported linker map does not imply zero usage', async t => {
         target: { name: 'Debug', product: 'ARM', toolchain: 'ARMCC', executable: path.join(root, 'demo.axf') }
     }, undefined);
     assert.equal(result.memory?.format, 'unknown');
+    assert.equal(result.memorySource, 'unavailable');
+    assert.equal(result.listingIssue, 'unreadable');
     assert.equal(result.capacity?.flash, 0x10000);
     assert.equal(result.size, undefined);
 });
@@ -88,6 +129,7 @@ test('a region-only ARM listing preserves limits without hiding Program Size or 
     const result = await collectReportData({ ...input, capturedMemory, report: parseBuildLog(root, log) }, storage);
     assert.deepEqual(result.memory?.regions, []);
     assert.deepEqual(result.memory?.linkerLimits, { flash: 128 });
+    assert.equal(result.memorySource, 'log');
     assert.equal(result.size?.flash, 100);
     assert.equal(result.size?.ram, 16);
     await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
@@ -132,6 +174,56 @@ async function reportFixture(t, options = {}) {
     return { root, input, storage: { fsPath: path.join(root, 'storage') } };
 }
 
+test('reports unlocated linker errors with their continuation lines and without invented locations', async t => {
+    const { root, input } = await reportFixture(t);
+    for (const message of [
+        'demo.axf: Error: L6218E: Undefined symbol missing (referred from main.o).',
+        '*** ERROR L107: ADDRESS SPACE OVERFLOW\n    SPACE: DATA\n    LENGTH: 0008H'
+    ]) {
+        const log = `linking...\n${message}\n"demo.axf" - 1 Error(s), 0 Warning(s).`;
+        const data = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+        assert.deepEqual(data.toolMessages, [{ severity: 'error', message }]);
+        assert.deepEqual(data.diagnostics, []);
+        assert.equal(data.build.errors, 1);
+    }
+});
+
+test('mixed tool messages preserve source indexes, original totals and the bounded log', async t => {
+    const { root, input } = await reportFixture(t);
+    const warning = 'error.axf: Warning: L1234W: message mentions an error';
+    const log = [
+        'compiling main.c...', 'main.c:3:4: error: bad expression', 'linking...', warning,
+        'x'.repeat(410 * 1024), '*** Build aborted.', '"demo.axf" - 1 Error(s), 1 Warning(s).'
+    ].join('\n');
+    const data = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+    assert.deepEqual(data.toolMessages, [
+        { severity: 'warning', message: warning }, { severity: 'error', message: '*** Build aborted.' }
+    ]);
+    assert.equal(data.build.errors, 1);
+    assert.equal(data.build.warnings, 1);
+    assert.deepEqual(data.units[0].diagnostics, [0]);
+    assert.equal(data.diagnostics[0].line, 3);
+    assert.equal(data.diagnostics[0].column, 4);
+    assert.equal(data.log.truncated, true);
+    assert.ok(data.log.text.startsWith('compiling main.c...') && data.log.text.endsWith('1 Warning(s).'));
+});
+
+test('logs without totals distinguish exactly twelve messages from a truncated tool summary', async t => {
+    const { root, input } = await reportFixture(t);
+    const twelve = Array.from({ length: 12 }, (_, index) => `Warning: L1234W: warning ${index}`).join('\n');
+    for (const [extra, incomplete] of [['Build Time Elapsed: 00:00:01', false], ['Error: missing symbol', true]]) {
+        const log = `${twelve}\n${extra}`;
+        const data = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+        assert.equal(data.build.hasTotals, false);
+        assert.equal(data.toolMessages.length, 12);
+        assert.equal(reportEntrySummary(data).incomplete, incomplete);
+    }
+    const log = `*** ERROR L107: ADDRESS SPACE OVERFLOW\n    FILE: ${'x'.repeat(520)}`;
+    const data = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
+    assert.equal(data.toolMessages[0].message.length, 512);
+    assert.equal(reportEntrySummary(data).incomplete, true);
+});
+
 test('reads ARM object rows and grand totals across the armlink six-column subsections', () => {
     const map = parseMapText('demo.map', [
         'Image component sizes',
@@ -170,6 +262,13 @@ test('reporting keeps linker limits separate from the full chip capacity', async
     assert.equal(result.memory?.regions.find(region => region.id === 'rom').used, 100);
     assert.equal(result.memory?.regions.find(region => region.id === 'rom').total, 128);
     assert.equal(result.memory?.regions.find(region => region.id === 'ram').total, 0x140);
+});
+
+test('legacy log data uses byte and bit counts, consistent with BL51 segments', async t => {
+    const { root, input } = await reportFixture(t, { target: { product: 'C51', toolchain: 'C51' } });
+    const log = 'Program Size: data=12.3 xdata=0 code=78';
+    const result = await collectReportData({ ...input, report: parseBuildLog(root, log), log }, undefined);
+    assert.equal(result.size.data, 12.375);
 });
 
 test('reads register allocations and fractional bit segments in a legacy BL51 listing', () => {
@@ -227,11 +326,54 @@ test('C251 segment names are decoded and wrapped names are joined for the memory
     assert.equal(report.sections.find(section => section.name === 'MAIN (DEMO)')?.size, 25);
 });
 
-test('viewing a report with no completed build never writes a baseline', async t => {
+test('only a report without a build attempt can read an unverified listing from disk', async t => {
     const { root, input, storage } = await reportFixture(t);
+    const missing = await collectReportData(input, storage);
+    assert.equal(missing.memorySource, 'unavailable');
+    assert.equal(missing.listingIssue, 'missing');
     await fs.writeFile(path.join(root, 'demo.map'), armRows(100));
-    await collectReportData(input, storage);
+    for (const status of ['failed', 'cancelled', 'running', 'success']) {
+        const build = { status, started: 1797120000000 };
+        const data = await collectReportData({ ...input, build }, storage);
+        assert.equal(data.memory, undefined);
+        assert.equal(data.size, undefined);
+        assert.equal(data.memorySource, 'unavailable');
+        assert.equal(data.listingIssue, undefined);
+        assert.equal(data.build.at, build.started);
+    }
+    const other = await captureReportMemory(input.project, { ...input.target, name: 'Release' }, undefined);
+    for (const attempt of [{ capturedMemory: other }, { log: 'compiling main.c...' }, { report: parseBuildLog(root, '') }]) {
+        const data = await collectReportData({ ...input, ...attempt }, storage);
+        assert.equal(data.memorySource, 'unavailable');
+        assert.equal(data.memory, undefined);
+        assert.equal(data.size, undefined);
+    }
+    const disk = await collectReportData({ ...input, log: '' }, storage);
+    assert.equal(disk.memorySource, 'disk');
+    assert.equal(disk.memory.regions[0].used, 100);
+    assert.equal(disk.memory.regions[0].delta, undefined);
     await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
+});
+
+test('captured, verified reused and log-only sizes remain separate when the file on disk changes', async t => {
+    const { root, input } = await reportFixture(t);
+    const file = path.join(root, 'demo.map');
+    await fs.writeFile(file, armRows(100));
+    const build = { status: 'success', started: 1797120000000 };
+    const snapshot = await captureReportMemory(input.project, input.target, undefined);
+    await fs.writeFile(file, armRows(900));
+    const capture = await collectReportData({ ...input, build, capturedMemory: snapshot }, undefined);
+    assert.equal(capture.memorySource, 'captured');
+    assert.equal(capture.memory.regions[0].used, 100);
+    const reuse = await collectReportData({ ...input, build, capturedMemory: { ...snapshot, reused: true } }, undefined);
+    assert.equal(reuse.memorySource, 'reused');
+    assert.equal(reuse.memory.regions[0].used, 100);
+    assert.equal(reuse.memory.regions[0].delta, undefined);
+    const log = 'Program Size: Code=240 RO-data=16 RW-data=0 ZI-data=32';
+    const data = await collectReportData({ ...input, build, log, report: parseBuildLog(root, log) }, undefined);
+    assert.equal(data.memorySource, 'log');
+    assert.equal(data.size.flash, 256);
+    assert.equal(data.memory, undefined);
 });
 
 test('a build without ownership of a shared listing does not capture it or write a baseline', async t => {
@@ -241,6 +383,7 @@ test('a build without ownership of a shared listing does not capture it or write
     const capturedMemory = await captureReportMemory(input.project, input.target, storage, new Set());
     const result = await collectReportData({ ...input, capturedMemory }, storage);
     assert.equal(result.memory, undefined);
+    assert.equal(result.memorySource, 'unavailable');
     await assert.rejects(fs.stat(storage.fsPath), { code: 'ENOENT' });
     await fs.writeFile(listing, armRows(120));
     const firstBuild = await captureReportMemory(input.project, input.target, storage, new Set([keilPathKey(listing)]));
@@ -330,6 +473,13 @@ test('a linker-only ARM failure marks the link phase failed, not the compile or 
     const result = await collectReportData({ ...input, log, report: parseBuildLog(root, log) }, undefined);
     assert.equal(result.build.result, 'failed');
     assert.deepEqual(result.phases.map(phase => phase.status), ['ok', 'failed', 'unknown']);
+});
+
+test('filenames cannot change severity on a diagnostic with an invalid location', async t => {
+    const { input, root } = await reportFixture(t);
+    const log = 'warning.c:0:1: error: bad macro\nerror.c:3:0: warning: bad argument';
+    const data = await collectReportData({ ...input, report: parseBuildLog(root, log), log }, undefined);
+    assert.deepEqual(data.toolMessages.map(item => item.severity), ['error', 'warning']);
 });
 
 test('C51 compiler and post-build errors are not attributed to the linker', async t => {

@@ -1,7 +1,27 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { mapBrowserItems } = require('../out/src/features/mapBrowser.js');
+const { mapBrowserItems, mapSymbolItems } = require('../out/src/features/mapBrowser.js');
+
+test('ARM symbol rows keep size, address, object and line, even for duplicate local names', () => {
+    const entries = mapSymbolItems([
+        'Image Symbol Table', '    Local Symbols',
+        '    Symbol Name                  Value     Ov Type        Size  Object(Section)',
+        '    handler                      0x0800009d   Thumb Code     6  drv A.o(.text)',
+        '    foo.c                        0x00000000   Number         0  foo.o ABSOLUTE',
+        '    handler                      0x08000151   Thumb Code    12  b.o(.text.handler)',
+        '    Global Symbols',
+        '    App::run(int, int)           0x0800015d   ARM Code      32  main.o(.text.main)',
+        '    counter                      0x20000060   Data           4  data.o(.bss.counter)',
+        'Memory Map of the image',
+        '    skipped                      0x0800025d   Thumb Code    20  unrelated.o(.text)'
+    ].join('\r\n'));
+    assert.deepEqual(entries.map(e => e.line), [8, 6, 4, 9]);
+    assert.match(entries[0].label, /App::run\(int, int\)/);
+    assert.match(entries[0].description, /32 B.*0x0800015d/);
+    assert.match(entries[2].detail, /drv A\.o\(\.text\)/);
+    assert.equal(mapSymbolItems('name 0x08000001 Thumb Code 3 app.o(.text)').length, 0);
+});
 
 function report(overrides = {}) {
     return {

@@ -10,6 +10,7 @@ import { applyXmlEdits, decodeKeilXml, element, elements, escapeXml, insertXml, 
 import { nativeTargetChanges, NativeValue } from './nativeTargetOptions';
 import { literalSourcePath, sourcePathMatches, sourcePathTokenSpans } from './sourceTree';
 import { compilerSelectionEdits, KeilCompilerSelection } from './compilerSelection';
+import { armInheritedSwitches } from './compilerOptions';
 
 export interface ProjectSnapshot {
     project: KeilProjectDocument;
@@ -748,11 +749,7 @@ const emptyControls = controlsXml({});
 
 function inheritedSourceSwitches(type: CompilerTags, language: SourceControlsEdit['language']): Record<string, string> {
     // µVision uses separate inherit sentinels for switches, optimization and warning levels.
-    const compiler: Record<string, string> = type.product === 'ARM' ? {
-        interw: '2', Optim: '0', oTime: '2', SplitLS: '2', OneElfS: '2', Strict: '2', EnumInt: '2', PlainCh: '2',
-        Ropi: '2', Rwpi: '2', wLevel: '0', uThumb: '2', uSurpInc: '2', uC99: '2', uGnu: '2', useXO: '2',
-        v6Lang: '0', v6LangP: '0', vShortEn: '2', vShortWch: '2', v6Lto: '2', v6WtE: '2', v6Rtti: '2'
-    } : type.product === 'C51' ? {
+    const compiler: Record<string, string> = type.product === 'ARM' ? armInheritedSwitches : type.product === 'C51' ? {
         RegisterColoring: '2', VariablesInOrder: '2', IntegerPromotion: '2', uAregs: '2', UseInterruptVector: '2',
         Fuzzy: '8', Optimize: '10', WarningLevel: '3', SizeSpeed: '2', ObjectExtend: '2', ACallAJmp: '2',
         InterruptVectorAddress: '0'
@@ -843,23 +840,25 @@ function includeEdit(xml: string, node: XmlNode, type: CompilerTags, scope: 'gro
     return insertXml(xml, node, `<${tag}>${commonXml}${platform}</${tag}>`, element(node, 'Files'));
 }
 
-function setFields(xml: string, parent: XmlNode | undefined, values: Record<string, string>): XmlEdit[] {
+function setFields(xml: string, parent: XmlNode | undefined, values: Record<string, string>, order?: string[]): XmlEdit[] {
     if (!parent) {
         throw new Error('This target has no corresponding µVision settings block.');
     }
-    let extra = '';
+    const extra = new Map<XmlNode | undefined, string>();
     const edits: XmlEdit[] = [];
-    for (const [name, next] of Object.entries(values)) {
+    const entries = Object.entries(values);
+    if (order) entries.sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+    for (const [name, next] of entries) {
         const field = element(parent, name);
         if (field && value(field) !== next) {
             edits.push(setText(xml, field, next));
         } else if (!field && next) {
-            extra += xmlTag(name, next);
+            const before = order?.includes(name)
+                ? parent.children.find(child => order.indexOf(child.name) > order.indexOf(name)) : undefined;
+            extra.set(before, (extra.get(before) ?? '') + xmlTag(name, next));
         }
     }
-    if (extra) {
-        edits.push(insertXml(xml, parent, extra));
-    }
+    for (const [before, content] of extra) edits.push(insertXml(xml, parent, content, before));
     return edits;
 }
 
@@ -898,7 +897,7 @@ function setControlsFields(xml: string, parent: XmlNode | undefined, values: Rec
     });
 }
 
-function settingsEdits(xml: string, settings: XmlNode, type: CompilerTags, compiler?: KeilControls, output?: KeilOutput,
+function settingsEdits(xml: string, settings: XmlNode, type: CompilerTags & { ac6?: boolean }, compiler?: KeilControls, output?: KeilOutput,
     native?: Partial<Record<string, NativeValue>>): XmlEdit[] {
     const edits: XmlEdit[] = [];
     const changed = nativeTargetChanges(settings, type, native ?? {});
@@ -915,7 +914,6 @@ function settingsEdits(xml: string, settings: XmlNode, type: CompilerTags, compi
             OutputName: output.name.trim(), CreateHexFile: output.hex ? '1' : '0'
         });
     }
-    for (const [node, fields] of changed) edits.push(...setFields(xml, node, fields));
     if (compiler) {
         const block = element(settings, type.target, type.compiler);
         const values: Record<string, string> = {
@@ -929,6 +927,13 @@ function settingsEdits(xml: string, settings: XmlNode, type: CompilerTags, compi
             edits.push(...setControlsFields(xml, controls, values));
         }
     }
+    for (const [node, fields] of changed) {
+        const order = node.name === type.compiler
+            ? [...Object.keys(inheritedSourceSwitches(type, 'compiler')), 'VariousControls']
+            : node.name === 'ArmAdsMisc' && fields.useUlib !== undefined
+                ? ['useUlib', 'EndSel', 'uLtcg', 'RoSelD', 'RwSelD', 'CodeSel', 'OptFeed', 'OnChipMemories'] : undefined;
+        edits.push(...setFields(xml, node, fields, order));
+    }
     return edits;
 }
 
@@ -937,7 +942,8 @@ function projectEdits(xml: string, target: XmlNode, edit: Exclude<ProjectEdit, {
     if (edit.kind === 'selectCompiler') return compilerSelectionEdits(xml, target, edit.compiler);
     const settings = element(target, 'TargetOption')!;
     const type = keilCompilerElements.find(type => element(settings, type.target))!;
-    if (edit.kind === 'settings') return settingsEdits(xml, settings, type, edit.compiler, edit.output, edit.native);
+    if (edit.kind === 'settings') return settingsEdits(xml, settings, { ...type, ac6: value(target, 'uAC6') === '1' },
+        edit.compiler, edit.output, edit.native);
     if (edit.kind === 'compiler') return settingsEdits(xml, settings, type, edit);
     if (edit.kind === 'output') return settingsEdits(xml, settings, type, undefined, edit);
 

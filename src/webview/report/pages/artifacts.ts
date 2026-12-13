@@ -12,13 +12,12 @@ export class ArtifactsPage extends KuLitElement {
 
     override render(): TemplateResult {
         const data = this.data;
-        if (!data.artifacts.length) {
-            return html`<div class="ku-page ku-artifacts">${card(panelText('artifacts'), emptyState(panelText('artifacts-empty')))}</div>`;
-        }
         const rows = data.artifacts.map(artifact => this.row(artifact));
         return html`
             <div class="ku-page ku-artifacts">
-                ${card(panelText('artifacts'), table([panelText('size'), panelText('modified'), panelText('file')], rows, 'ku-artifacts-table'))}
+                ${card(panelText('artifacts-disk'), rows.length
+                    ? table([panelText('size'), panelText('modified'), panelText('file')], rows, 'ku-artifacts-table')
+                    : emptyState(panelText('artifacts-empty')))}
                 <div class="ku-footer-note">
                     <span class="ku-muted">${data.outputDirectory}${data.listingDirectory !== data.outputDirectory ? ` · ${data.listingDirectory}` : ''}</span>
                 </div>

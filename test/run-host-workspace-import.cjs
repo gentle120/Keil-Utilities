@@ -50,7 +50,7 @@ async function main() {
             'Discovered/Board.uvprojx': project
         };
         for (const [relative, content] of Object.entries(originals)) await write(relative, content);
-        await write('Product/Board/MDK-ARM/Imported.uvprojx', project);
+        await write('Product/Board/MDK-ARM/Imported.uvprojx', project.replace('<TargetArmAds/>', '<Target51/>'));
         await write('Product/Board/MDK-ARM/Imported.uvoptx',
             '<ProjectOpt><Target><TargetName>Release</TargetName><TargetOption><OPTFL>' +
             '<IsCurrentTarget>1</IsCurrentTarget></OPTFL></TargetOption></Target></ProjectOpt>');
@@ -72,7 +72,7 @@ async function main() {
         const host = path.join(__dirname, 'host-workspace-import.cjs');
         await write('driver/activate.cjs', `module.exports = require(${JSON.stringify(host)});\n`);
         // --extensionTestsPath makes VS Code use in-memory storage and exit on the first host reload.
-        // Load a temporary dev extension alongside Keil Utility so the test can span real window reloads.
+        // Load a temporary dev extension alongside Keil Utilities so the test can span real window reloads.
         const executable = process.env.VSCODE_EXECUTABLE || await downloadAndUnzipVSCode();
         await launch(executable, [workspace, `--extensionDevelopmentPath=${path.resolve(__dirname, '..')}`,
             `--extensionDevelopmentPath=${path.join(temporary, 'driver')}`, '--disable-extensions',

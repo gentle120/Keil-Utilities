@@ -1,8 +1,9 @@
 import type { KeilProduct } from './KeilProjectDocument';
-import { element, value, XmlNode } from './keilXml';
+import { element, elements, value, XmlNode } from './keilXml';
+import { ac6C, ac6Cpp, ac6Optimization, armOptimization } from './compilerOptions';
 import type { TextKey } from './strings';
 
-type Architecture = { product: KeilProduct; target: string; assembler: string };
+type Architecture = { product: KeilProduct; target: string; assembler: string; ac6?: boolean };
 export type NativeValue = string | boolean;
 type FieldKind = 'paths' | 'directory' | 'file' | 'text' | 'address' | 'boolean' | 'choice';
 export interface NativeField {
@@ -19,6 +20,7 @@ interface MemoryGroup<T> {
     fields: T[];
 }
 export interface NativeTargetOptions {
+    compiler: NativeField[];
     paths: NativeField[];
     memory: MemoryGroup<NativeField>[];
     commands: NativeField[];
@@ -76,6 +78,49 @@ function mapBinding(misc: XmlNode | undefined): Binding[] {
         field: { id: 'generateMap', label: 'generateMap', kind: 'boolean',
             value: ['AdsLLst', ...enableAlso].every(tag => value(misc, tag) === '1') }
     }];
+}
+
+function compilerBindings(own: XmlNode | undefined, { product, ac6 }: Architecture): Binding[] {
+    const tool = product === 'ARM' ? ac6 ? 'AC6' : 'AC5' : product;
+    const block = product === 'ARM' ? 'Cads' : product;
+    const compiler = element(own, block);
+    const fields: Binding[] = [];
+    // A target may retain the previous compiler's switches. Expose only the current dialect.
+    const option = (tag: string, label: TextKey, labels?: readonly string[], parent = compiler) => {
+        if (!parent || elements(own, parent.name).length !== 1 || elements(parent, tag).length > 1) return;
+        const original = element(parent, tag);
+        if (original?.children.length || (!original && parent.selfClosing)) return;
+        const raw = value(original);
+        if (!labels && raw !== undefined && raw !== '1' && raw !== '0') return;
+        const items = labels?.map((text, index) => ({
+            value: String(index),
+            label: !text ? 'compilerDefault' : /^v6Lang/.test(tag) ? text.replace(/^(gnu|c)/, prefix =>
+                prefix === 'gnu' ? 'GNU C' : 'C') : text
+        }));
+        fields.push(...bind(parent, tag, `${tool}-${tag}`, label, items ? 'choice' : 'boolean', items));
+    };
+    if (product === 'ARM') {
+        option('Optim', 'compilerOptimization', ac6 ? ac6Optimization : armOptimization);
+        if (ac6) {
+            option('v6Lang', 'compilerLanguageC', ac6C);
+            option('v6LangP', 'compilerLanguageCpp', ac6Cpp);
+        } else {
+            option('oTime', 'compilerPriority', ['-Ospace', '-Otime']);
+            option('uC99', 'compilerLanguageC', ['C90', 'C99']);
+            option('uGnu', 'compilerGnu');
+        }
+        option('wLevel', 'compilerWarnings', ['compilerUnspecified', 'compilerNoWarnings', 'compilerAllWarnings',
+            ...(ac6 ? ['compilerAc5Warnings', 'compilerMisraWarnings'] : [])]);
+        if (ac6) option('v6WtE', 'compilerWarningsAsErrors');
+        const misc = element(own, 'ArmAdsMisc');
+        if (misc) option('useUlib', 'compilerMicroLib', undefined, misc);
+    } else {
+        const c51 = product === 'C51';
+        option(c51 ? 'Optimize' : 'Optim', 'compilerOptimization', Array.from({ length: 10 }, (_, i) => String(i)));
+        option(c51 ? 'SizeSpeed' : 'SizSpd', 'compilerPriority', ['SIZE', 'SPEED']);
+        option(c51 ? 'WarningLevel' : 'wLevel', 'compilerWarnings', c51 ? ['0', '1', '2'] : ['0', '1', '2', '3']);
+    }
+    return fields;
 }
 
 function region(node: XmlNode, id: string, bank?: ArmCpuBank) {
@@ -169,12 +214,13 @@ function bindings(settings: XmlNode | undefined, architecture: Architecture) {
             ] });
         }
     }
-    return { paths, memory, commands };
+    return { paths, memory, commands, compiler: compilerBindings(own, architecture) };
 }
 
 export function readNativeTargetOptions(settings: XmlNode | undefined, architecture: Architecture): NativeTargetOptions {
-    const { paths, memory, commands } = bindings(settings, architecture);
+    const { paths, memory, commands, compiler } = bindings(settings, architecture);
     return {
+        compiler: compiler.map(({ field }) => field),
         paths: paths.map(({ field }) => field),
         memory: memory.map(({ fields, ...group }) => ({ ...group, fields: fields.map(({ field }) => field) })),
         commands: commands.map(({ field }) => field)
@@ -184,8 +230,8 @@ export function readNativeTargetOptions(settings: XmlNode | undefined, architect
 export class InvalidNativeOption extends Error {}
 
 export function nativeTargetChanges(settings: XmlNode, architecture: Architecture, input: Partial<Record<string, NativeValue>>) {
-    const { paths, memory, commands } = bindings(settings, architecture);
-    const byId = new Map([...paths, ...memory.flatMap(item => item.fields), ...commands]
+    const { paths, memory, commands, compiler } = bindings(settings, architecture);
+    const byId = new Map([...paths, ...memory.flatMap(item => item.fields), ...commands, ...compiler]
         .map(binding => [binding.field.id, binding]));
     const result = new Map<XmlNode, Record<string, string>>();
     for (const [id, next] of Object.entries(input)) {
@@ -208,7 +254,7 @@ export function nativeTargetChanges(settings: XmlNode, architecture: Architectur
                 raw = /^0x/i.test(raw) ? `0x${raw.slice(2)}` : `0x${Number(raw).toString(16)}`;
             }
             if (field.choices && !field.choices.some(choice => choice.value === raw)) {
-                throw new InvalidNativeOption('Invalid Keil memory option.');
+                throw new InvalidNativeOption('Invalid native Keil option.');
             }
             if (/[\u0000-\u001f]/.test(raw)) throw new InvalidNativeOption('Invalid native Keil option.');
             if (field.kind === 'directory' && raw && !/[\\/]$/.test(raw)) raw += '\\';

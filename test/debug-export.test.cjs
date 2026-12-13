@@ -126,7 +126,7 @@ for (const request of ['launch', 'attach']) {
         assert.equal(document.version, '0.2.0');
         assert.deepEqual(document.configurations, [{
             ...original[request === 'launch' ? 0 : 1],
-            name: `Keil Utility: Debug Board (${request})`,
+            name: `Keil Utilities: Debug Board (${request})`,
             cwd: path.dirname(f.project.path),
             executable: f.target.executable
         }]);
@@ -160,7 +160,7 @@ test('appends a selected existing configuration and preserves JSONC comments, BO
         '"compounds": [{"name":"Both","configurations":["Other adapter"]}]']) assert(text.includes(retained), retained);
     assert.deepEqual(document.configurations, [
         { name: 'Other adapter', type: 'node', request: 'launch' },
-        { ...original, name: 'Keil Utility: Debug Board (attach)' }
+        { ...original, name: 'Keil Utilities: Debug Board (attach)' }
     ]);
     assert.deepEqual(selected, original);
 });
@@ -191,23 +191,23 @@ for (const [label, initial] of [
             assert(!/(?<!\r)\n/.test(text), 'use the existing CRLF line endings');
         }
         assert.equal(document.version, '0.2.0');
-        assert.deepEqual(document.configurations.map(entry => entry.name), ['Keil Utility: Debug Board (launch)']);
+        assert.deepEqual(document.configurations.map(entry => entry.name), ['Keil Utilities: Debug Board (launch)']);
         assert.deepEqual(await fs.readdir(f.directory), ['launch.json']);
     });
 }
 
 test('suggests a unique target-and-request name and refuses an explicitly duplicated name', async t => {
     const initial = JSON.stringify({ version: '0.2.0', configurations: [
-        { name: 'Keil Utility: Debug Board (launch)', type: 'node' },
-        { name: 'Keil Utility: Debug Board (launch) (2)', type: 'node' }
+        { name: 'Keil Utilities: Debug Board (launch)', type: 'node' },
+        { name: 'Keil Utilities: Debug Board (launch) (2)', type: 'node' }
     ] });
     const f = await fixture(t, initial);
     f.hooks.input = options => {
-        assert.equal(options.value, 'Keil Utility: Debug Board (launch) (3)');
+        assert.equal(options.value, 'Keil Utilities: Debug Board (launch) (3)');
         assert.equal(options.validateInput('   '), 'debugExportNameInvalid');
         assert.equal(options.validateInput('bad\nname'), 'debugExportNameInvalid');
-        assert.match(options.validateInput('Keil Utility: Debug Board (launch)'), /^debugExportDuplicate/);
-        return 'Keil Utility: Debug Board (launch)';
+        assert.match(options.validateInput('Keil Utilities: Debug Board (launch)'), /^debugExportDuplicate/);
+        return 'Keil Utilities: Debug Board (launch)';
     };
     await f.export();
     assert.equal(await fs.readFile(f.launch, 'utf8'), initial);
@@ -215,7 +215,7 @@ test('suggests a unique target-and-request name and refuses an explicitly duplic
     assert.deepEqual(await fs.readdir(f.directory), ['launch.json']);
     f.hooks.input = undefined;
     await f.export();
-    assert.equal((await f.read()).document.configurations.at(-1).name, 'Keil Utility: Debug Board (launch) (3)');
+    assert.equal((await f.read()).document.configurations.at(-1).name, 'Keil Utilities: Debug Board (launch) (3)');
 });
 
 test('cancelling the name prompt creates no launch.json or .vscode directory', async t => {

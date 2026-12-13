@@ -1,10 +1,20 @@
 import { html, nothing, type TemplateResult } from 'lit';
-import type { MemoryRegion, ReportData } from '../../report/protocol.js';
+import { capacityWarning, reportMemorySourceKey, type MemoryRegion, type ReportData } from '../../report/protocol.js';
 import { panelText } from '../shared/panel-text.js';
 import { format } from '../shared/webview.js';
 import { memoryBar } from '../shared/widgets.js';
 
 type MemoryUsage = Omit<MemoryRegion, 'id'> & { chip?: number };
+
+export function memorySourceLabel(data: ReportData): TemplateResult | typeof nothing {
+    const key = reportMemorySourceKey(data);
+    if (!key || data.memorySource === 'unavailable') return nothing;
+    return html`<span class="ku-muted ku-memory-source">${panelText('memory-source', panelText(key))}</span>`;
+}
+
+export function memoryUnavailable(data: ReportData): string {
+    return panelText(reportMemorySourceKey(data) ?? (data.memory ? 'no-map-data' : 'no-map'));
+}
 
 export function memoryUsageRegions({ memory, size, capacity }: ReportData): MemoryUsage[] {
     if (memory?.regions.length) return memory.regions.map(region => ({
@@ -26,7 +36,7 @@ export function memoryUsageRegions({ memory, size, capacity }: ReportData): Memo
     return [];
 }
 
-export function memoryUsageRow(region: MemoryUsage, showBar = false): TemplateResult {
+export function memoryUsageRow(region: MemoryUsage, showBar = false, threshold = 90): TemplateResult {
     const { label, used, delta, segments, chip } = region;
     const limit = region.total;
     const fallback = limit ?? chip;
@@ -45,6 +55,9 @@ export function memoryUsageRow(region: MemoryUsage, showBar = false): TemplateRe
                 ${change ? html`<span class="ku-memory-delta ku-delta-${change.tone}" title=${panelText('delta')}>${change.text}</span>` : nothing}
                 ${separateLimit ? html`<span class="ku-muted">${panelText('linker-limit')}</span>` : nothing}
                 ${separateLimit && chip ? html`<span class="ku-muted">${panelText('chip-capacity')} ${format.bytes(chip)}</span>` : nothing}
+                ${capacityWarning(used, total, threshold) ? html`<strong class="ku-capacity-warning">
+                    <span class="codicon codicon-warning" aria-hidden="true"></span>${panelText('capacity-warning', threshold)}
+                </strong>` : nothing}
             </div>
             ${showBar ? memoryBar(used, total, segments) : nothing}
         </div>

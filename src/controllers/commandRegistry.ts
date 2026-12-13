@@ -42,6 +42,7 @@ export const commandActions = [
 ] as const;
 
 export function registerProjectCommands(host: CommandHost): void {
+    const projectCommands = new Set<string>(['useProject', 'exitProject', 'restoreProject', 'revealProjectFolder', 'openProject', 'openKeil']);
     const titleCommands = new Set<string>((host.context.extension.packageJSON.contributes?.menus?.['view/title'] ?? [])
         .map((entry: { command: string }) => entry.command));
     for (const product of importProducts) {
@@ -57,7 +58,7 @@ export function registerProjectCommands(host: CommandHost): void {
             const node = value && typeof value === 'object' && 'revision' in value ? value as TreeReference : undefined;
             if (node) return host.receive({ action, value: node.ref ?? node.path, revision: node.revision,
                 directory: node.path, sourceContext: node.contextValue });
-            if (!args.length) {
+            if (!args.length && !projectCommands.has(action)) {
                 const selected = host.selectedItem();
                 if (selected) return host.receive({ action, value: selected.ref ?? selected.path, revision: selected.revision,
                     directory: selected.path, sourceContext: selected.contextValue });

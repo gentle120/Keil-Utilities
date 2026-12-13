@@ -53,7 +53,8 @@ const vscode = {
             dispose() {}
         }),
         createStatusBarItem: (id, alignment, priority) => {
-            const item = { id, alignment, priority, text: '', tooltip: '', command: undefined, show() {}, hide() {}, dispose() {} };
+            const item = { id, alignment, priority, text: '', tooltip: '', command: undefined,
+                show() { this.visible = true; }, hide() { this.visible = false; }, dispose() {} };
             statusBarItems.push(item);
             return item;
         }
@@ -62,6 +63,7 @@ const vscode = {
 const originalLoad = Module._load;
 let changeSourceOnDisk;
 let WorkbenchViews;
+let registerProjectCommands;
 let mirrorArtifacts;
 try {
     Module._load = function (request, parent, isMain) {
@@ -69,6 +71,7 @@ try {
     };
     ({ changeSourceOnDisk } = require('../out/src/sourceOperations'));
     ({ WorkbenchViews } = require('../out/src/workbenchViews'));
+    ({ registerProjectCommands } = require('../out/src/controllers/commandRegistry'));
     ({ mirrorArtifacts } = require('../out/src/outputMirror'));
 } finally {
     Module._load = originalLoad;
@@ -272,6 +275,29 @@ test('Utilities exposes compiler selection in place of the installation shortcut
     }
 });
 
+test('project commands never use a selected source file as the project path', async t => {
+    const handlers = new Map();
+    vscode.commands = { registerCommand: (id, handler) => handlers.set(id, handler) };
+    t.after(() => { delete vscode.commands; });
+    const seen = [];
+    registerProjectCommands({
+        context: { subscriptions: [], extension: { packageJSON: {} } },
+        selectedItem: () => ({ revision: 2, path: 'main.c', ref: '2:0:1', contextValue: 'sourceFile' }),
+        receive: (message, fromView = true) => seen.push({ ...message, fromView })
+    });
+    for (const action of ['useProject', 'exitProject', 'revealProjectFolder', 'restoreProject', 'openProject', 'openKeil']) {
+        await handlers.get(`keilUtility.${action}`)();
+        assert.deepEqual(seen.pop(), { action, value: undefined, fromView: false });
+    }
+    const useProject = handlers.get('keilUtility.useProject');
+    await useProject('Other.uvprojx');
+    assert.equal(seen.pop().value, 'Other.uvprojx');
+    await useProject({ revision: 2, path: 'Board.uvprojx', contextValue: 'project' });
+    assert.equal(seen.pop().value, 'Board.uvprojx');
+    await handlers.get('keilUtility.compileFile')();
+    assert.equal(seen.pop().value, '2:0:1');
+});
+
 test('the build status bar runs Build instead of opening the report', async t => {
     const { snapshot } = await sourceFixture(t);
     const target = snapshot.project.targets[0];
@@ -282,6 +308,72 @@ test('the build status bar runs Build instead of opening the report', async t =>
     views.update();
     const item = statusBarItems.filter(entry => entry.id === 'keilUtility.build').at(-1);
     assert.equal(item?.command, 'keilUtility.build');
+    state.report = { errors: 3, warnings: 7 };
+    views.update();
+    const counts = statusBarItems.findLast(entry => entry.id === 'keilUtility.diagnostics');
+    assert.match(counts?.text ?? '', /3.*7/);
+    assert.equal(counts.command.command, 'keilUtility.buildReport');
+    assert.deepEqual(counts.command.arguments, ['diagnostics']);
+    assert.doesNotMatch(item.text, /\$\(error\) 3/);
+    state.simpleMode = true;
+    views.update();
+    assert.deepEqual((await views.toolTree.getChildren()).map(row => row.command?.command), [
+        'keilUtility.targetSettings', 'keilUtility.flashDebug', 'keilUtility.buildReport', 'keilUtility.showEnvironment'
+    ]);
+    const targetStatus = statusBarItems.filter(entry => entry.id === 'keilUtility.target').at(-1);
+    const projectStatus = statusBarItems.findLast(entry => entry.id === 'keilUtility.project');
+    assert.equal(projectStatus?.visible, false);
+    state.projects.push(path.join(path.dirname(snapshot.project.path), 'Other Board.uvprojx'));
+    views.update();
+    assert.equal(projectStatus.visible, true);
+    assert.match(projectStatus.text, new RegExp(snapshot.project.name));
+    assert.equal(projectStatus.command, 'keilUtility.useProject');
+    assert.ok(projectStatus.tooltip.includes(snapshot.project.path));
+    assert.equal(targetStatus.command, 'keilUtility.selectTarget');
+    assert.match(targetStatus.text, new RegExp(target.name));
+    assert.match(targetStatus.tooltip, new RegExp(snapshot.project.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    state.snapshot = { ...snapshot, project: { ...snapshot.project, targets: [target] } };
+    views.update();
+    assert.equal(targetStatus.command, 'keilUtility.targetSettings');
+    state.trusted = false;
+    views.update();
+    assert.notEqual(targetStatus.command, 'keilUtility.targetSettings');
+    state.snapshot = state.target = undefined;
+    state.projects.shift();
+    views.update();
+    assert.equal(targetStatus.visible, false);
+    assert.equal(projectStatus.visible, true);
+    assert.equal(projectStatus.command, 'keilUtility.useProject');
+    assert.doesNotMatch(projectStatus.text, /Board/);
+    state.projects = [];
+    views.update();
+    assert.equal(projectStatus.visible, false);
+});
+
+test('the status bar can stop the current build once and never stops an unrelated operation', async t => {
+    const { snapshot } = await sourceFixture(t);
+    const state = { projects: [snapshot.project.path], snapshot, target: snapshot.project.targets[0], revision: 8,
+        busy: true, trusted: true, windows: true, buildKind: 'running', buildStatus: 'Building', buildControl: 'stop' };
+    const views = new WorkbenchViews(() => state, key => key);
+    t.after(() => views.dispose());
+    const item = statusBarItems.findLast(entry => entry.id === 'keilUtility.build');
+    views.update();
+    assert.equal(item.command.command, 'keilUtility.stop');
+    assert.deepEqual(item.command.arguments, [{ revision: 8 }]);
+    assert.match(item.text, /stop/i);
+    assert.equal(statusBarItems.findLast(entry => entry.id === 'keilUtility.target').command, undefined);
+    state.buildControl = 'stopping';
+    views.update();
+    assert.equal(item.command, undefined);
+    assert.match(item.text, /stopping/i);
+    state.buildControl = undefined;
+    state.buildKind = 'success';
+    views.update();
+    assert.equal(item.command, undefined, 'the flash phase of a combined build must not be stoppable here');
+    state.busy = false;
+    views.update();
+    assert.equal(item.command, 'keilUtility.build');
+    assert.doesNotMatch(item.text, /stop/i);
 });
 
 test('status-only updates preserve source tree handles until source or workspace context changes', async t => {

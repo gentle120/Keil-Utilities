@@ -5,33 +5,21 @@ import { flashToolInstallLabel } from '../shared/flash-tool-text.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { KuLitElement } from '../shared/ku-lit-element.js';
 import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
-import { panelText } from '../shared/panel-text.js';
+import { panelText, updatePanelText } from '../shared/panel-text.js';
 import { badge, emptyState } from '../shared/widgets.js';
-import { vscode } from '../shared/webview.js';
+import { PagePosition } from '../shared/page-position.js';
 
-type GroupId = 'overview' | 'keil' | 'compiler' | 'python' | 'debugger' | 'flash' | 'other';
+type GroupId = 'overview' | 'build' | 'debugger' | 'flash' | 'optional';
 
-const GROUP_ORDER: readonly GroupId[] = ['keil', 'compiler', 'python', 'debugger', 'flash', 'other'];
+const GROUP_ORDER: readonly GroupId[] = ['build', 'flash', 'debugger', 'optional'];
 
-/** Group by the diagnostic `kind` (host-provided); rows without a kind fall
- *  back to id inference so older payloads still land in a sensible group. */
 function groupOf(row: EnvironmentRow): GroupId {
-    switch (row.kind) {
-        case 'uv4': return 'keil';
-        case 'compiler': return 'compiler';
-        case 'python': return 'python';
-        case 'gdb': return 'debugger';
-        case 'openocd':
-        case 'jlink':
-        case 'pyocd': return 'flash';
-        default: break;
-    }
-    if (row.id === 'cortex-debug' || row.id.endsWith('-gdb')) return 'debugger';
-    if (row.id === 'pyocd' || row.id.endsWith('-server')) return 'flash';
-    if (row.id === 'uv4') return 'keil';
-    if (row.id === 'compiler') return 'compiler';
-    if (row.id === 'python') return 'python';
-    return 'other';
+    const kind = row.kind ?? row.id;
+    if (kind === 'uv4' || kind === 'compiler') return 'build';
+    if (row.id.startsWith('flash-')) return 'flash';
+    if (kind === 'gdb' || row.id === 'cortex-debug' || /-(gdb|server)$/.test(row.id)) return 'debugger';
+    if (['openocd', 'jlink', 'pyocd'].includes(kind)) return 'flash';
+    return 'optional';
 }
 
 @customElement('ku-environment-app')
@@ -42,15 +30,17 @@ export class EnvironmentApp extends KuLitElement {
     @state() private group: GroupId = 'overview';
 
     private handshake?: ReadyHandshake;
+    private readonly position = new PagePosition(this);
 
     constructor() {
         super();
-        const saved = vscode.getState() as { group?: GroupId } | undefined;
-        if (saved?.group && (saved.group === 'overview' || GROUP_ORDER.includes(saved.group))) this.group = saved.group;
+        const group = this.position.initial as GroupId;
+        if (GROUP_ORDER.includes(group)) this.group = group;
     }
 
     override connectedCallback(): void {
         super.connectedCallback();
+        this.position.connect();
         window.addEventListener('message', this.onMessage);
         this.handshake = readyHandshake({
             post: message => this.post(message),
@@ -60,18 +50,21 @@ export class EnvironmentApp extends KuLitElement {
 
     override disconnectedCallback(): void {
         super.disconnectedCallback();
+        this.position.disconnect();
         window.removeEventListener('message', this.onMessage);
         this.handshake?.cancel();
     }
 
     private onMessage = (event: MessageEvent): void => {
         const message = event.data as EnvironmentToWebview | undefined;
-        if (message?.type !== 'data') return;
+        if (message?.type !== 'data' || !message.data) return;
         this.handshake?.cancel();
+        if (message.messages) updatePanelText(message.data.language, message.messages);
+        const first = !this.view?.rows.length;
         this.view = message.data;
         if (this.group !== 'overview' && !this.view?.checking && !this.view?.rows?.some(row => groupOf(row) === this.group)) {
             this.selectGroup('overview');
-        }
+        } else if (first && this.view.rows.length) this.position.select(this.group);
         this.loaded = true;
         this.initError = undefined;
     };
@@ -81,12 +74,7 @@ export class EnvironmentApp extends KuLitElement {
         if (group !== 'overview' && !GROUP_ORDER.includes(group)) return;
         if (this.group === group) return;
         this.group = group;
-        vscode.setState({ group });
-    }
-
-    private rows(): EnvironmentRow[] {
-        const rows = this.view?.rows ?? [];
-        return this.group === 'overview' ? rows : rows.filter(row => groupOf(row) === this.group);
+        this.position.select(group);
     }
 
     private renderRow(row: EnvironmentRow): TemplateResult {
@@ -101,7 +89,7 @@ export class EnvironmentApp extends KuLitElement {
                         <span class="ku-env-label">${row.label}</span>
                         ${badge(panelText(row.status), tone)}
                     </div>
-                    ${detail ? html`<div class="ku-env-detail">${detail}</div>` : nothing}
+                    ${detail ? html`<div class="ku-env-detail" title=${detail}>${detail}</div>` : nothing}
                     ${row.source ? html`<div class="ku-env-source">${row.source}</div>` : nothing}
                 </div>
                 <div class="ku-env-actions">
@@ -113,6 +101,10 @@ export class EnvironmentApp extends KuLitElement {
                         </button>
                     ` : nothing}
                     ${row.path ? html`
+                        <button type="button" class="ku-button ku-button-small" title=${panelText('copyPath')}
+                            aria-label=${panelText('copyPath')} @click=${() => this.postCommand('copy', { path: row.path })}>
+                            <span class="codicon codicon-copy" aria-hidden="true"></span>
+                        </button>
                         <button type="button" class="ku-button ku-button-small"
                             @click=${() => this.postCommand('open', { path: row.path })}>
                             <span class="codicon codicon-folder-opened" aria-hidden="true"></span> ${panelText('locate')}
@@ -131,7 +123,8 @@ export class EnvironmentApp extends KuLitElement {
 
     override render(): TemplateResult {
         const rows = this.view?.rows ?? [];
-        const ready = rows.filter(row => row.status === 'ready').length;
+        const required = rows.filter(row => groupOf(row) === 'build');
+        const ready = required.filter(row => row.status === 'ready').length;
         const groups = GROUP_ORDER.filter(group => rows.some(row => groupOf(row) === group));
         const activeGroup = this.group !== 'overview' && groups.includes(this.group) ? this.group : 'overview';
         const pages: NavItem[] = [
@@ -145,12 +138,12 @@ export class EnvironmentApp extends KuLitElement {
                 };
             })
         ];
-        const visible = this.rows();
+        const visible = groups.filter(id => activeGroup === 'overview' || id === activeGroup);
         const header = pageHeader({
             title: panelText('title'),
-            subtitle: panelText('subtitle'),
-            status: rows.length
-                ? { label: panelText('count', ready, rows.length), tone: ready === rows.length ? 'ok' : 'warn' }
+            subtitle: this.view?.identity,
+            status: required.length
+                ? { label: panelText('count', ready, required.length), tone: ready === required.length ? 'ok' : 'warn' }
                 : undefined,
             actions: html`
                 <button type="button" class="ku-button" id="ku-env-recheck" @click=${() => this.postCommand('refresh')}>
@@ -161,12 +154,11 @@ export class EnvironmentApp extends KuLitElement {
         const body = !rows.length
             ? emptyState(this.initError ?? (this.loaded && !this.view?.checking ? panelText('empty') : panelText('loading')))
             : visible.length
-                ? html`
-                    <section class="ku-env-card">
-                        <h2 class="ku-env-card-title">${panelText(this.group === 'overview' ? 'group-overview' : `group-${this.group}`)}</h2>
-                        <div class="ku-env-list">${visible.map(row => this.renderRow(row))}</div>
-                    </section>
-                `
+                ? html`${visible.map(group => html`
+                    <section class="ku-env-card ku-workbench-section">
+                        <h2 class="ku-workbench-section-title">${panelText(`group-${group}`)}</h2>
+                        <div class="ku-env-list">${rows.filter(row => groupOf(row) === group).map(row => this.renderRow(row))}</div>
+                    </section>`)}`
                 : emptyState(panelText('empty'));
         return html`
             <ku-app-shell inline workbench .content=${html`

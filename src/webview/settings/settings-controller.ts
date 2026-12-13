@@ -22,6 +22,15 @@ export interface MemoryGroup {
     fields: SettingsField[];
 }
 
+export function memoryCapacity(raw: NativeValue): string {
+    if (typeof raw !== 'string' || !/^(?:0x[\da-f]+|\d+)$/i.test(raw.trim())) return '';
+    const bytes = Number(raw);
+    if (!bytes || bytes > 0xffffffff) return '';
+    if (bytes % 1048576 === 0) return `${bytes / 1048576} MiB`;
+    if (bytes % 1024 === 0) return `${bytes / 1024} KiB`;
+    return `${bytes} B`;
+}
+
 export interface SettingsData {
     type: 'settings';
     language: string;
@@ -31,10 +40,12 @@ export interface SettingsData {
     name: string;
     device?: string;
     toolchain?: string;
+    compilerVersion?: string;
+    hasCpp?: boolean;
     product?: string;
     compiler?: { includePath: string; define: string; undefine: string; misc: string };
     output?: { directory: string; name: string; hex: boolean };
-    native?: { paths: SettingsField[]; memory: MemoryGroup[]; commands: SettingsField[] };
+    native?: { paths: SettingsField[]; memory: MemoryGroup[]; commands: SettingsField[]; compiler?: SettingsField[] };
     resetDraft?: boolean;
 }
 
@@ -49,8 +60,35 @@ export interface ValidationIssue {
     message: string;
 }
 
+interface ValidationCache {
+    issues: ValidationIssue[];
+    byName: Map<string, string>;
+}
+
 export type ProjectState = 'current' | 'changed' | 'unavailable';
 export type SettingsTab = 'overview' | 'compiler' | 'paths' | 'memory' | 'output';
+export const tabLabels: Record<SettingsTab, string> = {
+    overview: 'overview', compiler: 'compilerOptions', paths: 'pathSettings', memory: 'memorySettings', output: 'outputOptions'
+};
+const fieldLabels: Record<string, string> = {
+    includePath: 'includePath', define: 'defines', undefine: 'undefines', misc: 'compilerArguments',
+    directory: 'outputDirectory', name: 'outputName', hex: 'hex'
+};
+const searchTerms: Record<string, string> = {
+    compilerOptimization: 'optimization optimize', compilerWarnings: 'warnings -Wall -Wextra',
+    compilerWarningsAsErrors: '-Werror', compilerLanguageC: 'C standard', compilerLanguageCpp: 'C++ standard',
+    compilerMicroLib: 'MicroLIB __MICROLIB 微库', defines: 'define -D', undefines: 'undefine -U',
+    compilerArguments: 'MiscControls', scatterFile: '.sct', includePath: 'include -I',
+    memoryStart: 'start address 起始地址', memorySize: 'size 容量', memoryEnabled: 'enabled',
+    generateMap: 'map', libraryPath: 'library', outputDirectory: 'OutputDirectory', outputName: 'OutputName'
+};
+
+export interface SettingMatch {
+    id: string;
+    tab: SettingsTab;
+    label: string;
+    value: string;
+}
 
 interface Pending {
     action: 'save' | 'reload';
@@ -58,7 +96,15 @@ interface Pending {
     draftKey?: string;
     dirty?: boolean;
     values?: Record<string, NativeValue>;
+    undo?: boolean;
 }
+
+export interface SavedChange {
+    savedAt: number;
+    fields: { id: string; before: NativeValue; after: NativeValue }[];
+}
+
+export type CompilerPreset = 'debug' | 'speed' | 'size';
 
 const autoSaveDelay = 200;
 const maxAutoSaveRetries = 20;
@@ -86,6 +132,23 @@ const MAX_DRAFTS = 24;
 const MAX_DRAFT_FIELD_CHARS = 65536;
 
 export const pathLines = (value: string): string[] => value.split(/[\r\n;]+/).map(part => part.trim()).filter(Boolean);
+
+function pathKey(path: string): string {
+    const value = path.replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').toLowerCase();
+    return normalizeProjectPath(value);
+}
+
+function savedValues(data: SettingsData): Record<string, NativeValue> {
+    const native = data.native;
+    const fields = [...native?.compiler ?? [], ...native?.paths ?? [], ...native?.commands ?? [],
+        ...native?.memory.flatMap(group => group.fields) ?? []];
+    return {
+        ...(data.compiler && { includePath: data.compiler.includePath, define: data.compiler.define,
+            undefine: data.compiler.undefine, misc: data.compiler.misc ?? '' }),
+        ...(data.output && { directory: data.output.directory, name: data.output.name, hex: data.output.hex }),
+        ...Object.fromEntries(fields.map(field => [field.id, field.value]))
+    };
+}
 
 /* ------------------------------------------------------- define helpers */
 /* Ported from media/settings-text.js (quote/paren-aware comma splitting). */
@@ -168,12 +231,19 @@ export class SettingsController {
     previews: Record<string, PathPreviewEntry[]> = {};
     focusRequest?: FocusRequest;
     activeTab: SettingsTab = 'overview';
+    enabledRegionsOnly = false;
+    favorites: string[] = [];
+    history: SavedChange[] = [];
+    macroFilter = '';
+    private scroll: Partial<Record<SettingsTab, number>> = {};
+    private saved: Record<string, NativeValue> = {};
 
     private previewRevision = 0;
     private previewTimer?: ReturnType<typeof setTimeout>;
     private saveTimer?: ReturnType<typeof setTimeout>;
     private saveRetries = 0;
     private readonly draftReview = new Map<string, NativeValue | undefined>();
+    private validationCache?: ValidationCache;
     private previewKeys = new Map<string, string>();
     private draftReportedDirty: boolean | undefined = false;
     private readonly storage: Storage;
@@ -188,6 +258,108 @@ export class SettingsController {
 
     get text(): Record<string, string> {
         return this.settings?.text ?? {};
+    }
+
+    private localKey(kind: 'view' | 'history'): string {
+        const scope = JSON.stringify([this.draftIdentity(), this.settings?.toolchain]);
+        return `keilUtility.targetSettings.${kind}.v1.${encodeURIComponent(scope)}`;
+    }
+
+    private restoreView(): void {
+        this.favorites = [];
+        this.history = [];
+        this.macroFilter = '';
+        this.scroll = {};
+        this.enabledRegionsOnly = false;
+        try {
+            const raw = this.storage.getItem(this.localKey('view'));
+            const view = raw && raw.length <= MAX_DRAFT_CHARS ? JSON.parse(raw) : undefined;
+            if (this.visibleTabs().includes(view?.tab)) this.activeTab = view.tab;
+            if (Array.isArray(view?.favorites)) this.favorites = view.favorites.filter((id: unknown) =>
+                typeof id === 'string' && Object.hasOwn(this.values, id));
+            this.enabledRegionsOnly = view?.enabled === true;
+            this.macroFilter = typeof view?.macroFilter === 'string' ? view.macroFilter : '';
+            for (const tab of this.visibleTabs()) {
+                const top = view?.scroll?.[tab];
+                if (Number.isFinite(top) && top >= 0) this.scroll[tab] = top;
+            }
+        } catch { /* A corrupt preference must not prevent opening the editor. */ }
+        try {
+            const raw = this.storage.getItem(this.localKey('history'));
+            const entries = raw && raw.length <= MAX_DRAFT_CHARS ? JSON.parse(raw) : [];
+            if (Array.isArray(entries)) this.history = entries.slice(0, 20).filter((entry: SavedChange) =>
+                Number.isFinite(entry?.savedAt) && Array.isArray(entry.fields) && entry.fields.length &&
+                entry.fields.every(field => typeof field?.id === 'string' && Object.hasOwn(this.saved, field.id)
+                    && typeof field.before === typeof this.saved[field.id] && typeof field.after === typeof field.before));
+        } catch { /* History is optional when storage is unavailable. */ }
+    }
+
+    private persistView(): void {
+        try {
+            this.storage.setItem(this.localKey('view'), JSON.stringify({
+                tab: this.activeTab, enabled: this.enabledRegionsOnly, favorites: this.favorites,
+                scroll: this.scroll, macroFilter: this.macroFilter
+            }));
+        } catch { /* Keep in-memory preferences in restricted webviews. */ }
+    }
+
+    rememberScroll(tab: SettingsTab, top: number): void {
+        if (this.scrollFor(tab) === top) return;
+        this.scroll[tab] = top;
+        this.persistView();
+    }
+
+    scrollFor(tab: SettingsTab): number { return this.scroll[tab] ?? 0; }
+
+    toggleFavorite(id: string): void {
+        if (!Object.hasOwn(this.values, id)) return;
+        this.favorites = this.favorites.includes(id) ? this.favorites.filter(item => item !== id) : [...this.favorites, id];
+        this.persistView();
+        this.onChange();
+    }
+
+    fieldLabel(id: string): string {
+        const field = this.nativeFields.get(id);
+        const key = field?.label ?? fieldLabels[id] ?? id;
+        return [field?.region, this.text[key] ?? key].filter(Boolean).join(' · ');
+    }
+
+    private recordChange(next: SettingsData): void {
+        if (this.draftIdentity(next) !== this.draftIdentity() || next.toolchain !== this.settings?.toolchain) return;
+        const current = savedValues(next);
+        const fields = Object.entries(this.saved).flatMap(([id, before]) =>
+            typeof current[id] === typeof before && current[id] !== before ? [{ id, before, after: current[id] }] : []);
+        if (!fields.length) return;
+        this.history = [{ savedAt: Date.now(), fields }, ...this.history].slice(0, 20);
+        while (JSON.stringify(this.history).length > MAX_DRAFT_CHARS) this.history.pop();
+        try {
+            this.storage.setItem(this.localKey('history'), JSON.stringify(this.history));
+        } catch { /* Saved changes still remain available until the editor closes. */ }
+    }
+
+    canUndo(change: SavedChange): boolean {
+        return !this.pending && !this.dirtyCount && this.projectState === 'current' && this.history.includes(change) &&
+            change.fields.every(({ id, before, after }) => {
+                const choices = this.nativeFields.get(id)?.choices;
+                return this.saved[id] === after && (!choices || choices.some(choice => choice.value === before));
+            });
+    }
+
+    undo(change: SavedChange): boolean {
+        if (!this.settings || !this.canUndo(change)) return false;
+        // Keep the form untouched until the host's normal snapshot-checked write succeeds.
+        const { compiler, output } = this.valuesForSave();
+        const native: Record<string, NativeValue> = {};
+        for (const { id, before } of change.fields) {
+            if (this.nativeFields.has(id)) native[id] = before;
+            else if (compiler && Object.hasOwn(compiler, id)) (compiler as Record<string, NativeValue>)[id] = before;
+            else if (output && Object.hasOwn(output, id)) (output as Record<string, NativeValue>)[id] = before;
+            else return false;
+        }
+        this.pending = { action: 'save', undo: true, draftKey: this.draftKey(), values: { ...this.values } };
+        this.post({ action: 'save', compiler, output, ...(Object.keys(native).length && { native }) });
+        this.onChange();
+        return true;
     }
 
     /* ----------------------------------------------------------- drafts */
@@ -347,6 +519,8 @@ export class SettingsController {
     /* --------------------------------------------------------- lifecycle */
 
     load(data: SettingsData, subsequentEdits?: Record<string, NativeValue>): void {
+        this.validationCache = undefined;
+        const switched = this.draftIdentity(data) !== this.draftIdentity() || data.toolchain !== this.settings?.toolchain;
         const key = this.draftKey(this.draftIdentity(data));
         const discardDraft = data.resetDraft === true ||
             (this.pending?.action === 'reload' && this.pending.draftKey === key);
@@ -357,6 +531,7 @@ export class SettingsController {
         this.previewRevision++;
         this.previews = {};
         this.nativeFields.clear();
+        for (const field of data.native?.compiler ?? []) this.nativeFields.set(field.id, { ...field });
         for (const field of data.native?.paths ?? []) this.nativeFields.set(field.id, { ...field });
         for (const group of data.native?.memory ?? []) {
             for (const field of group.fields) {
@@ -366,6 +541,8 @@ export class SettingsController {
         for (const field of data.native?.commands ?? []) this.nativeFields.set(field.id, { ...field });
         this.baseline = this.buildValues();
         this.values = { ...this.baseline };
+        this.saved = savedValues(data);
+        if (switched) this.restoreView();
         this.draftReview.clear();
         const restored = !discardDraft && this.restoreDraft();
         for (const [name, value] of Object.entries(subsequentEdits ?? {})) {
@@ -384,7 +561,7 @@ export class SettingsController {
         const data = this.settings;
         if (!data) return [];
         const tabs: SettingsTab[] = ['overview'];
-        if (data.compiler) tabs.push('compiler');
+        if (data.compiler || data.native?.compiler?.length) tabs.push('compiler');
         if (this.pathGroupVisible('search-paths') || this.pathGroupVisible('linker-paths')) tabs.push('paths');
         if (data.native?.memory.length) tabs.push('memory');
         if (data.output) tabs.push('output');
@@ -403,12 +580,74 @@ export class SettingsController {
         return (data.native?.paths ?? []).some(field => PATH_GROUPS[field.id] === group);
     }
 
+    get compilerFields(): SettingsField[] {
+        return this.settings?.native?.compiler ?? [];
+    }
+
+    fieldDisplay(field: SettingsField, value = this.values[field.id]): string {
+        if (typeof value === 'boolean') return this.text[value ? 'yes' : 'no'];
+        const label = field.choices?.find(choice => choice.value === value)?.label;
+        if (label && field.label === 'compilerPriority') {
+            const priority = value === '0' ? this.text.compilerCodeSize : this.text.compilerCodeSpeed;
+            return `${priority} (${label})`;
+        }
+        if (label) return this.text[label] ?? label;
+        if (!value) return this.text.compilerNotSet;
+        if (field.id === 'AC6-Optim' && value === '8') return '-Omax';
+        return this.text.compilerUnknownValue.replace('{0}', () => value);
+    }
+
+    findSettings(query: string): SettingMatch[] {
+        const words = query.toLowerCase().trim().split(/\s+/);
+        if (!words[0]) return [];
+        const tabs = this.visibleTabs();
+        const matches: (SettingMatch & { rank: number })[] = [];
+        for (const [id, raw] of Object.entries(this.values)) {
+            const tab = this.tabOfField(id);
+            if (!tabs.includes(tab)) continue;
+            const field = this.nativeFields.get(id);
+            const key = field?.label ?? fieldLabels[id];
+            const label = this.fieldLabel(id);
+            const value = field && (field.choices || field.kind === 'boolean') ? this.fieldDisplay(field)
+                : typeof raw === 'boolean' ? this.text[raw ? 'yes' : 'no'] : raw;
+            const names = `${label} ${id} ${searchTerms[key] ?? ''}`.toLowerCase();
+            const options = field?.choices?.map(item => this.text[item.label] ?? item.label).join(' ') ?? '';
+            const all = `${names} ${this.text[tabLabels[tab]]} ${value} ${options}`.toLowerCase();
+            if (!words.every(word => all.includes(word))) continue;
+            const rank = words.every(word => names.includes(word)) ? 0 : 1;
+            matches.push({ id, tab, label, value, rank });
+        }
+        return matches.sort((a, b) => a.rank - b.rank).slice(0, 40);
+    }
+
+    revealField(id: string): void {
+        if (!Object.hasOwn(this.values, id)) return;
+        const section = this.tabOfField(id);
+        if (!this.visibleTabs().includes(section)) return;
+        if (section === 'memory' && this.nativeFields.get(id)?.region) this.enabledRegionsOnly = false;
+        this.activeTab = section;
+        this.persistView();
+        this.focusRequest = { section, field: id };
+        this.onChange();
+    }
+
     fieldsForGroup(group: string): SettingsField[] {
         return (this.settings?.native?.paths ?? []).filter(field => (PATH_GROUPS[field.id] ?? 'linker-paths') === group);
     }
 
     memoryRegions(): MemoryGroup[] {
         return (this.settings?.native?.memory ?? []).filter(group => group.name);
+    }
+
+    regionEnabled(group: MemoryGroup): boolean {
+        const enabled = group.fields.find(field => field.label === 'memoryEnabled');
+        return !enabled || this.values[enabled.id] === true;
+    }
+
+    setRegionFilter(checked: boolean): void {
+        this.enabledRegionsOnly = checked;
+        this.persistView();
+        this.onChange();
     }
 
     memoryOptions(): SettingsField[] {
@@ -422,7 +661,8 @@ export class SettingsController {
     }
 
     memorySections(): { section: string; regions: MemoryGroup[] }[] {
-        const regions = this.memoryRegions();
+        const regions = this.memoryRegions().filter(region => !this.enabledRegionsOnly || this.regionEnabled(region)
+            || region.fields.some(field => this.isModified(field.id) && this.issueFor(field.id)));
         return MEMORY_SECTIONS
             .map(section => ({ section, regions: regions.filter(region => region.section === section) }))
             .filter(entry => entry.regions.length);
@@ -450,7 +690,14 @@ export class SettingsController {
 
     /* -------------------------------------------------------- validation */
 
-    validate(): ValidationIssue[] {
+    private validationResults(): ValidationCache {
+        if (this.validationCache) return this.validationCache;
+        const issues = this.computeValidationIssues();
+        this.validationCache = { issues, byName: new Map(issues.map(issue => [issue.name, issue.message])) };
+        return this.validationCache;
+    }
+
+    private computeValidationIssues(): ValidationIssue[] {
         const issues: ValidationIssue[] = [];
         for (const name of [...COMPILER_NAMES, ...OUTPUT_NAMES]) {
             const value = this.values[name];
@@ -472,7 +719,7 @@ export class SettingsController {
                 reason = this.text.nativeAddressInvalid;
             } else if (typeof value === 'string' && field.choices &&
                 !field.choices.some(choice => choice.value === value.trim())) {
-                const choices = field.choices.map(choice => choice.label).join(', ');
+                const choices = field.choices.map(choice => this.text[choice.label] ?? choice.label).join(', ');
                 reason = `${this.text.nativeOptionInvalid}${choices ? ` (${choices})` : ''}`;
             } else if (typeof value === 'string' && (field.kind === 'paths'
                 ? pathLines(value).some(path =>
@@ -493,8 +740,14 @@ export class SettingsController {
         return issues;
     }
 
+    validate(): ValidationIssue[] {
+        // Preserve the public API's ability to mutate its result without corrupting
+        // the cached form state used by per-control error lookups.
+        return this.validationResults().issues.slice();
+    }
+
     issueFor(name: string): string | undefined {
-        return this.validate().find(issue => issue.name === name)?.message;
+        return this.validationResults().byName.get(name);
     }
 
     /* ------------------------------------------------------ derived state */
@@ -553,6 +806,88 @@ export class SettingsController {
 
     /* ----------------------------------------------------------- editing */
 
+    presetValues(preset: CompilerPreset): Record<string, string> {
+        const tool = this.settings?.toolchain;
+        if (!tool || !['AC5', 'AC6', 'C51', 'C251'].includes(tool)) return {};
+        const arm = tool === 'AC5' || tool === 'AC6';
+        const level = preset === 'debug' ? (arm ? '1' : '0') :
+            !arm ? '9' : preset === 'size' && tool === 'AC6' ? '7' : '4';
+        const result: Record<string, string> = {};
+        for (const field of this.compilerFields) {
+            if (!field.id.startsWith(`${tool}-`)) continue;
+            const value = field.label === 'compilerOptimization' ? level :
+                field.label === 'compilerPriority' && preset !== 'debug' ? (preset === 'speed' ? '1' : '0') : undefined;
+            if (value && field.choices?.some(choice => choice.value === value)) result[field.id] = value;
+        }
+        return result;
+    }
+
+    applyPreset(preset: CompilerPreset): void {
+        for (const [id, value] of Object.entries(this.presetValues(preset))) this.setValue(id, value);
+    }
+
+    pathRows(id: string) {
+        const seen = new Set<string>();
+        return pathLines(String(this.values[id] ?? '')).map((path, index) => {
+            const key = pathKey(path);
+            const duplicate = seen.has(key);
+            seen.add(key);
+            return { path, index, duplicate, preview: this.previews[id]?.[index] };
+        });
+    }
+
+    movePath(id: string, source: number, destination: number): void {
+        const paths = pathLines(String(this.values[id] ?? ''));
+        if (!paths[source] || !paths[destination] || source === destination) return;
+        paths.splice(destination, 0, ...paths.splice(source, 1));
+        this.setValue(id, paths.join('\n'));
+    }
+
+    removePath(id: string, index: number): void {
+        const paths = pathLines(String(this.values[id] ?? ''));
+        if (!paths[index]) return;
+        paths.splice(index, 1);
+        this.setValue(id, paths.join('\n'));
+    }
+
+    setMacroFilter(query: string): void {
+        this.macroFilter = query;
+        this.persistView();
+        this.onChange();
+    }
+
+    private definitions(): string[] {
+        return String(this.values.define ?? '').split(/\r?\n/).flatMap(splitDefines);
+    }
+
+    macroRows() {
+        const query = this.macroFilter.trim().toLowerCase();
+        return this.definitions().flatMap((line, index) => {
+            if (!line.toLowerCase().includes(query)) return [];
+            const equals = line.indexOf('=');
+            return [{ index, name: equals < 0 ? line : line.slice(0, equals), value: equals < 0 ? '' : line.slice(equals + 1) }];
+        });
+    }
+
+    addMacros(text: string): void {
+        const lines = text.split(/\r?\n/).flatMap(splitDefines);
+        if (lines.length) this.setValue('define', [...this.definitions(), ...lines].join('\n'));
+    }
+
+    updateMacro(index: number, name: string, value: string): void {
+        const lines = this.definitions();
+        if (!lines[index] || !name.trim()) return;
+        lines[index] = name.trim() + (value ? `=${value}` : '');
+        this.setValue('define', lines.join('\n'));
+    }
+
+    removeMacro(index: number): void {
+        const lines = this.definitions();
+        if (!lines[index]) return;
+        lines.splice(index, 1);
+        this.setValue('define', lines.join('\n'));
+    }
+
     setValue(name: string, value: NativeValue): void {
         if (value === this.values[name]) return;
         this.draftReview.delete(name);
@@ -580,6 +915,7 @@ export class SettingsController {
 
     /** Recompute derived state, persist the draft and schedule path previews. */
     private edited(autoSave = true): void {
+        this.validationCache = undefined;
         if (this.projectState === 'current') this.result = undefined;
         this.refreshPathPreviews();
         // A changed project must stay editable.  Reloading automatically here
@@ -685,7 +1021,10 @@ export class SettingsController {
     }
 
     tabOfField(name: string): SettingsTab {
+        if (name === 'includePath') return 'paths';
+        if (PATH_GROUPS[name] === 'output-paths') return 'output';
         if (COMPILER_NAMES.includes(name as typeof COMPILER_NAMES[number])) return 'compiler';
+        if (this.compilerFields.some(field => field.id === name)) return 'compiler';
         if (OUTPUT_NAMES.includes(name as typeof OUTPUT_NAMES[number])) return 'output';
         const field = this.nativeFields.get(name);
         if (field && (this.settings?.native?.memory ?? []).some(group => group.fields.some(candidate => candidate.id === name))) return 'memory';
@@ -705,6 +1044,10 @@ export class SettingsController {
         const field = this.nativeFields.get(name);
         const list = name === 'includePath' ? !!this.settings?.compiler : field?.kind === 'paths';
         this.post({ action: 'browse', field: name, ...(list && { includePaths: String(this.values[name] ?? '') }) });
+    }
+
+    pathAction(action: 'copyPath' | 'revealPath', field: string, index: number): void {
+        this.post({ action, field, index, revision: this.previewRevision });
     }
 
     /* -------------------------------------------------- host messages */
@@ -761,6 +1104,7 @@ export class SettingsController {
         if (data.success) {
             if (this.pending?.action !== 'save') return;
             const { focusId, draftKey: savedDraftKey, values: written } = this.pending;
+            this.recordChange(data.settings as SettingsData);
             const subsequentEdits = Object.fromEntries(Object.entries(this.values).filter(([key, value]) => value !== written?.[key]));
             this.clearDraft(savedDraftKey);
             // Publish the rebased state even if the edits made during the save netted to zero.
@@ -768,7 +1112,7 @@ export class SettingsController {
             this.load({ ...(data.settings as SettingsData), resetDraft: true }, subsequentEdits);
             if (focusId && this.activeTab === this.tabOfField(focusId)) this.focusRequest = { section: this.activeTab, field: focusId };
         } else {
-            const retry = this.pending?.action === 'save' && data.retry === true;
+            const retry = this.pending?.action === 'save' && !this.pending.undo && data.retry === true;
             if (data.conflict && this.projectState !== 'unavailable') this.projectState = 'changed';
             if (data.unavailable) this.projectState = 'unavailable';
             this.pending = undefined;
@@ -785,16 +1129,22 @@ export class SettingsController {
     }
 
     private handlePicked(data: Record<string, unknown>): void {
-        if (!this.settings || this.pending?.action === 'reload' || this.projectState === 'unavailable' || typeof data.value !== 'string') return;
+        if (!this.settings || this.pending?.action === 'reload' || this.projectState === 'unavailable') return;
         const name = String(data.field ?? '');
         const kind = this.nativeFields.get(name)?.kind;
         if ((name === 'includePath' && this.settings.compiler) || kind === 'paths') {
-            const paths = pathLines(String(this.values[name] ?? ''));
-            if (paths.includes(data.value)) return;
             const current = String(this.values[name] ?? '');
-            this.values[name] = current && !current.endsWith('\n') ? `${current}\n${data.value}` : current + data.value;
+            const paths = new Set(pathLines(current).map(pathKey));
+            const additions: string[] = [];
+            for (const path of Array.isArray(data.values) ? data.values : [data.value]) {
+                if (typeof path !== 'string' || !path.trim() || paths.has(pathKey(path))) continue;
+                paths.add(pathKey(path));
+                additions.push(path);
+            }
+            if (!additions.length) return;
+            this.values[name] = [current.replace(/\n+$/, ''), ...additions].filter(Boolean).join('\n');
         } else if ((name === 'directory' && this.settings.output) || kind === 'directory' || kind === 'file') {
-            if (this.values[name] === data.value) return;
+            if (typeof data.value !== 'string' || this.values[name] === data.value) return;
             this.values[name] = data.value;
         } else {
             return;
@@ -808,6 +1158,7 @@ export class SettingsController {
     selectTab(tab: SettingsTab): void {
         if (!this.visibleTabs().includes(tab) || this.activeTab === tab) return;
         this.activeTab = tab;
+        this.persistView();
         this.onChange();
     }
 

@@ -367,7 +367,7 @@ test('managed OpenOCD launch verifies the complete ELF before halting at reset',
     assert.deepEqual([openCheck, reset, write, verify, halt, failed, clear], [
         'if {[catch {if {![file exists $ku_debug_image]} {error {Cannot open the debug ELF}}',
         'reset init', 'flash write_image erase $ku_debug_image 0 elf', 'verify_image $ku_debug_image 0 elf',
-        'reset halt} ku_debug_error]} {echo [format {Keil Utility: OpenOCD debug preparation failed: %s} $ku_debug_error]',
+        'reset halt} ku_debug_error]} {echo [format {Keil Utilities: OpenOCD debug preparation failed: %s} $ku_debug_error]',
         'shutdown error}', 'unset ku_debug_image'
     ]);
     const legacyTarget = encodeURIComponent(JSON.stringify([
@@ -390,7 +390,7 @@ test('managed OpenOCD launch verifies the complete ELF before halting at reset',
     assert(f.calls.messages.includes('debugInvalidElf'));
 });
 
-test('editor configuration reuses Keil Utility tool paths without running the tools', async t => {
+test('editor configuration reuses Keil Utilities tool paths without running the tools', async t => {
     const f = await editorFixture(t);
     const openocd = path.join(f.directory, 'OpenOCD bin', 'openocd.exe');
     const windows = process.platform === 'win32';

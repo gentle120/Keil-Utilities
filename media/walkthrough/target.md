@@ -1,3 +1,3 @@
 ## Pick a target
 
-Use the target picker in the status bar or the Keil Utility sidebar to switch between targets in the same project. The target settings page edits the native Keil options.
+Click the project name in the status bar to switch projects. Click the target name to switch targets or, for a single target in a trusted workspace, open Target Options. You can search the target list by device or compiler.

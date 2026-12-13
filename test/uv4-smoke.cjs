@@ -161,7 +161,7 @@ async function main() {
     assert.equal(process.platform, 'win32', 'µVision requires Windows.');
     const keilRoot = process.env.KEIL_TEST_ROOT || 'D:\\Keil_v5';
     const executable = path.join(keilRoot, 'UV4', 'UV4.exe');
-    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'Keil Utility Build '));
+    const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'Keil Utilities Build '));
     try {
         const examples = [
             ['C51', 'HELLO', 'Hello.uvproj', ['HELLO.C']],

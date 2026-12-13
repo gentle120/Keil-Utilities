@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { isAbsolute } from 'node:path';
 import type { EnvironmentDiagnostic } from './environmentDiagnostics';
-import type { EnvironmentRow, EnvironmentView, InstallableFlashBackend } from './report/protocol';
+import type { EnvironmentRow, EnvironmentToWebview, EnvironmentView, InstallableFlashBackend } from './report/protocol';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
@@ -29,10 +29,15 @@ interface EnvironmentPanelState {
     staleKey?: string;
 }
 
+function environmentTitle(language: string): string {
+    return language.toLowerCase().startsWith('zh') ? 'Keil Utilities：环境与工具' : 'Keil Utilities: Environment & Tools';
+}
+
 export class EnvironmentPanel {
     static readonly viewType = 'keilUtility.environment';
     private panel?: vscode.WebviewPanel;
     private ready = false;
+    private renderedLanguage?: string;
     private lastPost?: string;
     private lastAutomaticKey?: string;
     private automaticCheck?: Promise<void>;
@@ -50,8 +55,8 @@ export class EnvironmentPanel {
             this.refresh();
             return;
         }
-        const zh = vscode.env.language.toLowerCase().startsWith('zh');
-        const title = zh ? 'Keil Utility：环境与工具' : 'Keil Utility: Environment & Tools';
+        const language = this.provider().data.language ?? vscode.env.language;
+        const title = environmentTitle(language);
         const panel = this.panel = vscode.window.createWebviewPanel(
             EnvironmentPanel.viewType, title, vscode.ViewColumn.Active,
             {
@@ -64,19 +69,23 @@ export class EnvironmentPanel {
             script: this.uri(panel.webview, 'environment/index.js').toString(),
             styles: [this.uri(panel.webview, 'environment/index.css').toString()],
             codicon: this.uri(panel.webview, 'assets/codicon.css').toString(),
-            messages: webviewMessages('environment', vscode.env.language),
-            language: vscode.env.language,
+            messages: webviewMessages('environment', language),
+            language,
             title,
             bodyClass: 'ku-environment'
         });
         panel.webview.onDidReceiveMessage(async (message: unknown) => {
+            if (this.panel !== panel) return;
             const type = (message as { type?: string })?.type;
             if (type === 'ready') {
+                this.renderedLanguage = language;
                 this.ready = true;
                 this.lastPost = undefined;
                 this.refresh();
                 return;
             }
+            if (!this.ready || !panel.visible) return;
+            const zh = this.renderedLanguage?.startsWith('zh');
             if (type === 'refresh') {
                 this.manualCheck ??= Promise.resolve().then(() => this.recheck()).catch(error => {
                     void vscode.window.showErrorMessage(zh
@@ -90,7 +99,7 @@ export class EnvironmentPanel {
                 await this.manualCheck;
                 return;
             }
-            if (type === 'install' && panel.visible && this.ready) {
+            if (type === 'install') {
                 const { backend } = message as { backend?: unknown };
                 if ((backend === 'openocd' || backend === 'pyocd' || backend === 'jlink') &&
                     this.provider().data.rows.some(row => row.installBackend === backend && !row.installing)) {
@@ -113,6 +122,14 @@ export class EnvironmentPanel {
                 this.refresh();
                 return;
             }
+            if (type === 'copy') {
+                const path = (message as { path?: unknown }).path;
+                if (typeof path === 'string' && path && this.provider().data.rows.some(row => row.path === path)) {
+                    await vscode.env.clipboard.writeText(path).then(undefined, () =>
+                        vscode.window.showErrorMessage(zh ? '无法复制路径' : 'Could not copy the path'));
+                }
+                return;
+            }
             if (type === 'open') {
                 const path = (message as { path?: unknown }).path;
                 if (typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
@@ -130,10 +147,12 @@ export class EnvironmentPanel {
             }
         });
         panel.onDidChangeViewState(() => {
+            if (this.panel !== panel) return;
             if (panel.visible) this.refresh();
             else this.lastAutomaticKey = undefined;
         });
         panel.onDidDispose(() => {
+            if (this.panel !== panel) return;
             this.panel = undefined;
             this.ready = false;
             this.lastPost = undefined;
@@ -165,7 +184,12 @@ export class EnvironmentPanel {
         const serialized = JSON.stringify(view);
         if (this.lastPost === serialized) return;
         this.lastPost = serialized;
-        void this.panel.webview.postMessage({ type: 'data', data: view });
+        const messages = this.renderedLanguage !== data.language ? webviewMessages('environment', data.language) : undefined;
+        if (messages) {
+            this.renderedLanguage = data.language;
+            this.panel.title = environmentTitle(data.language);
+        }
+        void this.panel.webview.postMessage({ type: 'data', data: view, messages } satisfies EnvironmentToWebview);
     }
 
     private uri(webview: vscode.Webview, path: string): vscode.Uri {

@@ -39,9 +39,9 @@ function showEnvironment(items, options = {}) {
         },
         window: {
             showErrorMessage(message) { errors.push(message); },
-            createWebviewPanel() {
+            createWebviewPanel(_, title) {
                 return webviewPanel = {
-                    visible: true,
+                    title, visible: true,
                     reveal() {
                         this.setVisible(true);
                     },
@@ -59,7 +59,7 @@ function showEnvironment(items, options = {}) {
                         postMessage(message) { posts.push(structuredClone(message)); }
                     },
                     onDidChangeViewState(handler) { changeViewState = handler; },
-                    onDidDispose() {}
+                    onDidDispose(handler) { this.close = handler; }
                 };
             }
         },
@@ -75,7 +75,7 @@ function showEnvironment(items, options = {}) {
     const { EnvironmentPanel, environmentRows } = loadTypeScript('src/environmentPanel.ts', {
         vscode,
         './webviewHtml': html,
-        './webviewText': { webviewMessages: () => ({}) }
+        './webviewText': { webviewMessages: (_, language) => ({ title: language === 'en' ? 'Environment & tools' : '环境与工具' }) }
     });
     const data = { language: 'en', rows: environmentRows(items) };
     const state = { data, staleKey: options.staleKey };
@@ -90,7 +90,7 @@ function showEnvironment(items, options = {}) {
 
     panel.show();
     return {
-        commands, posts, errors, data, receiveMessage,
+        commands, posts, errors, data, receiveMessage, webviewPanel,
         setItems: items => { setData(items); panel.refresh(); },
         stale: key => { data.rows = []; state.staleKey = key; panel.refresh(); },
         refresh: () => panel.refresh(),
@@ -100,6 +100,21 @@ function showEnvironment(items, options = {}) {
 }
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+test('Environment updates its language when revealed and ignores closed panels', async () => {
+    const view = showEnvironment([]);
+    await view.receiveMessage({ type: 'ready' });
+    view.setVisible(false);
+    view.data.language = 'zh-cn';
+    view.refresh();
+    view.setVisible(true);
+    assert.match(view.webviewPanel.title, /环境与工具/);
+    assert.equal(view.posts.at(-1).messages.title, '环境与工具');
+    view.webviewPanel.close();
+    view.show();
+    await view.receiveMessage({ type: 'command', command: 'keilUtility.settings' });
+    assert.deepEqual(view.commands, []);
+});
 
 test('Environment only dispatches installation for an available visible row', async () => {
     const installs = [];

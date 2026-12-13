@@ -142,6 +142,8 @@ function clangFpu(value: string): string[] {
 export function clangdCompilationArguments(arguments_: readonly string[]): string[] {
     if (arguments_.length === 0) return [];
     const output: string[] = [arguments_[0]];
+    const gnu = arguments_.some(arg => arg.toLowerCase() === '--gnu');
+    const armcc = /(?:^|[\\/])armcc(?:\.exe)?$/i.test(arguments_[0]);
     let hasTarget = false;
     let addedCpu = false;
 
@@ -149,15 +151,19 @@ export function clangdCompilationArguments(arguments_: readonly string[]): strin
         const arg = arguments_[index];
         const lower = arg.toLowerCase();
 
-        if (lower === '--c99') {
-            output.push('-std=c99');
+        if (lower === '--c90' || lower === '--c99') {
+            output.push(`-std=${gnu ? 'gnu' : 'c'}${lower.slice(-2)}`);
             continue;
         }
         if (lower === '--cpp') {
-            output.push('-std=c++14');
+            output.push(gnu ? '-std=gnu++03' : '-std=c++03');
             continue;
         }
-        if (lower === '--c90' || lower === '--gnu' || lower === '--strict' || lower === '--plain_chars' ||
+        if (armcc && arg === '-W') {
+            output.push('-w');
+            continue;
+        }
+        if (lower === '--gnu' || lower === '--strict' || lower === '--plain_chars' ||
             lower === '-otime' || lower === '-ospace') {
             continue;
         }

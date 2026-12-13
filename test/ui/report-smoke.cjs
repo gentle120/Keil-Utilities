@@ -22,7 +22,7 @@ const fixture = {
     project: { name: 'motion', path: 'D:\\demo\\motion', target: 'Debug', device: 'STM32F407VG', toolchain: 'ARMCC5' },
     outputDirectory: 'D:\\demo\\motion\\Objects',
     listingDirectory: 'D:\\demo\\motion\\Listings',
-    build: { action: 'build', started: Date.now() - 4200, elapsedMs: 4200, result: 'success', errors: 1, warnings: 2, compiler: 'ARMCC', hasTotals: true },
+    build: { action: 'build', at: Date.now() - 4200, elapsedMs: 4200, result: 'success', errors: 1, warnings: 2, compiler: 'ARMCC', hasTotals: true },
     capacity: { flash: 1048576, ram: 196608 },
     size: { kind: 'arm', code: 30000, ro: 11000, rw: 234, zi: 18668, flash: 41234, ram: 18902 },
     diagnostics: [
@@ -39,6 +39,7 @@ const fixture = {
         { id: 'link', label: '链接', durationMs: 900, status: 'ok' },
         { id: 'post', label: '生成', durationMs: 200, status: 'ok' }
     ],
+    memorySource: 'captured',
     memory: {
         format: 'armlink',
         source: 'D:\\demo\\motion\\Objects\\motion.map',
@@ -61,7 +62,7 @@ const fixture = {
         { name: 'motion.hex', path: 'D:\\demo\\motion\\Objects\\motion.hex', size: 120000, modified: Date.now(), primary: false, kind: 'hex' }
     ],
     log: { text: 'compiling motor.c...\nmotor.c(42): error:  #20: identifier "speed" is undefined\nBuild Time Elapsed: 00:00:04', truncated: false },
-    notes: ['内存数据来自 Objects/motion.map'],
+    notes: [],
     generatedAt: Date.now()
 };
 
@@ -224,6 +225,9 @@ function overviewMemory(page) {
         if (!sections[0]?.text.includes('STM32F407VG')) failures.push('build attributes do not display the target device');
         if (!sections[1]?.text.includes('motion.axf')) failures.push('build and outputs does not display the primary output');
         const buildText = sections[1]?.text ?? '';
+        if (!buildText.includes('开始时间') || !sections[2]?.text.includes('内存来源：本次构建的链接列表')) {
+            failures.push('overview should identify build start and listing provenance');
+        }
         if (!/(?:\b1\s*错误|错误\s*[:：]?\s*1\b)/.test(buildText)) failures.push('build and outputs does not display the reported error count of 1');
         const rebuild = await page.$eval('.ku-conclusion .ku-button-primary', node => node.textContent.trim());
         if (!rebuild) failures.push('conclusion strip has no rebuild action');
@@ -362,8 +366,9 @@ function overviewMemory(page) {
         if (unknown?.occupied !== null || !unknown.text.includes('40.3 KB 总容量未知') || !unknown.text.includes('Code 29.3 KB')) {
             failures.push(`unknown total should keep the used amount and legend without a bar: ${JSON.stringify(unknown)}`);
         }
-        await page.evaluate(postReport, { ...fixture, memory: undefined });
+        await page.evaluate(postReport, { ...fixture, memory: undefined, memorySource: 'log' });
         await page.getByText('Flash', { exact: true }).first().waitFor();
+        await page.getByText('内存来源：本次构建日志中的 Program Size').waitFor();
         const [buildSizeOnly] = await overviewMemory(page);
         if (!buildSizeOnly?.text.includes('Flash 40.3 KB / 1.00 MB 3.9%') ||
             buildSizeOnly.occupied == null || Math.abs(buildSizeOnly.occupied - 0.0393) > 0.003 ||
@@ -371,12 +376,13 @@ function overviewMemory(page) {
             failures.push(`capacity should also work with the build size when there is no map: ${JSON.stringify(buildSizeOnly)}`);
         }
         await page.evaluate(postReport, {
-            ...fixture, memory: {
+            ...fixture, memorySource: 'log', memory: {
                 ...fixture.memory, format: 'unknown', regions: [], nodes: { rom: [], ram: [] }, sections: [], modules: []
             }
         });
         await page.click('.ku-nav-item[data-page-id="memory"]');
         await page.waitForSelector('.ku-memory');
+        await page.getByText('内存来源：本次构建日志中的 Program Size').waitFor();
         const whenMapIsUnreadable = await detailCapacity();
         if (!whenMapIsUnreadable.includes('Flash 40.3 KB / 1.00 MB 3.9%') ||
             await page.locator('ku-memory-sunburst').count()) {
@@ -437,6 +443,20 @@ function overviewMemory(page) {
             failures.push(`tiny sibling sectors must keep their angle and clear a previous target's selection: ${JSON.stringify(almostFull)}`);
         }
 
+        // A failed unit may list a warning before the compiler reaches its first error.
+        await page.click('.ku-nav-item[data-page-id="compile"]');
+        await page.evaluate(postReport, {
+            ...fixture, revision: 9,
+            diagnostics: [{ ...fixture.diagnostics[0], severity: 'warning', line: 3 }, fixture.diagnostics[0]],
+            units: [{ ...fixture.units[0], warnings: 1, diagnostics: [0, 1] }]
+        });
+        await page.waitForFunction(() => document.querySelectorAll('.ku-units tbody tr').length === 1);
+        await page.locator('.ku-units .ku-link').click();
+        const failedUnit = await page.evaluate(() => globalThis.__posted.findLast(message => message.type === 'open'));
+        if (failedUnit?.line !== 42 || failedUnit.column !== 9 || failedUnit.reportId !== 309) {
+            failures.push(`failed compile unit should open the first error: ${JSON.stringify(failedUnit)}`);
+        }
+
         // The Info chip is only available while a report contains informational diagnostics.
         await page.click('.ku-nav-item[data-page-id="diagnostics"]');
         const infoEntry = { ...fixture.diagnostics[0], severity: 'information', message: 'Information from the previous build' };
@@ -451,6 +471,162 @@ function overviewMemory(page) {
             !await page.locator('.ku-diagnostics-body').getByText(fixture.diagnostics[0].message, { exact: true }).count()) {
             failures.push('refreshing without Info should select All and show the new diagnostics');
         }
+        const search = page.locator('.ku-diagnostics input[type="search"]');
+        const diagnosticRows = page.locator('.ku-diagnostics-body tbody tr');
+        await page.keyboard.press('/');
+        await search.waitFor({ timeout: 2500 });
+        if (!await search.evaluate(node => node === document.activeElement)) failures.push('slash should focus diagnostic search');
+        await search.fill('SRC\\MOTOR.c  #20  SPEED');
+        await page.locator('.ku-diagnostics .ku-link').filter({ hasText: 'motor.c:42:9' }).waitFor();
+        if (await diagnosticRows.count() !== 1) failures.push('file, code and message must all match');
+        await search.press('Enter');
+        const hit = await page.evaluate(() => globalThis.__posted.filter(m => m.type === 'open').at(-1));
+        if (hit?.path !== fixture.diagnostics[0].file || hit.line !== 42 || hit.column !== 9 || hit.reportId !== 311) {
+            failures.push('Enter must open the first matching source location in the displayed report');
+        }
+        await page.getByRole('button', { name: '警告 1', exact: true }).click();
+        await page.getByText('没有符合筛选条件的消息。').waitFor();
+        await search.press('Escape');
+        if (await search.inputValue() || await diagnosticRows.count() !== 1) failures.push('Escape must clear only the text search');
+        await search.fill('loop.c');
+        if (await diagnosticRows.locator('.ku-badge').evaluate(node => node.scrollHeight > node.clientHeight + 2)) {
+            failures.push('narrow severity badges should fit their labels');
+        }
+        if (await page.locator('.ku-content').evaluate(node => node.scrollWidth > node.clientWidth + 1)) {
+            failures.push('diagnostic search overflows the narrow viewport');
+        }
+        await page.screenshot({ path: join(shot, 'report-diagnostics-narrow.png') });
+        const longFile = 'src/device/board/firmware_communication_protocol_adapter.c';
+        await page.evaluate(postReport, { ...fixture, revision: 11, diagnostics: [
+            { ...fixture.diagnostics[1], displayFile: longFile, message: 'loop.c: undefined_symbol_communication_protocol_adapter_register' }
+        ] });
+        await diagnosticRows.getByText(`${longFile}:12:3`, { exact: true }).waitFor();
+        if (await page.locator('.ku-diagnostics .ku-table-wrap').evaluate(node => node.scrollWidth > node.clientWidth + 1)) {
+            failures.push('narrow diagnostics should wrap long paths and symbols');
+        }
+
+        // Unlocated errors link to the current log without fabricating a source location.
+        const linker = 'demo.axf: Error: L6218E: Undefined symbol missing (referred from main.o).';
+        const failed = {
+            ...fixture, revision: 12, diagnostics: [], memory: undefined, size: undefined, memorySource: 'unavailable',
+            build: { ...fixture.build, at: fixture.build.at + 5000, result: 'failed', errors: 1, warnings: 0 },
+            toolMessages: [{ severity: 'error', message: linker }],
+            log: { text: linker, truncated: false }
+        };
+        const diagnostics = page.locator('.ku-diagnostics-body');
+        const viewLog = page.getByRole('button', { name: '查看日志' });
+        await page.evaluate(postReport, failed);
+        await diagnostics.getByText(linker, { exact: true }).waitFor();
+        if (await search.inputValue()) failures.push('a new build must clear stale filters');
+        await search.fill('l6218e missing');
+        await diagnostics.getByText(linker, { exact: true }).waitFor();
+        if (await diagnostics.locator('.ku-link').count() || await diagnostics.getByText('没有诊断信息。').count()) {
+            failures.push('an unlocated linker failure must not show a source link or an empty state');
+        }
+        await viewLog.click();
+        await page.locator('.ku-log-pre').filter({ hasText: linker }).waitFor();
+        await page.click('.ku-nav-item[data-page-id="overview"]');
+        await page.locator('.ku-overview').getByText(linker, { exact: true }).waitFor();
+        await page.getByText('本次操作没有可核验的内存数据。').waitFor();
+        if (await page.locator('.ku-region-row').count()) failures.push('a failed build kept old capacity rows');
+        await page.click('.ku-nav-item[data-page-id="memory"]');
+        await page.locator('.ku-memory').getByText('本次操作没有可核验的内存数据。').waitFor();
+        if (await page.getByText(/生成完整 MAP/).count() || await page.locator('.ku-arc, .ku-region-row').count()) {
+            failures.push('a failed build should not imply listings were disabled or reuse the previous chart');
+        }
+        await page.click('.ku-nav-item[data-page-id="artifacts"]');
+        await page.getByText('当前磁盘文件').waitFor();
+        await page.getByRole('button', { name: 'motion.axf', exact: true }).waitFor();
+        await page.click('.ku-nav-item[data-page-id="diagnostics"]');
+        if (await search.inputValue() !== 'l6218e missing') failures.push('search lost when returning from the log');
+        await search.press('Escape');
+
+        const legacy = '*** ERROR L107: ADDRESS SPACE OVERFLOW\n    SPACE: DATA\n    LENGTH: 0008H';
+        const warning = '*** WARNING L16: UNCALLED SEGMENT';
+        const sourceError = { ...fixture.diagnostics[0], file: 'D:\\demo\\main.c', displayFile: 'main.c', line: 3, column: 4 };
+        await page.evaluate(postReport, {
+            ...failed, revision: 13, diagnostics: [sourceError], log: undefined,
+            build: { ...failed.build, errors: 2, warnings: 1 },
+            toolMessages: [{ severity: 'error', message: legacy }, { severity: 'warning', message: warning }]
+        });
+        const legacyRow = diagnostics.locator('.ku-tool-message').filter({ hasText: 'L107' });
+        await legacyRow.waitFor();
+        if (await legacyRow.textContent() !== legacy || await legacyRow.evaluate(node => getComputedStyle(node).whiteSpace) !== 'pre-wrap' ||
+            await viewLog.count()) failures.push('legacy context must keep newlines and indentation, and hide the missing log');
+        await page.getByRole('button', { name: '警告 1', exact: true }).click();
+        await diagnostics.getByText(warning, { exact: true }).waitFor();
+        if (await diagnostics.locator('tbody tr').count() !== 1) failures.push('warning filter should hide tool and source errors');
+        await page.getByRole('button', { name: '错误 2', exact: true }).click();
+        await diagnostics.getByRole('button', { name: 'main.c:3:4', exact: true }).click();
+        const opened = await page.evaluate(() => globalThis.__posted.filter(message => message.type === 'open').at(-1));
+        if (opened?.path !== sourceError.file || opened.line !== 3 || opened.column !== 4 || opened.reportId !== 313) {
+            failures.push(`mixed diagnostics lost the source location or report: ${JSON.stringify(opened)}`);
+        }
+        await page.evaluate(postReport, { ...failed, revision: 14, toolMessages: [], log: { text: 'summary only', truncated: true } });
+        await diagnostics.getByText('仅列出已解析的消息，请查看日志。').waitFor();
+        if (await diagnostics.getByText('没有诊断信息。').count()) failures.push('summary-only failures should point to the log');
+        await viewLog.click();
+        await page.getByText('日志过长，仅保留开头和末尾。').waitFor();
+        await page.locator('.ku-log-pre').filter({ hasText: 'summary only' }).waitFor();
+        await page.click('.ku-nav-item[data-page-id="memory"]');
+        await page.evaluate(postReport, { ...fixture, revision: 15, memorySource: 'reused' });
+        await page.getByText('内存来源：未重新链接，沿用已验证结果').waitFor();
+        await page.evaluate(postReport, { ...fixture, revision: 16, memorySource: 'disk' });
+        await page.getByText('内存来源：磁盘记录，未核验构建来源').waitFor();
+        await page.evaluate(postReport, {
+            ...fixture, revision: 17, memorySource: 'unavailable', listingIssue: 'missing', memory: undefined, size: undefined
+        });
+        await page.getByText(/生成完整 MAP/).waitFor();
+        if (await page.locator('.ku-arc, .ku-region-row').count()) failures.push('missing disk listing left a previous chart visible');
+        const measured = (started, value) => ({
+            started, description: `build #${started}`, detail: `detail ${started}`, elapsedMs: value * 10,
+            metrics: { Flash: value, RAM: 100 }, modules: { 'motor.o': value }, functions: { 'run · motor.o(.text)': value }
+        });
+        const history = [measured(3, 150), measured(2, 110), measured(1, 100),
+            { started: 0, description: 'failed build', detail: 'one error', metrics: {} }];
+        await page.evaluate(postReport, { ...fixture, revision: 18, history, capacityWarningPercent: 8 });
+        await page.click('.ku-nav-item[data-page-id="overview"]');
+        const overview = page.locator('.ku-overview');
+        if (!await overview.locator('section:first-child').getByText(/声明所在的头文件/).count()) {
+            failures.push('failure triage should lead with the error and its suggested fix');
+        }
+        if (await overview.locator('.ku-region-row').filter({ hasText: '容量预警' }).count() !== 1) {
+            failures.push('only RAM should reach the configured threshold');
+        }
+        const viewer = overview.locator('.ku-history');
+        if (!await viewer.count()) failures.push('missing historical build selector');
+        else {
+            if (await viewer.locator('.ku-trend').count() !== 3 ||
+                !await viewer.getByText('run · motor.o(.text)', { exact: true }).count()) failures.push('missing trends or function growth');
+            await viewer.locator('select').nth(1).selectOption({ label: 'build #1' });
+            await viewer.getByText('+50 B', { exact: true }).first().waitFor();
+            await viewer.locator('select').first().selectOption({ label: 'failed build' });
+            await viewer.getByText('one error', { exact: true }).waitFor();
+            if (await viewer.locator('table').count()) failures.push('an unmeasured attempt retained the previous comparison');
+            await page.evaluate(postReport, { ...fixture, revision: 19, history: [], project: { ...fixture.project, target: 'Other' } });
+            await viewer.waitFor({ state: 'detached' });
+        }
+        await page.evaluate(postReport, { ...fixture, revision: 20, diagnostics: Array(60).fill(fixture.diagnostics).flat() });
+        await page.setViewportSize({ width: 1080, height: 760 });
+        await page.click('.ku-nav-item[data-page-id="diagnostics"]');
+        await page.getByRole('button', { name: '警告 60', exact: true }).click();
+        await search.fill('loop');
+        await page.screenshot({ path: join(shot, 'report-diagnostics-dark.png') });
+        await page.locator('.ku-content').evaluate(node => { node.scrollTop = 400; });
+        await page.click('.ku-nav-item[data-page-id="memory"]');
+        await page.fill('.ku-search', 'MOTOR');
+        await page.click('.ku-nav-item[data-page-id="diagnostics"]');
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        if (await page.locator('.ku-diagnostics-body tbody tr').count() !== 60 ||
+            await page.locator('.ku-content').evaluate(node => node.scrollTop) < 350) failures.push('diagnostic filter or scroll lost on tab switch');
+        await page.click('.ku-nav-item[data-page-id="memory"]');
+        if (await page.inputValue('.ku-search') !== 'MOTOR') failures.push('memory search lost on tab switch');
+        await page.evaluate(() => window.postMessage({ type: 'tab', tab: 'diagnostics' }, '*'));
+        await page.getByRole('button', { name: '全部 120', pressed: true }).waitFor({ timeout: 3000 });
+        if (await search.inputValue() || await diagnosticRows.count() !== 120) failures.push('status bar should reveal all messages');
+        await page.getByRole('button', { name: '警告 60', exact: true }).click();
+        await page.evaluate(() => window.postMessage({ type: 'tab', tab: 'diagnostics' }, '*'));
+        await page.getByRole('button', { name: '全部 120', pressed: true }).waitFor({ timeout: 3000 });
         if (errors.length) failures.push(`page errors: ${errors.slice(0, 3).join(' | ')}`);
         console.log(`report-smoke: tabs=${tabs.join('/')} arcs=${arcs} rows=${rows}`);
     } finally {

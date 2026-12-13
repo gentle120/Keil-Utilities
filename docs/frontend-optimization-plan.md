@@ -1,4 +1,4 @@
-# Keil Utility 前端优化方案（参考 Zephyr IDE 与 EIDE）
+# Keil Utilities 前端优化方案（参考 Zephyr IDE 与 EIDE）
 
 > 状态：M0–M6 与 M7 的 UI 部分已实现（2026-12-05）· 实现说明见 `frontend-architecture.md`
 > 参考项目：`D:/Desktop/tools/keil plugin/zephyr-ide`（Apache-2.0，主参考）、
@@ -17,7 +17,7 @@
 
 ## 1. 结论摘要
 
-把 keil utility 的 4 个 webview 面板，从「手写 DOM + 内联字符串 HTML」迁移到 **Lit 3 + @vscode-elements + codicon**，
+把 Keil Utilities 的 4 个 webview 面板，从「手写 DOM + 内联字符串 HTML」迁移到 **Lit 3 + @vscode-elements + codicon**，
 布局统一为 **顶部导航 + 单列内容区**。Zephyr 的 200px 左侧栏在其 dashboard 里成立，但 Keil 的
 烧录/设置页是宽度敏感的表单，侧栏会直接吃掉内容宽度；截图里的裁切正是这一矛盾的极端表现。
 因此保留 Zephyr 的卡片、间距和顶部品牌区，把导航改为横向 tab。
@@ -39,7 +39,7 @@
 
 ## 2. 现状诊断
 
-### 2.1 keil utility 前端现状
+### 2.1 Keil Utilities 前端现状
 
 | 文件 | 体量 | 问题 |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ EIDE（github0null/eide，MIT）的主体界面是 VS Code 树视图而非 webvi
 | 能力 | 位置 | 说明 |
 | --- | --- | --- |
 | **树视图的信息分层** | `src/EIDEProjectExplorer.ts`（351 KB） | 「工程 → 配置(Flavor) → 源码树 → 文件」的层级；源码同时支持**物理目录**与**虚拟目录**两种形态（`filesystem_folder_add` / `virtual_folder_add` 系列命令），文件可挂在多个目录下 |
-| **配置(Flavor)模型** | `EIDETypeDefine.ts` 的 `ProjectConfiguration` | 一个工程下多个编译配置，每份配置独立持有编译选项；对应 keil utility 的 target 概念，但 EIDE 的配置切换更轻量 |
+| **配置(Flavor)模型** | `EIDETypeDefine.ts` 的 `ProjectConfiguration` | 一个工程下多个编译配置，每份配置独立持有编译选项；对应 Keil Utilities 的 target 概念，但 EIDE 的配置切换更轻量 |
 | **VS Code 主题变量映射** | `src/html/callgraph_view/src/composables/useVscodeNaiveTheme.ts` | 把 `--vscode-*` 变量读出来，映射到 UI 库的 theme overrides；亮/暗主题按背景亮度自动判定（`isDarkBackground` 按亮度公式 0.299/0.587/0.114 计算） |
 | **宿主-前端桥接协议** | `src/html/callgraph_view/src/host-bridge.ts` | 显式的 `ready() / loadReport() / onReportUpdated()` 三段式，带 `HostBridgeError` 错误码（NO_INLINE_DATA / WEBVIEW_INIT_TIMEOUT / INVALID_INIT）与 2 秒初始化超时 |
 | **页面会话状态** | `src/html/callgraph_view/src/composables/usePageSessionState.ts` | 侧栏切换页面时保留选中项、搜索词、布局方向、滚动位置（模块级 ref，不随组件卸载丢失） |
@@ -88,16 +88,16 @@ EIDE（github0null/eide，MIT）的主体界面是 VS Code 树视图而非 webvi
 | **构建产物与工具链操作** | `eide.project.*` / `eide.operation.*` | 编译/重编/清理/构建并烧录、查看构建参数、生成 Makefile、切换工具链与下载器、擦除整片 Flash |
 
 **EIDE 的技术栈不直接照搬**：其 `callgraph_view` 用的是 Vue 3 + Naive UI + Vue Flow + Vite，
-依赖体积和构建复杂度都远高于 keil utility 的实际需求。本方案只借鉴其**设计模式**（主题映射、
+依赖体积和构建复杂度都远高于 Keil Utilities 的实际需求。本方案只借鉴其**设计模式**（主题映射、
 桥接协议、会话状态、信息分层），前端框架仍采用与 zephyr-ide 一致的 Lit，以保持两个参考项目的
 设计语言统一。
 
-### 2.4 功能缺口对照（keil utility 已有 / 可借鉴补强）
+### 2.4 功能缺口对照（Keil Utilities 已有 / 可借鉴补强）
 
-keil utility 现有 85 个命令，功能面已相当完整。下表只列**前端呈现层面**值得借鉴补强的项，
+Keil Utilities 现有 85 个命令，功能面已相当完整。下表只列**前端呈现层面**值得借鉴补强的项，
 不涉及新增后端能力。
 
-| 能力 | zephyr-ide | EIDE | keil utility 现状 | 建议 |
+| 能力 | zephyr-ide | EIDE | Keil Utilities 现状 | 建议 |
 | --- | --- | --- | --- | --- |
 | 构建摘要（属性/命令/内存） | ✅ Summary 页 | ✅ 构建参数展示 | ✅ 报告概览页 | 补充：内存占比条按 region 分组（已有），加「ROM/RAM 容量上限」对比条 |
 | 内存占用可视化 | ✅ 旭日图 + 可排序树表 + d3 | ✅ mem_layout_view | ✅ 旭日图 + 树表 | 补 EIDE 的**按 section 布局视图**（Keil 的 IROM/IRAM 分段），与旭日图并列 |
@@ -432,7 +432,7 @@ aria-selected / role=tab 正确；滚动时侧栏与内容区独立滚动，页�
 
 ### M7 — EIDE 衍生的功能补强（前端呈现层）
 
-**目标**：吸收 EIDE 在工程树与工具链交互上的成熟做法，补齐 keil utility 前端的表达力。
+**目标**：吸收 EIDE 在工程树与工具链交互上的成熟做法，补齐 Keil Utilities 前端的表达力。
 本阶段**不新增后端能力**，只做现有能力的呈现升级。
 
 | 动作 | 来源 | 说明 |
@@ -450,8 +450,8 @@ aria-selected / role=tab 正确；滚动时侧栏与内容区独立滚动，页�
 
 | 能力 | 来源 | 评估要点 |
 | --- | --- | --- |
-| **栈用量 / 调用图视图** | EIDE `callgraph_view`（Vue Flow + dagre） | keil utility 已有 `.map` / `.m51` 解析（`src/mapFile.ts`）与 `mapSymbols` 命令，但**没有调用关系数据**。需先确认 Keil map 能否提供调用栈信息；若不能，则需要 `.lst`/axf 符号解析，属独立子系统，不应混入前端优化主线 |
-| **虚拟目录源码组织** | EIDE `virtual_folder_*` | Keil 的 `uvprojx` 用 `<Group>` 表达分组，语义上接近虚拟目录；keil utility 已有 `addGroup` / `removeGroup`，需确认是否已覆盖 EIDE 的使用场景 |
+| **栈用量 / 调用图视图** | EIDE `callgraph_view`（Vue Flow + dagre） | Keil Utilities 已有 `.map` / `.m51` 解析（`src/mapFile.ts`）与 `mapSymbols` 命令，但**没有调用关系数据**。需先确认 Keil map 能否提供调用栈信息；若不能，则需要 `.lst`/axf 符号解析，属独立子系统，不应混入前端优化主线 |
+| **虚拟目录源码组织** | EIDE `virtual_folder_*` | Keil 的 `uvprojx` 用 `<Group>` 表达分组，语义上接近虚拟目录；Keil Utilities 已有 `addGroup` / `removeGroup`，需确认是否已覆盖 EIDE 的使用场景 |
 
 ---
 
@@ -529,5 +529,5 @@ M2 是模式验证点：若 M2 暴露出布局或状态方案的根本问题，�
    Keil(uv4) / 编译器(compiler) / Python(python) / 调试器(gdb) / 烧录工具(openocd、jlink、pyocd)。
 4. **M7 栈用量 / 调用图**：是否投入做这一块。它依赖 Keil 是否能导出调用栈数据，
    与本次前端优化主线正交，建议**单独立项**，不阻塞 M0–M6。
-5. **M7 虚拟目录源码组织**：需要确认 keil utility 现有的 `addGroup` / `removeGroup`
+5. **M7 虚拟目录源码组织**：需要确认 Keil Utilities 现有的 `addGroup` / `removeGroup`
    是否已覆盖 EIDE 虚拟目录的使用场景，避免重复实现。

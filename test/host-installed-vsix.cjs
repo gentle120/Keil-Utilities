@@ -24,18 +24,18 @@ async function smoke() {
     const extension = vscode.extensions.getExtension(id);
     assert(extension, `VSIX did not expose ${id}`);
     assert.equal(await fs.realpath(path.dirname(extension.extensionPath)), await fs.realpath(KEIL_SMOKE_EXTENSIONS),
-        'Keil Utility must be loaded from the isolated VSIX installation');
+        'Keil Utilities must be loaded from the isolated VSIX installation');
     assert.equal(extension.packageJSON.version, expected.version);
     assert.equal(extension.packageJSON.engines.vscode, expected.engine);
     assert.equal(extension.packageJSON.main, expected.main);
     assert.deepEqual(extension.packageJSON.extensionDependencies ?? [], [],
-        'Keil Utility must install and activate without a hard extension dependency');
+        'Keil Utilities must install and activate without a hard extension dependency');
 
     const requiredAssets = [
         expected.main, extension.packageJSON.icon, 'package.nls.json', 'package.nls.zh-CN.json',
         'res/icon/keil-utility-muted.svg', 'res/keil-armcc-intellisense.h', 'res/keil-8051-intellisense.h',
         'out/webview/assets/codicon.css', 'out/webview/assets/codicon.ttf',
-        ...['settings', 'environment', 'report', 'flash'].flatMap(panel =>
+        ...['settings', 'environment', 'report', 'flash', 'source'].flatMap(panel =>
             ['index.js', 'index.css'].map(file => `out/webview/${panel}/${file}`)),
         ...extension.packageJSON.contributes.walkthroughs.flatMap(walkthrough =>
             walkthrough.steps.map(step => step.media.markdown))
@@ -69,15 +69,16 @@ async function smoke() {
             if (error.code === 'ENOENT') return undefined;
             throw error;
         });
-        return content && JSON.parse(content).configurations.find(config => config.name === 'Keil Utility');
-    }, 'import did not generate the Keil Utility C/C++ profile');
+        return content && JSON.parse(content).configurations.find(config => config.name === 'Keil Utilities');
+    }, 'import did not generate the Keil Utilities C/C++ profile');
     assert.equal(profile.configurationProvider, cpptools ? id : undefined);
 
     for (const [command, viewType] of [
         ['targetSettings', 'settings'], ['buildReport', 'buildReport'],
-        ['showEnvironment', 'environment'], ['flashDebug', 'flashDebug']
+        ['showEnvironment', 'environment'], ['flashDebug', 'flashDebug'], ['previewFileOptions', 'sourceOptions']
     ]) {
-        await vscode.commands.executeCommand(`keilUtility.${command}`);
+        await vscode.commands.executeCommand(`keilUtility.${command}`, ...(command === 'previewFileOptions'
+            ? [vscode.Uri.file(path.join(path.dirname(project.fsPath), 'debug.c'))] : []));
         const panelId = `keilUtility.${viewType}`;
         await eventually(() => vscode.window.tabGroups.all.flatMap(group => group.tabs).some(tab =>
             tab.input instanceof vscode.TabInputWebview &&

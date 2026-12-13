@@ -1,0 +1,56 @@
+ku-source-app {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-wrap: anywhere;
+}
+ku-source-app .ku-workbench .page-title { letter-spacing: 0; }
+ku-source-app section ul { list-style: none; margin: 0; padding: 0; }
+.source-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 3px 12px;
+    padding: 5px 0;
+}
+.source-row + .source-row { border-top: 1px solid var(--ku-workbench-line); }
+.source-row:hover, .source-row:focus-within { background: var(--vscode-list-hoverBackground); }
+.source-label, .source-origin { color: var(--vscode-descriptionForeground); }
+.source-origin { font-size: 12px; }
+.source-row code {
+    white-space: pre-wrap;
+    font: 13px/1.5 var(--vscode-editor-font-family, monospace);
+    user-select: text;
+}
+.source-actions { display: inline-flex; grid-column: -2; grid-row: 1; gap: 2px; }
+ku-source-app .ku-icon-button { width: 26px; height: 26px; }
+.source-note {
+    display: flex;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--ku-workbench-field-surface);
+    border-inline-start: 2px solid var(--vscode-focusBorder);
+}
+.source-note .codicon { margin-top: 2px; color: var(--vscode-editorInfo-foreground); }
+.source-feedback:not(:empty) {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: var(--vscode-notifications-background, var(--vscode-editor-background));
+    border: 1px solid var(--ku-workbench-line);
+    border-radius: 5px;
+    padding: 6px 14px;
+}
+@media (min-width: 680px) {
+    .source-row { grid-template-columns: minmax(0, 1fr) minmax(0, 28%) 54px; }
+    .source-row:has(.source-label) { grid-template-columns: minmax(0, 22%) minmax(0, 1fr) minmax(0, 28%) 54px; }
+    .source-row:not(:has(.source-origin)) code { grid-column-end: -2; grid-column-start: 1; }
+    .source-row:has(.source-label):not(:has(.source-origin)) code { grid-column-start: 2; }
+    .source-actions { justify-self: end; }
+}
+@media (max-width: 679px) {
+    .source-row > :not(.source-actions) { grid-column: 1; }
+    .source-row:has(.source-label) code { grid-column: 1 / -1; }
+    .source-origin { grid-column: 1 / -1; }
+}

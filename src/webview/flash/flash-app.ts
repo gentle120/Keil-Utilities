@@ -3,7 +3,8 @@ import { customElement, state } from 'lit/decorators.js';
 import type { FlashToWebview, FlashView } from '../../report/protocol.js';
 import { readyHandshake, type ReadyHandshake } from '../shared/host-bridge.js';
 import { pageHeader, pagePanel, type NavItem } from '../shared/layout.js';
-import { panelText } from '../shared/panel-text.js';
+import { panelText, updatePanelText } from '../shared/panel-text.js';
+import { PagePosition } from '../shared/page-position.js';
 import { badge, emptyState } from '../shared/widgets.js';
 import { FlashPage } from './flash-page.js';
 import './pages/build.js';
@@ -27,13 +28,16 @@ const legacyTabs: readonly FlashTab[] = TABS.filter(tab => tab.id === 'workbench
 
 @customElement('ku-flash-app')
 export class FlashApp extends FlashPage {
-    @state() private tab: FlashTab = TABS[0];
+    private readonly position = new PagePosition(this);
+    @state() private tab: FlashTab = TABS.find(tab => tab.id === this.position.initial) ?? TABS[0];
     @state() private debugBackend: DebugBackend = 'pyocd';
+    private readonly debugChoices = new Map<string, DebugBackend>();
     @state() private initError?: string;
     private handshake?: ReadyHandshake;
 
     override connectedCallback(): void {
         super.connectedCallback();
+        this.position.connect();
         window.addEventListener('message', this.onMessage);
         this.handshake = readyHandshake({
             post: message => this.post(message),
@@ -43,6 +47,7 @@ export class FlashApp extends FlashPage {
 
     override disconnectedCallback(): void {
         super.disconnectedCallback();
+        this.position.disconnect();
         window.removeEventListener('message', this.onMessage);
         this.handshake?.cancel();
     }
@@ -51,9 +56,27 @@ export class FlashApp extends FlashPage {
         const message = event.data as FlashToWebview | undefined;
         if (message?.type !== 'data' || !message.data) return;
         this.handshake?.cancel();
+        if (message.messages) updatePanelText(message.data.language, message.messages);
+        const first = !this.view;
         this.view = message.data;
+        this.debugBackend = this.debugChoices.get(this.debugKey) ?? 'pyocd';
         if (this.view.legacy && !legacyTabs.includes(this.tab)) this.selectTab('workbench');
+        else if (first) {
+            this.position.select(this.tab.id);
+            if (this.tab.id !== 'workbench') this.post({ type: 'page', id: this.tab.id });
+        }
         this.initError = undefined;
+    };
+
+    private get debugKey(): string {
+        const project = this.view?.project;
+        return JSON.stringify([project?.path.toLowerCase(), project?.target]);
+    }
+
+    private readonly chooseDebugBackend = (event: CustomEvent<DebugBackend>): void => {
+        if (!this.view?.project) return;
+        this.debugBackend = event.detail;
+        this.debugChoices.set(this.debugKey, event.detail);
     };
 
     private selectTab(id: string): void {
@@ -61,8 +84,7 @@ export class FlashApp extends FlashPage {
         if (!tab || tab === this.tab) return;
         this.tab = tab;
         this.post({ type: 'page', id });
-        const pane = this.querySelector('.ku-content');
-        if (pane) pane.scrollTop = 0;
+        this.position.select(id);
     }
 
     private openConnection(): void {
@@ -74,7 +96,7 @@ export class FlashApp extends FlashPage {
         switch (this.tab.id) {
             case 'probe': return html`<ku-flash-probe .view=${view}></ku-flash-probe>`;
             case 'debug': return html`<ku-flash-debug .view=${view} .backend=${this.debugBackend}
-                @flash-debug-backend=${(event: CustomEvent<DebugBackend>) => { this.debugBackend = event.detail; }}
+                @flash-debug-backend=${this.chooseDebugBackend}
             ></ku-flash-debug>`;
             case 'output': return html`<ku-flash-output .view=${view}></ku-flash-output>`;
             case 'build': return html`<ku-flash-build .view=${view}></ku-flash-build>`;
@@ -101,7 +123,7 @@ export class FlashApp extends FlashPage {
     override render(): TemplateResult {
         const view = this.view;
         const project = view?.project;
-        const identity = project ? `${project.name} / ${project.target}` : undefined;
+        const identity = project ? [`${project.name} / ${project.target}`, project.device].filter(Boolean).join(' · ') : undefined;
         const workbench = this.tab.id === 'workbench';
         const pages: NavItem[] = (view?.legacy ? legacyTabs : TABS).map(({ id, label }) => ({ id, label: panelText(label) }));
         const page = view ? html`

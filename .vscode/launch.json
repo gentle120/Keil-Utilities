@@ -2,7 +2,7 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Debug Keil Utility",
+            "name": "Debug Keil Utilities",
             "type": "extensionHost",
             "request": "launch",
             "runtimeExecutable": "${execPath}",

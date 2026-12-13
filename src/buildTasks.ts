@@ -40,9 +40,9 @@ export function registerBuildTasks(available: () => boolean, label: (action: Bui
     }
     function task(action: BuildAction) {
         const result = new vscode.Task({ type, operation: action }, vscode.TaskScope.Workspace, label(action),
-            'Keil Utility', execution(action), []);
+            'Keil Utilities', execution(action), []);
         result.group = vscode.TaskGroup.Build;
-        result.presentationOptions = { reveal: vscode.TaskRevealKind.Never };
+        result.presentationOptions = { reveal: vscode.TaskRevealKind.Always, focus: false };
         return result;
     }
     return vscode.tasks.registerTaskProvider(type, {

@@ -1,42 +1,9 @@
 /* Flash & debug specifics on top of the shared editor workbench. */
 @import '../shared/styles/workbench.css';
 
-
-
-.ku-flash .ku-workbench .ku-workbench-section {
-    padding: 12px 14px;
-    border: 1px solid var(--ku-workbench-line);
-    border-radius: var(--ku-radius);
-    background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
-    background-image: linear-gradient(180deg,
-        color-mix(in srgb, var(--vscode-focusBorder, #007acc) 4%, transparent), transparent 58px);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 16px 34px -32px rgba(0, 0, 0, .5);
-    transition: border-color .12s ease, box-shadow .12s ease;
-}
-.ku-flash .ku-workbench .ku-workbench-section:hover {
-    border-color: color-mix(in srgb, var(--ku-workbench-line) 55%, var(--vscode-focusBorder, #007acc) 30%);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 18px 36px -30px rgba(0, 0, 0, .55);
-}
-
-.ku-flash .ku-workbench .ku-flash-band {
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--ku-workbench-line);
-}
-
 .ku-flash .ku-flash-band + .ku-workbench-section { margin-top: 4px; }
 
 .ku-flash .ku-workbench .ku-workbench-section-title { margin-bottom: 6px; }
-.ku-flash .ku-workbench .ku-workbench-section-title::before {
-    content: '';
-    display: inline-block;
-    width: 3px;
-    height: 12px;
-    margin-right: 7px;
-    border-radius: 2px;
-    vertical-align: -1px;
-    background: var(--vscode-focusBorder, #007acc);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
-}
 
 .ku-flash .ku-workbench .ku-actions { margin-top: 6px; gap: 6px; }
 .ku-flash .ku-workbench .ku-actions:first-child { margin-top: 0; }
@@ -96,18 +63,6 @@
 
 .ku-flash .ku-flash-icon-button { flex: 0 0 28px; padding-inline: 0; }
 
-.ku-flash .ku-select {
-    width: 100%;
-    min-width: 0;
-    height: 28px;
-    padding-inline: 6px;
-    background: var(--vscode-dropdown-background, var(--vscode-input-background));
-    color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
-    text-overflow: ellipsis;
-}
-
-.ku-flash .ku-select:disabled { color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground)); }
-.ku-flash .ku-select:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
 .ku-flash .ku-flash-scan-state { padding: 4px 0 2px; }
 
 .ku-flash .ku-flash-firmware-line,

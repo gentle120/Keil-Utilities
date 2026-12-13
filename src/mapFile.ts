@@ -56,6 +56,24 @@ function emptyReport(path: string, format: MapReport['format']): MapReport {
     return { format, source: path, regions: [], nodes: { ram: [], rom: [] }, modules: [], sections: [], warnings: [] };
 }
 
+export function* armSymbols(lines: string[]) {
+    let inTable = false;
+    for (const [index, raw] of lines.entries()) {
+        const line = raw.trim();
+        if (!inTable) {
+            inTable = /^Image Symbol Table$/i.test(line);
+            continue;
+        }
+        if (/^(?:Memory Map of the image|Image component sizes|={8,})/i.test(line)) break;
+        const row = /^(.+?)\s+(0x[\da-f]+)\s+((?:(?:Thumb|ARM)\s+)?Code|Data)\s+(\d+)\s+(.+)$/i.exec(line);
+        if (!row) continue;
+        const [, name, address, type, count, object] = row;
+        const bytes = Number(count);
+        if (!Number.isSafeInteger(bytes) || bytes <= 0) continue;
+        yield { name, address, type, bytes, object, line: index + 1 };
+    }
+}
+
 function parseArm(path: string, lines: string[]): MapReport {
     const report = emptyReport(path, /armclang|LLVM/i.test(lines.join('\n')) ? 'armclang' : 'armlink');
     const modules: MapModule[] = [];
@@ -112,6 +130,11 @@ function parseArm(path: string, lines: string[]): MapReport {
     }
     report.sections = sections;
     report.linkerLimits = armLinkerLimits(sections);
+    for (const symbol of armSymbols(lines)) {
+        if (!/Code$/i.test(symbol.type)) continue;
+        (report.functions ??= []).push({ name: `${symbol.name} · ${symbol.object}`, size: symbol.bytes });
+        if (report.functions.length === maxNodes) break;
+    }
     if (!modules.length) report.warnings.push('no object rows found in the component table');
     if (!totals && !modules.length) return report;
     return completeArm(report, modules, totals ?? sumModules(modules));

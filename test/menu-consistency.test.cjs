@@ -9,6 +9,12 @@ const menus = manifest.contributes.menus;
 
 const submenus = new Set((manifest.contributes.submenus ?? []).map(entry => entry.id));
 
+test('compiler preview is available from the editor only with an active project', () => {
+    const item = menus['editor/context']?.find(entry => entry.command === 'keilUtility.previewFileOptions');
+    assert.match(item?.when ?? '', /keilUtility\.hasProject/);
+    assert.match(item.when, /editorLangId/);
+});
+
 test('every contributed menu entry points at a registered command or submenu', () => {
     const missing = [];
     for (const [location, entries] of Object.entries(menus)) {
@@ -51,4 +57,13 @@ test('source-context menus only target the activeProject view', () => {
     for (const entry of sourceEntries) {
         assert.match(entry.when, /view == keilUtility\.activeProject/);
     }
+});
+
+test('dependency lookup uses the clicked tree node even with an unrelated active editor', () => {
+    const entry = menus['view/item/context'].find(item => item.command === 'keilUtility.sourceDependencies');
+    assert.match(entry.when, /keilUtility\.hasArmTarget/);
+    assert.doesNotMatch(entry.when, /resourceExtname|editorLangId/);
+    const kind = new RegExp(entry.when.split('/')[1]);
+    for (const item of ['sourceFile', 'sourceFileProtected', 'rteFile']) assert(kind.test(item));
+    for (const item of ['sourceDirectory', 'sourceFileExcluded', 'sourceFileAmbiguous']) assert(!kind.test(item));
 });

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'util';
 import { applyEdits, createScanner, Edit, findNodeAtLocation, getNodeValue, modify, Node, parseTree, ParseError, SyntaxKind } from 'jsonc-parser';
 import * as vscode from 'vscode';
 
-const cppProfile = 'Keil Utility';
+export const cppProfile = 'Keil Utilities';
 const runnerInclude = '${workspaceFolder}/**';
 export const cppWorkspaceFolderVariable = 'keilUtilityWorkspaceFolder';
 const generatedFields = new Set([
@@ -65,6 +65,15 @@ function parseConfigurations(text: string) {
     return { array, nodes, configurations: nodes.map(node => structuredClone(getNodeValue(node)) as CppProfile | null) };
 }
 
+export async function readCppProfiles(uri: vscode.Uri) {
+    const bytes = await vscode.workspace.fs.readFile(uri);
+    const parsed = parseConfigurations(Buffer.from(bytes).toString('utf8').replace(/^\uFEFF/, ''));
+    if (!parsed || parsed.configurations.some(entry => !entry || typeof entry.name !== 'string')) {
+        throw new Error(`Invalid C/C++ configuration file: ${uri.fsPath}`);
+    }
+    return parsed.configurations as (CppProfile & { name: string })[];
+}
+
 // Publisher ids this extension used under earlier names. Their generated profiles are still ours to
 // clean up; otherwise a dead provider id lingers and C/C++ falls back to its stale static profile.
 const legacyKeilProviders: ReadonlySet<string> = new Set([
@@ -72,25 +81,37 @@ const legacyKeilProviders: ReadonlySet<string> = new Set([
     'gentle120.keil-utility',
 ]);
 
-function isLegacyKeilProvider(value: unknown): boolean {
+export function isLegacyKeilProvider(value: unknown): boolean {
     return typeof value === 'string' && legacyKeilProviders.has(value);
 }
 
-function isKeilProfile(entry: CppProfile | null, provider: string): entry is CppProfile & { name: string } {
-    if (!entry || typeof entry.name !== 'string' || !/^Keil Utility(?: \(\d+\))?$/.test(entry.name)) return false;
+export function cppProfileFolder(entry: CppProfile) {
+    const variables = entry.customConfigurationVariables;
+    const value = variables && typeof variables === 'object' && !Array.isArray(variables)
+        ? (variables as CppProfile)[cppWorkspaceFolderVariable] : undefined;
+    return typeof value === 'string' ? value : undefined;
+}
+
+export function isKeilProfile(entry: CppProfile | null, provider: string): entry is CppProfile & { name: string } {
+    if (!entry || typeof entry.name !== 'string' || !/^Keil Utilit(?:y|ies)(?: \(\d+\))?$/.test(entry.name)) return false;
     if (entry.configurationProvider !== undefined && entry.configurationProvider !== provider
         && !isLegacyKeilProvider(entry.configurationProvider)) return false;
     const variables = entry.customConfigurationVariables;
-    if (variables !== undefined && (!variables || typeof variables !== 'object' || Array.isArray(variables) ||
-        Object.keys(variables).length !== 1 || typeof (variables as Record<string, unknown>)[cppWorkspaceFolderVariable] !== 'string')) {
+    if (variables !== undefined && (cppProfileFolder(entry) === undefined || Object.keys(variables ?? {}).length !== 1)) {
         return false;
     }
+    // The plural name was introduced after workspace markers. A matching name and
+    // ordinary C/C++ fields alone cannot identify a profile we generated.
+    if (entry.name.startsWith(cppProfile) && !entry.configurationProvider && !cppProfileFolder(entry)) return false;
     const { includePath, defines, compilerPath, cStandard, cppStandard, browse } = entry;
     const options = browse as Record<string, unknown> | undefined;
+    // Only profiles carrying our workspace marker can have project-specific standards.
+    const knownStandards = (cStandard === 'c89' || cStandard === 'c11') && cppStandard === 'c++17' ||
+        !!cppProfileFolder(entry) && typeof cStandard === 'string' && /^(?:c|gnu)(?:89|99|11)$/.test(cStandard) &&
+        typeof cppStandard === 'string' && /^(?:c|gnu)\+\+(?:98|03|11|14|17)$/.test(cppStandard);
     // A user can select this provider on any profile, even one with the same name.
     return Object.keys(entry).every(key => generatedFields.has(key)) && Array.isArray(includePath) &&
-        Array.isArray(defines) && typeof compilerPath === 'string' && (cStandard === 'c89' || cStandard === 'c11') &&
-        cppStandard === 'c++17' && !!options && Array.isArray(options.path) &&
+        Array.isArray(defines) && typeof compilerPath === 'string' && knownStandards && !!options && Array.isArray(options.path) &&
         options.limitSymbolsToIncludedHeaders === true && Object.keys(options).length === 2;
 }
 
@@ -254,13 +275,16 @@ export async function writeCppProperties(folder: vscode.Uri, provider: string, p
         const existing = configurations[index];
         const names = new Set(configurations.flatMap((config, position) =>
             position === index || removed.has(position) ? [] : [config?.name]));
-        if (isKeilProfile(existing, provider) && !names.has(existing.name)) {
+        if (isKeilProfile(existing, provider) && existing.name.startsWith(cppProfile) && !names.has(existing.name)) {
             name = existing.name;
         } else {
             name = cppProfile;
             for (let suffix = 2; names.has(name); suffix++) name = `${cppProfile} (${suffix})`;
         }
         entry = { name, ...(embedProvider ? { configurationProvider: provider } : {}), ...profile };
+        if (!embedProvider && entry.customConfigurationVariables === undefined) {
+            entry.customConfigurationVariables = { [cppWorkspaceFolderVariable]: folder.toString() };
+        }
     }
     const keep = !!entry && index >= 0 &&
         (promoteManagedToFirst || !external.some(position => position > index && !removed.has(position)));

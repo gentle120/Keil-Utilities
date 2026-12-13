@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/dashboard_view/components/memory/memory-tree-table.ts,
- * Apache License 2.0. Modified for Keil Utility: ku- grid classes instead of
+ * Apache License 2.0. Modified for Keil Utilities: ku- grid classes instead of
  * tt-, keil MemoryNode entries, region pills, delta badges and the original
  * keil click/keyboard semantics. Full license text:
  * LICENSES/Zephyr-IDE-Apache-2.0.txt.

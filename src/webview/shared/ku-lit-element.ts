@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/webview_shared/lit-base.ts, Apache License 2.0.
- * Modified for Keil Utility: class renamed KuLitElement, reuses the shared
+ * Modified for Keil Utilities: class renamed KuLitElement, reuses the shared
  * webview API singleton, postCommand follows the Keil `{type}` protocol.
  * Full license text: LICENSES/Zephyr-IDE-Apache-2.0.txt.
  */
@@ -10,7 +10,7 @@ import { LitElement } from 'lit';
 import { vscode } from './webview.js';
 
 /**
- * Base class for all Keil Utility webview Lit components.
+ * Base class for all Keil Utilities webview Lit components.
  *
  * Renders into light DOM so the external panel CSS and codicon stylesheet apply
  * to component content (no Shadow DOM style injection needed). Reuses the single

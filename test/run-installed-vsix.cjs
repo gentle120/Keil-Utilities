@@ -39,7 +39,7 @@ async function resolveWindowsCli(executable) {
 async function main() {
     const [vsixArg, cppArg, ...extra] = process.argv.slice(2);
     assert(vsixArg && extra.length === 0 && /\.vsix$/i.test(vsixArg), usage);
-    assert.equal(process.platform, 'win32', 'The Keil Utility installed smoke requires Windows');
+    assert.equal(process.platform, 'win32', 'The Keil Utilities installed smoke requires Windows');
     const vsix = await fs.realpath(vsixArg);
     assert((await fs.stat(vsix)).isFile(), `${vsix} is not a VSIX file`);
     const cppTools = cppArg && await fs.realpath(cppArg);

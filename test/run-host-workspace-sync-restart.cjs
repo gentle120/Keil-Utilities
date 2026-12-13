@@ -67,6 +67,17 @@ async function check(executable, root, scenario, project) {
     });
     if (failure) throw new Error(`${scenario}:\n${failure}`);
     assert.equal(JSON.parse(await fs.readFile(at('phase.json'), 'utf8')).step, 'done');
+    // A new host can pass the next phase even though the previous one threw during shutdown.
+    const logs = at('profile/logs');
+    for (const file of await fs.readdir(logs, { recursive: true })) {
+        if (path.basename(file) !== 'exthost.log') continue;
+        const entries = (await fs.readFile(path.join(logs, file), 'utf8')).split(/^(?=\d{4}-\d{2}-\d{2} )/m);
+        for (const entry of entries) {
+            if (entry.includes('[error]') && /keilUtility\.(?:exitProject|restoreProject|import)\b/.test(entry)) {
+                assert.fail(`${scenario}: workspace command failed during host restart\n${entry}`);
+            }
+        }
+    }
     const { parse } = require('jsonc-parser');
     assert.deepEqual(parse(await fs.readFile(at(workspace), 'utf8')).settings, settings);
     assert.deepEqual(await fs.readFile(at('stm32l496/MDK-ARM/Board.uvprojx')), project);

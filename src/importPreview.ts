@@ -96,6 +96,16 @@ export async function prepareImport(inputs: readonly ImportInput[], product?: Ke
     const added: KeilImport[] = [];
     const results: ImportInputResult[] = [];
     const workspaces: PreparedWorkspace[] = [];
+    const sources = new Set<string>();
+    // Share reads across overlapping workspaces only within this review pass.
+    const reads = new Map<string, ReturnType<typeof readMember>>();
+    const readOnce = (member: KeilWorkspaceMember) => {
+        if (member.reason) return readMember(member, product);
+        const key = keilPathKey(member.path);
+        const pending = reads.get(key) ?? readMember(member, product);
+        reads.set(key, pending);
+        return pending;
+    };
     let preferred: string | undefined;
     for (const { scheme, fsPath: path } of inputs) {
         if (scheme !== 'file') {
@@ -107,6 +117,9 @@ export async function prepareImport(inputs: readonly ImportInput[], product?: Ke
             results.push({ path, kind, members: [], reason: 'unsupported-extension' });
             continue;
         }
+        const key = keilPathKey(path);
+        if (sources.has(key)) continue;
+        sources.add(key);
         let source: { members: KeilWorkspaceMember[]; active?: string };
         try {
             source = kind === 'workspace' ? await readKeilWorkspaceWithMembers(path) : { members: [{ path }], active: path };
@@ -114,7 +127,7 @@ export async function prepareImport(inputs: readonly ImportInput[], product?: Ke
             results.push({ path, kind, members: [], ...failedRead(error, path) });
             continue;
         }
-        const prepared = await Promise.all(source.members.map(member => readMember(member, product)));
+        const prepared = await Promise.all(source.members.map(readOnce));
         const members = prepared.map(member => member.result);
         results.push({ path, kind, members, reason: members.length ? undefined : 'empty-workspace' });
         const eligible = prepared.flatMap(member => member.snapshot ? [member.snapshot] : []);

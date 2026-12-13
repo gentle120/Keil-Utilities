@@ -7,6 +7,11 @@ import { KuLitElement } from '../shared/ku-lit-element.js';
 import { panelText } from '../shared/panel-text.js';
 
 const ACTION_ICONS: Record<string, string> = {
+    import: 'codicon-folder-opened',
+    project: 'codicon-project',
+    target: 'codicon-target',
+    build: 'codicon-tools',
+    buildAndProgram: 'codicon-run-all',
     browseFirmware: 'codicon-folder-opened',
     refreshArtifacts: 'codicon-refresh',
     useTargetFirmware: 'codicon-discard',

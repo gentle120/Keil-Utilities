@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/dashboard_view/components/dashboard-app.ts, Apache License 2.0.
- * Modified for Keil Utility: the dashboard layout/nav became a reusable
+ * Modified for Keil Utilities: the dashboard layout/nav became a reusable
  * ku-app-shell element; pages are passed as a lit TemplateResult property and
  * selection is reported through a `nav-select` event instead of local state.
  * Full license text: LICENSES/Zephyr-IDE-Apache-2.0.txt.

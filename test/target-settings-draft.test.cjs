@@ -64,14 +64,143 @@ function makeController(storage = memoryStorage()) {
     return { controller, posted, storage, changes: () => changes };
 }
 
-test('an unsaved compiler path guards only its loaded target and stops guarding after reverting or closing the panel', async t => {
+test('undo uses acknowledged values, keeps later unrelated changes and refuses conflicts or another target', t => {
+    const { controller, posted, storage } = makeController();
+    t.after(() => controller.dispose());
+    const original = settingsData();
+    controller.load(original);
+    controller.setValue('define', 'FLAG');
+    controller.setValue('hex', false);
+    controller.save();
+    controller.handleMessage({ type: 'result', label: 'failed' });
+    assert.deepEqual(controller.history, []);
+    controller.save();
+    controller.setValue('define', 'NEWER');
+    const saved = { ...original, compiler: { ...original.compiler, define: 'FLAG' }, output: { ...original.output, hex: false } };
+    controller.handleMessage({ type: 'result', success: true, settings: saved });
+    const change = controller.history[0];
+    assert.deepEqual(change.fields, [
+        { id: 'define', before: 'A, B(1,2)', after: 'FLAG' },
+        { id: 'hex', before: true, after: false }
+    ]);
+    assert.equal(controller.undo(change), false, 'an unsaved draft takes precedence');
+    controller.revertAll();
+    controller.handleMessage({ type: 'projectState', state: 'changed' });
+    assert.equal(controller.undo(change), false);
+    controller.load({ ...saved, name: 'Other' });
+    assert.deepEqual(controller.history, []);
+    assert.equal(controller.undo(change), false);
+    controller.load({ ...saved, compiler: { ...saved.compiler, define: 'EXTERNAL' } });
+    assert.equal(controller.undo(controller.history[0]), false);
+    assert.equal(posted.filter(message => message.action === 'save').length, 2);
+    const reopened = makeController(storage);
+    t.after(() => reopened.controller.dispose());
+    reopened.controller.load({ ...saved, output: { ...saved.output, name: 'external-output' } });
+    assert.equal(reopened.controller.undo(reopened.controller.history[0]), true);
+    assert.deepEqual(reopened.posted.at(-1), {
+        action: 'save', compiler: original.compiler, output: { ...original.output, name: 'external-output' }
+    });
+    reopened.controller.handleMessage({ type: 'result', conflict: true });
+    assert.equal(reopened.controller.values.define, 'FLAG');
+    assert.equal(reopened.controller.dirtyCount, 0);
+});
+
+test('favorites, tab position and filters reopen only on the same target and toolchain', t => {
+    const { controller, storage, posted } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    controller.toggleFavorite('define');
+    controller.toggleFavorite('unknown');
+    controller.selectTab('compiler');
+    controller.rememberScroll('compiler', 157);
+    controller.setRegionFilter(true);
+    controller.setMacroFilter('flag');
+    const reopened = makeController(storage);
+    t.after(() => reopened.controller.dispose());
+    reopened.controller.load(settingsData());
+    assert.deepEqual(reopened.controller.favorites, ['define']);
+    assert.equal(reopened.controller.activeTab, 'compiler');
+    assert.equal(reopened.controller.scrollFor('compiler'), 157);
+    assert.equal(reopened.controller.enabledRegionsOnly, true);
+    assert.equal(reopened.controller.macroFilter, 'flag');
+    reopened.controller.load(settingsData({ toolchain: 'AC5' }));
+    assert.deepEqual(reopened.controller.favorites, []);
+    assert.equal(reopened.controller.enabledRegionsOnly, false);
+    assert.equal(reopened.controller.scrollFor('compiler'), 0);
+    assert.equal(reopened.controller.macroFilter, '');
+    assert.deepEqual(posted, []);
+});
+
+test('optimization presets use only supported compiler fields and preserve unrelated switches', t => {
+    const { controller } = makeController();
+    t.after(() => controller.dispose());
+    const data = toolchain => settingsData({ toolchain, native: {
+        paths: [], memory: [], commands: [], compiler: [
+            { id: `${toolchain}-Optim`, label: 'compilerOptimization', kind: 'choice', value: '2',
+                choices: ['1', '2', '4', ...(toolchain === 'AC6' ? ['7'] : [])].map(value => ({ value, label: value })) },
+            { id: `${toolchain}-wLevel`, label: 'compilerWarnings', kind: 'choice', value: '2', choices: [] },
+            ...(toolchain === 'AC5' ? [{ id: 'AC5-oTime', label: 'compilerPriority', kind: 'choice', value: '0',
+                choices: [{ value: '0', label: '-Ospace' }, { value: '1', label: '-Otime' }] }] : [])
+        ]
+    } });
+    controller.load(data('AC6'));
+    for (const [preset, level] of [['debug', '1'], ['speed', '4'], ['size', '7']]) {
+        controller.applyPreset(preset);
+        assert.deepEqual(controller.valuesForSave().native, { 'AC6-Optim': level });
+    }
+    controller.load(data('AC5'));
+    controller.applyPreset('speed');
+    assert.deepEqual(controller.valuesForSave().native, { 'AC5-Optim': '4', 'AC5-oTime': '1' });
+    controller.applyPreset('size');
+    assert.deepEqual(controller.valuesForSave().native, { 'AC5-Optim': '4' });
+    controller.load(settingsData({ resetDraft: true }));
+    controller.applyPreset('size');
+    assert.equal(controller.dirtyCount, 0);
+});
+
+test('path operations preserve search order and detect equivalent paths without silently dropping raw lines', t => {
+    const { controller } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    controller.setValue('includePath', '../Drivers\n../CMSIS\n"..\\DRIVERS\\"');
+    assert.deepEqual(controller.pathRows('includePath').map(row => row.duplicate), [false, false, true]);
+    controller.movePath('includePath', 1, 0);
+    controller.removePath('includePath', 2);
+    controller.handleMessage({ type: 'picked', field: 'includePath', values: ['../drivers', './A', '.\\B', '.\\a'] });
+    assert.equal(controller.valuesForSave().compiler.includePath, '../CMSIS;../Drivers;./A;.\\B');
+});
+
+test('macro table edits filtered definitions and adds pasted groups without splitting expressions', t => {
+    const { controller } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData());
+    controller.addMacros('TOKEN="a,b",DEBUG=1\nFN(x,y)=(x==y)\nEMPTY=');
+    controller.setMacroFilter('fn(');
+    assert.deepEqual(controller.macroRows(), [{ index: 4, name: 'FN(x,y)', value: '(x==y)' }]);
+    controller.updateMacro(4, 'EQ(x,y)', '((x)==(y))');
+    controller.removeMacro(0);
+    assert.equal(controller.valuesForSave().compiler.define, 'B(1,2),TOKEN="a,b",DEBUG=1,EQ(x,y)=((x)==(y)),EMPTY=');
+});
+
+async function settingsHost(t) {
     const { SettingsController } = loadController();
     const panels = [];
+    const commands = [];
+    const copied = [];
+    const dialogs = [];
+    const edits = [];
     const uri = fsPath => ({ fsPath, toString: () => fsPath });
     const vscode = {
-        Uri: { joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
+        Uri: { file: uri, joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
+        workspace: { isTrusted: true, getWorkspaceFolder: () => undefined },
+        commands: { executeCommand: async (...args) => commands.push(args) },
+        env: { clipboard: { writeText: async value => copied.push(value) } },
         ViewColumn: { Active: 1 },
         window: {
+            showOpenDialog: async options => {
+                dialogs.push(options);
+                return ['A', 'B', 'A'].map(name => ({ scheme: 'file', fsPath: `D:\\Board\\${name}` }));
+            },
             createWebviewPanel() {
                 const callbacks = {};
                 const controller = new SettingsController({
@@ -112,9 +241,53 @@ test('an unsaved compiler path guards only its loaded target and stops guarding 
     const data = settingsData();
     const snapshot = { project: { path: data.path, name: data.project }, projectBytes: Buffer.from('fixture') };
     const target = { name: data.name, product: 'ARM', native: data.native, controls: data.compiler, output: data.output };
-    host.showTargetSettings(uri('extension'), 'en', { loaded: () => ({ snapshot, target }) });
+    host.showTargetSettings(uri('extension'), 'en', {
+        loaded: () => ({ snapshot, target }),
+        save: async edit => {
+            edits.push(edit);
+            if (edit.compiler) target.controls = { ...target.controls, ...edit.compiler };
+            if (edit.output) target.output = { ...target.output, ...edit.output };
+        }
+    });
     const [{ callbacks, controller }] = panels;
     await callbacks.receive({ action: 'ready' });
+    return { callbacks, controller, host, data, commands, copied, dialogs, snapshot, edits };
+}
+
+test('saving an output setting does not normalize untouched compiler text', async t => {
+    const { callbacks, data, edits } = await settingsHost(t);
+    data.compiler.define = 'A, B(1,2) ';
+    await callbacks.receive({ action: 'save', compiler: data.compiler, output: { ...data.output, hex: false } });
+    assert.deepEqual(edits, [{ kind: 'settings', output: { ...data.output, hex: false } }]);
+    callbacks.dispose();
+});
+
+test('panel actions are tied to the active target and only reveal paths issued by the host', async t => {
+    const { callbacks, host, commands, copied, snapshot, controller, dialogs } = await settingsHost(t);
+    await callbacks.receive({ action: 'compareTargets' });
+    await callbacks.receive({ action: 'previewFileOptions' });
+    await callbacks.receive({ action: 'copyPath', field: 'project' });
+    await callbacks.receive({ action: 'revealPath', field: 'project', path: 'D:\\fake' });
+    await callbacks.receive({ action: 'revealPath', field: 'includePath', index: 99, path: 'D:\\fake' });
+    assert.deepEqual(copied, [snapshot.project.path]);
+    assert.equal(commands[2]?.[1]?.fsPath, snapshot.project.path);
+    assert.deepEqual(commands.map(([command]) => command), ['keilUtility.compareTargets', 'keilUtility.previewFileOptions', 'revealFileInOS']);
+    await callbacks.receive({ action: 'previewPaths', revision: 7, paths: { directory: 'Objects' } });
+    await callbacks.receive({ action: 'copyPath', revision: 6, field: 'directory', index: 0 });
+    await callbacks.receive({ action: 'copyPath', revision: 7, field: 'directory', index: 0 });
+    assert.deepEqual(copied, [snapshot.project.path, 'D:\\Board\\Objects']);
+    await callbacks.receive({ action: 'browse', field: 'includePath' });
+    assert.equal(dialogs[0].canSelectMany, true);
+    assert.equal(controller.values.includePath, '../Drivers\n../CMSIS\n.\\A\n.\\B');
+    host.notifyTargetSettings(snapshot, 'Other');
+    await callbacks.receive({ action: 'compareTargets' });
+    await callbacks.receive({ action: 'previewFileOptions' });
+    assert.equal(commands.length, 3);
+    callbacks.dispose();
+});
+
+test('an unsaved compiler path guards only its loaded target and stops guarding after reverting or closing the panel', async t => {
+    const { callbacks, controller, host, data } = await settingsHost(t);
     const draft = (project, target) => host.hasUnsavedBuildSettings?.(project, target) ?? false;
     assert.equal(draft(data.path, data.name), false);
     controller.setValue('includePath', '../Drivers\n../CMSIS\n../bsp/inc');
@@ -126,6 +299,110 @@ test('an unsaved compiler path guards only its loaded target and stops guarding 
     controller.setValue('includePath', '../bsp/inc');
     callbacks.dispose();
     assert.equal(draft(data.path, data.name), false);
+});
+
+test('compiler drafts reject invalid choices and cannot cross from AC6 to AC5 on the same target', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { controller, posted } = makeController();
+    t.after(() => controller.dispose());
+    const data = toolchain => settingsData({ toolchain, compiler: undefined, native: {
+        paths: [], memory: [], commands: [],
+        compiler: [{ id: `${toolchain}-Optim`, label: 'Optimization', value: '1', kind: 'choice',
+            choices: [{ value: '1', label: '-O0' }, { value: '3', label: '-O2' }] }]
+    } });
+    controller.load(data('AC6'));
+    assert(controller.visibleTabs().includes('compiler'));
+    controller.setValue('AC6-Optim', '99');
+    t.mock.timers.tick(250);
+    assert.equal(controller.save(), false);
+    assert.equal(controller.activeTab, 'compiler');
+    assert.match(controller.issueFor('AC6-Optim'), /Invalid option/);
+    controller.revert('AC6-Optim');
+    assert.equal(controller.dirtyCount, 0);
+    controller.setValue('AC6-Optim', '3');
+    controller.load(data('AC5'));
+    t.mock.timers.tick(250);
+    assert.equal(controller.values['AC5-Optim'], '1');
+    assert(!Object.hasOwn(controller.values, 'AC6-Optim'));
+    assert(!posted.some(message => message.action === 'save'));
+});
+
+test('setting search resolves displayed names, Keil tags, compiler flags and target values', t => {
+    const { controller } = makeController();
+    t.after(() => controller.dispose());
+    controller.load(settingsData({
+        native: {
+            paths: [{ id: 'listingDirectory', label: 'listingDirectory', kind: 'directory', value: '.\\Listings\\' }],
+            commands: [],
+            compiler: [
+                { id: 'AC6-Optim', label: 'compilerOptimization', kind: 'choice', value: '7',
+                    choices: [{ value: '7', label: '-Oz' }] },
+                { id: 'AC6-v6Lang', label: 'compilerLanguageC', kind: 'choice', value: '3',
+                    choices: [{ value: '3', label: 'C99' }] },
+                { id: 'AC6-wLevel', label: 'compilerWarnings', kind: 'choice', value: '2',
+                    choices: [{ value: '2', label: 'compilerAllWarnings' }] },
+                { id: 'AC6-useUlib', label: 'compilerMicroLib', kind: 'boolean', value: false }
+            ],
+            memory: [
+                { name: 'ROM1', section: 'externalRom', fields: [
+                    { id: 'ROM1-start', label: 'memoryStart', kind: 'address', value: '0x0' },
+                    { id: 'ROM1-enabled', label: 'memoryEnabled', kind: 'boolean', value: false },
+                    { id: 'ROM1-size', label: 'memorySize', kind: 'address', value: '0x10000' }
+                ] },
+                { name: 'IROM1', section: 'internalRom', fields: [
+                    { id: 'IROM1-enabled', label: 'memoryEnabled', kind: 'boolean', value: true },
+                    { id: 'IROM1-size', label: 'memorySize', kind: 'address', value: '0x80000' }
+                ] }
+            ]
+        }
+    }));
+    assert.equal(controller.findSettings('-Oz')[0].id, 'AC6-Optim');
+    assert.equal(controller.findSettings('C99')[0].id, 'AC6-v6Lang');
+    assert.equal(controller.findSettings('all warnings')[0].id, 'AC6-wLevel');
+    assert.equal(controller.findSettings('__MICROLIB')[0].id, 'AC6-useUlib');
+    assert.equal(controller.findSettings('ROM1-start')[0].tab, 'memory');
+    assert.equal(controller.findSettings('Listings')[0].id, 'listingDirectory');
+    const regions = () => controller.memorySections().flatMap(section => section.regions);
+    assert.equal(regions().length, 2);
+    controller.setRegionFilter(true);
+    assert.deepEqual(regions().map(region => region.name), ['IROM1']);
+    controller.revealField('ROM1-start');
+    assert.equal(controller.enabledRegionsOnly, false, 'revealing a hidden region clears its filter');
+    assert.equal(controller.focusRequest.field, 'ROM1-start');
+    assert.equal(controller.activeTab, 'memory');
+    controller.setRegionFilter(true);
+    controller.load({ ...controller.settings, toolchain: 'AC5' });
+    assert.equal(controller.enabledRegionsOnly, false, 'a newly loaded target does not keep the prior filter');
+    assert.equal(controller.dirtyCount, 0, 'search, navigation and filtering do not create a project edit');
+});
+
+test('field error lookups validate once per edit while preserving validate result isolation', t => {
+    const { controller } = makeController();
+    t.after(() => controller.dispose());
+    const nativeFields = Array.from({ length: 160 }, (_, index) => ({
+        id: `AC6-field-${index}`, label: 'memorySize', kind: 'address', value: '0x1000'
+    }));
+    controller.load(settingsData({
+        compiler: undefined,
+        native: { compiler: nativeFields, paths: [], memory: [], commands: [] }
+    }));
+    const compute = controller.computeValidationIssues.bind(controller);
+    let computations = 0;
+    controller.computeValidationIssues = () => {
+        computations++;
+        return compute();
+    };
+    for (let pass = 0; pass < 3; pass++) {
+        for (const field of nativeFields) assert.equal(controller.issueFor(field.id), undefined);
+    }
+    assert.equal(computations, 1, 'the 480 per-control checks share one form validation pass');
+    const copied = controller.validate();
+    copied.push({ name: 'injected', message: 'external mutation' });
+    assert.equal(controller.issueFor('injected'), undefined);
+
+    controller.setValue('AC6-field-0', 'invalid-address');
+    assert.match(controller.issueFor('AC6-field-0'), /Address must/);
+    assert.equal(computations, 2, 'editing invalidates the prior validation pass');
 });
 
 test('drafts use a versioned, bounded key for a normalized project and target', () => {

@@ -17,6 +17,50 @@ function loadFlashPanel(vscode) {
     return module.exports.FlashPanel;
 }
 
+test('Flash ignores late messages after closing and switches language without resetting the active panel', async () => {
+    const panels = [];
+    const actions = [];
+    const watching = [];
+    const vscode = {
+        env: { language: 'en' }, ViewColumn: { Active: 1 },
+        Uri: { joinPath: (...parts) => path.join(...parts) },
+        window: { createWebviewPanel: (_, title) => {
+            const panel = {
+                title, visible: true, posts: [],
+                webview: { cspSource: 'vscode-webview:', asWebviewUri: uri => uri,
+                    onDidReceiveMessage: handler => { panel.receive = handler; },
+                    postMessage: message => panel.posts.push(message) },
+                onDidDispose: handler => { panel.close = handler; }
+            };
+            panels.push(panel);
+            return panel;
+        } }
+    };
+    const state = { language: 'en', revision: 3, flash: { profile: {}, backends: [] } };
+    const view = new (loadFlashPanel(vscode))('C:/extension', () => state, async message => actions.push(message),
+        undefined, active => watching.push(active));
+    view.show();
+    const [old] = panels;
+    await old.receive({ type: 'ready' });
+    old.close();
+    view.show();
+    const current = panels[1];
+    await old.receive({ type: 'ready' });
+    assert.equal(current.posts.length, 0, 'a closed webview cannot initialize its replacement');
+    await current.receive({ type: 'ready' });
+    await current.receive({ type: 'page', id: 'debug' });
+    await old.receive({ type: 'page', id: 'connection' });
+    await old.receive({ type: 'action', action: 'flash', revision: 3 });
+    assert.deepEqual(actions, []);
+    assert.deepEqual(watching, [true, false, true, false]);
+    state.language = 'zh-CN';
+    view.update();
+    assert.match(current.title, /烧录与调试/);
+    assert.equal(current.posts.at(-1).messages.title, '烧录与调试');
+    view.update();
+    assert.equal(current.posts.at(-1).messages, undefined, 'regular probe updates omit the dictionary');
+});
+
 test('the Flash panel requests passive probe updates only on visible connection pages', async () => {
     let receive, changed, dispose;
     const panel = {
@@ -89,6 +133,15 @@ test('flash workbench shows the configured backend target rather than the Keil d
         panel.update();
         assert.equal(view.connection.chip, target);
     }
+
+    const recovery = { action: 'configureInstallation', label: 'Select Keil installation folder' };
+    state.build = { enabled: false, reason: 'µVision not detected', recovery };
+    state.flash.recovery = recovery;
+    state.flash.firmwareReason = state.build.reason;
+    panel.update();
+    assert.deepEqual(view.connection.recoveryAction, recovery);
+    assert.deepEqual(view.build.recoveryAction, recovery);
+    assert.equal(view.build.reason, state.build.reason);
 
     const hex = 'C:/board/out_file/SEEKFREE.hex';
     state.project = { ...state.project, device: 'AI32G12K128 Series', toolchain: 'C251' };

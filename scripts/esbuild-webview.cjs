@@ -1,5 +1,5 @@
 /**
- * Bundles the three editor-area webview entries with esbuild.
+ * Bundles the editor-area webview entries with esbuild.
  *
  * Each entry imports its CSS (base/panel + panel-specific), so esbuild emits a
  * sibling index.css next to index.js. Output is IIFE for the browser; the host
@@ -17,6 +17,7 @@ esbuild.build({
         'src/webview/report/index.ts',
         'src/webview/flash/index.ts',
         'src/webview/environment/index.ts',
+        'src/webview/source/index.ts',
         'src/webview/settings/index.ts'
     ],
     outdir: 'out/webview',

@@ -15,6 +15,36 @@ import type { RememberedTarget } from '../state/stateStore';
 import type { TextKey } from '../strings';
 import { runUv4, uv4Succeeded } from '../uv4';
 
+export function revealBuildOutput(output: vscode.OutputChannel, task: TaskExecution | undefined, kind: Status['kind']): void {
+    if (task || (kind !== 'running' && kind !== 'failed')) return;
+    const mode = vscode.workspace.getConfiguration('keilUtility').get<string>('buildOutput', 'always');
+    if ((mode === 'always' && kind === 'running') || (mode === 'onError' && kind === 'failed')) output.show(true);
+}
+
+function buildLogWriter(output: vscode.OutputChannel, task?: TaskExecution) {
+    const line = (text: string) => {
+        output.appendLine(text);
+        task?.write(text);
+    };
+    let streamed = false;
+    let trailingNewline = true;
+    const chunk = (text: string) => {
+        if (!text) return;
+        streamed = true;
+        trailingNewline = text.endsWith('\n');
+        output.append(text);
+        if (task?.writeChunk) task.writeChunk(text);
+        else task?.write(text);
+    };
+    const finish = (text: string, emptyMessage?: string) => {
+        if (!streamed) {
+            const final = text.trimEnd() || emptyMessage;
+            if (final) line(final);
+        } else if (!trailingNewline) line('');
+    };
+    return { line, chunk, finish };
+}
+
 export interface WorkspaceBuildImages {
     before?: FirmwareFile;
     after?: FirmwareFile;
@@ -25,7 +55,7 @@ export interface WorkspaceBuildImages {
 
 export interface WorkspaceBuildPublication {
     paths: ReadonlySet<string>;
-    existingListings?: ReadonlyMap<string, FirmwareFile>;
+    reportListings?: ReadonlyMap<string, FirmwareFile>;
 }
 
 /**
@@ -92,12 +122,16 @@ export class BuildOperations {
         const configuration = vscode.workspace.getConfiguration('keilUtility');
         const continueOnError = configuration.get<boolean>('workspaceBuild.continueOnError', false);
         const maxParallel = Math.max(1, Math.min(4, Math.trunc(configuration.get<number>('workspaceBuild.maxParallel', 1)) || 1));
-        const write = (line: string) => {
-            host.output.appendLine(line);
-            task?.write(`${line}\n`);
-        };
+        const { line: write } = buildLogWriter(host.output, task);
+        let pending: BuildAttempt | undefined;
         const setStatus = (kind: Status['kind']) => {
+            if (pending && kind !== 'running') {
+                // No parsed report was published for this target (cancelled, skipped or failed early).
+                pending.status = { kind: kind === 'failed' ? 'failed' : 'cancelled', action };
+            }
             host.setBuildStatus({ kind, action });
+            if (kind !== 'running') write(host.statusText({ kind, action }));
+            revealBuildOutput(host.output, task, kind);
             host.update();
         };
         const stillOpen = (key: string) => host.projects.some(candidate => keilPathKey(candidate) === key);
@@ -108,14 +142,17 @@ export class BuildOperations {
                 return false;
             }
             host.clearBuildReport();
-            host.setBuildAttempt(undefined);
-            host.output.show(true);
-            write(`\n${host.statusText({ kind: 'running', action })}`);
+            const activeAtStart = host.current();
+            pending = activeAtStart && {
+                projectPath: activeAtStart.project.path, target: activeAtStart.target.name, scope: 'target',
+                action, started: Date.now(), status: { kind: 'running', action }
+            };
+            host.setBuildAttempt(pending);
             setStatus('running');
+            write(`\n${host.statusText({ kind: 'running', action })}`);
             const entries: WorkspaceBuildEntry[] = [];
             const snapshots = new Map<string, ProjectSnapshot>();
             const preparationFailures: { projectPath: string; targetName?: string; order: number }[] = [];
-            const activeAtStart = host.current();
             const activeSnapshot = host.snapshot;
             for (const [order, path] of projects.entries()) {
                 if (signal.aborted) break;
@@ -149,7 +186,7 @@ export class BuildOperations {
                 } catch (error) {
                     if (signal.aborted) break;
                     write(`${basename(path)}: ${String(error)}`);
-                    host.recordBuildHistory?.({ projectPath: path, target: targetName ?? '-', action, started,
+                    host.recordBuildHistory?.({ projectPath: path, target: targetName ?? '-', action, scope: 'target', started,
                         status: { kind: 'failed', action } });
                     if (!continueOnError) throw error;
                     preparationFailures.push({ projectPath: path, targetName, order });
@@ -160,17 +197,12 @@ export class BuildOperations {
                 return false;
             }
 
-            const reports = new Map<string, { project: KeilProjectDocument; attempt: BuildAttempt; report: BuildReport; log: string }>();
+            const reports = new Map<string, { project: KeilProjectDocument; attempt: BuildAttempt; report?: BuildReport; log: string }>();
             const result = entries.length ? await runWorkspaceBuild({
                 executable, entries, action, signal, continueOnError, maxParallel,
-                onOutput: text => {
-                    host.output.append(text);
-                    if (task?.writeChunk) task.writeChunk(text);
-                    else task?.write(text);
-                },
-                run: async (tool, runAction, projectPath, targetName, runSignal, _beforeSpawn, onOutput) => {
+                run: async (tool, runAction, projectPath, targetName, runSignal) => {
                     const key = keilPathKey(projectPath);
-                    const attempt: BuildAttempt = { projectPath, target: targetName, action, started: Date.now(),
+                    const attempt: BuildAttempt = { projectPath, target: targetName, action, scope: 'target', started: Date.now(),
                         executable: tool, status: { kind: 'running', action } };
                     const clock = performance.now();
                     let parsed: BuildReport | undefined;
@@ -210,6 +242,7 @@ export class BuildOperations {
                         let confirmed = false;
                         let unchanged = false;
                         try {
+                            const log = buildLogWriter(host.output, task);
                             const compiled = await runUv4(tool, runAction, projectPath, targetName, runSignal, async () => {
                                 await host.preflight(quiet, runAction);
                                 if (!stillOpen(key)) throw new ProjectConflict();
@@ -222,11 +255,18 @@ export class BuildOperations {
                                 if (!stillOpen(key)) throw new ProjectConflict();
                                 runSignal?.throwIfAborted();
                                 baseline = { before, beforeArtifacts };
-                            }, onOutput);
-                            parsed = parseBuildLog(dirname(projectPath), compiled.output);
+                            }, log.chunk);
+                            log.finish(compiled.output, compiled.cancelled ? undefined : host.t('noLog'));
+                            if (compiled.outputTruncated) write(host.t('buildLogTruncated'));
                             attempt.exit = compiled.code === null ? compiled.signal ?? undefined : String(compiled.code);
+                            if (compiled.cancelled) {
+                                attempt.status = { kind: 'cancelled', action };
+                                reports.set(key, { project: quiet.project, attempt, log: '' });
+                                return compiled;
+                            }
+                            parsed = parseBuildLog(dirname(projectPath), compiled.output);
                             const success = uv4Succeeded(runAction, compiled) && parsed.errors === 0;
-                            attempt.status = { kind: compiled.cancelled ? 'cancelled' : !success ? 'failed'
+                            attempt.status = { kind: !success ? 'failed'
                                 : parsed.warnings || compiled.code === 1 ? 'warnings' : 'success', action };
                             confirmed = success && parsed.hasTotals && !compiled.outputTruncated;
                             unchanged = confirmed && compiled.code === 0 && runAction === 'build' && target.product === 'ARM' &&
@@ -243,6 +283,8 @@ export class BuildOperations {
                                 attempt.capturedMemory = await host.captureReportMemory(quiet.project, target, published, unchanged)
                                     .catch(error => { write(String(error)); return undefined; });
                             }
+                            attempt.confirmed = publishConfirmed && !runSignal?.aborted;
+                            attempt.unchanged = unchanged;
                         }
                     } catch (error) {
                         attempt.status = { kind: runSignal?.aborted ? 'cancelled' : 'failed', action };
@@ -257,11 +299,12 @@ export class BuildOperations {
             const active = host.current();
             const selectedReport = active && reports.get(keilPathKey(active.project.path));
             if (active && selectedReport?.project === active.project && selectedReport.attempt.target === active.target.name) {
+                pending = undefined;
                 host.setBuildAttempt(selectedReport.attempt);
-                host.publishReport(selectedReport.report, selectedReport.log);
+                if (selectedReport.report) host.publishReport(selectedReport.report, selectedReport.log);
             }
             host.publishWorkspaceDiagnostics(entries.flatMap(entry =>
-                reports.get(keilPathKey(entry.projectPath))?.report.diagnostics ?? []));
+                reports.get(keilPathKey(entry.projectPath))?.report?.diagnostics ?? []));
             const failed = [...preparationFailures, ...(result?.failures.map(failure => failure.entry) ?? [])]
                 .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
             const success = !!result?.success && !failed.length;
@@ -274,7 +317,8 @@ export class BuildOperations {
                 write(message);
                 if (!result?.cancelled) void vscode.window.showErrorMessage(message);
             }
-            setStatus(result?.cancelled ? 'cancelled' : success ? 'success' : 'failed');
+            const warnings = [...reports.values()].some(({ attempt }) => attempt.status.kind === 'warnings');
+            setStatus(result?.cancelled ? 'cancelled' : !success ? 'failed' : warnings ? 'warnings' : 'success');
             return success;
         }).catch(error => {
             setStatus(operationSignal?.aborted || task?.signal?.aborted ? 'cancelled' : 'failed');
@@ -302,13 +346,14 @@ export class BuildOperations {
         host.clearBuildReport();
         const clock = performance.now();
         const attempt: BuildAttempt = {
-            projectPath: selected.project.path, target: target.name, action: 'build', started: Date.now(),
+            projectPath: selected.project.path, target: target.name, action: 'build', scope: 'file', started: Date.now(),
             executable: plan.executable, status: { kind: 'running', action: 'build' }
         };
         host.setBuildAttempt(attempt);
         host.setBuildStatus(attempt.status);
-        host.output.show(true);
-        host.output.appendLine(`\\n${host.t('singleCompileStart', basename(sourcePath)).replace('{1}', () => target.name)}`);
+        revealBuildOutput(host.output, task, 'running');
+        const log = buildLogWriter(host.output, task);
+        log.line(`\n${host.t('singleCompileStart', basename(sourcePath)).replace('{1}', () => target.name)}`);
         host.update();
         return await host.withOperation('build', task, async signal => {
             const operationRevision = host.revision;
@@ -316,11 +361,7 @@ export class BuildOperations {
             try {
                 await host.preflight(selected, 'build');
                 signal.throwIfAborted();
-                const result = await runSingleFileCompile(plan, signal, text => {
-                    host.output.append(text);
-                    if (task?.writeChunk) task.writeChunk(text);
-                    else task?.write(text);
-                }, undefined, async () => {
+                const result = await runSingleFileCompile(plan, signal, log.chunk, undefined, async () => {
                     await host.preflight(selected, 'build');
                     if (selected !== host.snapshot || target !== host.current()?.target
                         || host.revision !== operationRevision || host.disposed) {
@@ -328,19 +369,21 @@ export class BuildOperations {
                     }
                     signal.throwIfAborted();
                 });
+                log.finish(result.output);
                 if (signal.aborted || result.cancelled) {
                     attempt.status = { kind: 'cancelled', action: 'build' };
                     host.setBuildStatus(attempt.status);
                     return false;
                 }
+                if (result.timedOut) log.line(host.t('singleCompileTimeout', basename(sourcePath)));
+                if (result.outputTruncated) log.line(host.t('buildLogTruncated'));
                 report = parseBuildLog(dirname(selected.project.path), result.output);
                 host.publishReport(report, result.output);
                 attempt.exit = result.code === null ? result.signal ?? undefined : String(result.code);
                 const failed = result.timedOut || result.outputTruncated || result.code !== 0 || !!report.errors;
                 attempt.status = { kind: failed ? 'failed' : report.warnings ? 'warnings' : 'success', action: 'build' };
                 host.setBuildStatus(attempt.status);
-                host.output.appendLine(host.t('exitCode', String(result.code ?? result.signal ?? '-')));
-                if (failed && !task) host.output.show(true);
+                log.line(host.t('exitCode', String(result.code ?? result.signal ?? '-')));
                 return !failed;
             } catch (error) {
                 if (signal.aborted) {
@@ -353,6 +396,8 @@ export class BuildOperations {
                 throw error;
             } finally {
                 attempt.elapsed = performance.now() - clock;
+                log.line(host.statusText(attempt.status));
+                revealBuildOutput(host.output, task, attempt.status.kind);
                 host.recordBuildHistory?.(attempt, report);
                 host.update();
             }

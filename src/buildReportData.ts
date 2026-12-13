@@ -3,14 +3,15 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promis
 import { basename, dirname, extname, join, relative } from 'path';
 import type { Uri } from 'vscode';
 import { buildArtifacts, linkerListingLocations, outputDirectory, readFirmware, sameFirmware, targetFirmware, type FirmwareFile } from './artifacts';
-import type { BuildReport } from './buildLog';
+import { unlocatedHeadline, type BuildReport } from './buildLog';
 import { parseBuildTranscript } from './buildPhases';
+import type { BuildHistoryStore } from './features/buildHistory';
 import type { KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
 import { keilPathKey, keilOutputName, resolveKeilPath } from './KeilProjectDocument';
 import { decodeKeilXml, element, elements, parseXml, value, type XmlNode } from './keilXml';
 import { applySnapshot, mapTotals, readMapReport, snapshotOf, type MapSnapshot } from './mapFile';
 import { armCpuMemory } from './nativeTargetOptions';
-import type { ArtifactKind, ArtifactRow, MapReport, ReportBuild, ReportData, ReportDiagnostic, ReportLanguage } from './report/protocol';
+import type { ArtifactKind, ArtifactRow, MapReport, ReportBuild, ReportData, ReportDiagnostic, ReportLanguage, ReportToolMessage } from './report/protocol';
 
 const logLimit = 400 * 1024;
 
@@ -38,10 +39,15 @@ export interface CapturedReportMemory {
     readonly owner: string;
     readonly map: MapReport | undefined;
     readonly previous?: MapSnapshot;
+    readonly reused?: boolean;
 }
 
 /** Assemble a report without changing the build or the delta baseline. */
-export async function collectReportData(input: ReportInput, storage: Uri | undefined, options: { memoryDelta?: boolean } = {}): Promise<ReportData> {
+export async function collectReportData(input: ReportInput, storage: Uri | undefined, options: {
+    memoryDelta?: boolean;
+    capacityWarningPercent?: number;
+    history?: BuildHistoryStore;
+} = {}): Promise<ReportData> {
     const { project, target } = input;
     const output = outputDirectory(project, target);
     const listing = target.listing ? resolveKeilPath(dirname(project.path), target.listing) : output;
@@ -50,7 +56,9 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
     const transcriptLog = input.log && input.log.length > logLimit
         ? input.log.slice(0, Math.round(logLimit / 6)) + '\n[... ' + Math.round((input.log.length - logLimit) / 1024) + ' KB omitted ...]\n' + input.log.slice(-Math.round(logLimit * 5 / 6))
         : input.log;
-    if (input.log && transcriptLog !== input.log) notes.push(`log trimmed to ${Math.round(logLimit / 1024)} KB (head and tail kept)`);
+    if (input.log && transcriptLog !== input.log) notes.push(input.language === 'zh-cn'
+        ? `构建日志已裁剪至 ${Math.round(logLimit / 1024)} KB，保留开头和末尾。`
+        : `Log trimmed to ${Math.round(logLimit / 1024)} KB (head and tail kept).`);
     const transcript = parseBuildTranscript(input.log, diagnostics, input.build?.elapsedMs, {
         root: dirname(project.path),
         sources: target.groups?.flatMap(group => group.files.map(file => file.path)),
@@ -58,16 +66,20 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
         failed: input.build?.status === 'failed'
     });
     const capture = input.capturedMemory?.owner === baselineOwner(project, target) ? input.capturedMemory : undefined;
-    const [artifacts, memory, capacity] = await Promise.all([
+    // Even a rejected or explicitly empty snapshot rules out borrowing another target's listing.
+    const diskOnly = !input.build && !input.report && !input.log && !input.capturedMemory;
+    const threshold = options.capacityWarningPercent ?? 90;
+    const [artifacts, memory, capacity, history] = await Promise.all([
         readArtifacts(project, target, output, storage?.fsPath),
-        capture ? structuredClone(capture.map) : readMemory(project, target),
-        readCapacity(project, target, input.projectBytes)
+        capture ? capture.map && structuredClone({ ...capture.map, functions: undefined }) : diskOnly ? readMemory(project, target) : undefined,
+        readCapacity(project, target, input.projectBytes),
+        options.history?.forReport(project.path, target.name, input.language === 'zh-cn' ? 'zh-CN' : 'en', capture)
     ]);
-    if (memory) {
-        if (options.memoryDelta !== false) applySnapshot(memory, capture?.previous);
-    } else {
-        notes.push('no linker listing available for this target');
-    }
+    if (memory) delete memory.functions;
+    const memorySource: ReportData['memorySource'] = memory?.regions.length
+        ? (capture ? (capture.reused ? 'reused' : 'captured') : 'disk')
+        : input.report?.size ? 'log' : 'unavailable';
+    if (memory && memorySource === 'captured' && options.memoryDelta !== false) applySnapshot(memory, capture?.previous);
     const size = buildSize(input.report, memory);
     const status = input.build?.status;
     const result: ReportBuild['result'] = status === 'success' || status === 'warnings' || status === 'failed' || status === 'cancelled'
@@ -75,7 +87,7 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
         : status === 'running' || status === 'started' || status === 'preparing' || status === 'confirming' ? 'running'
         : input.report && input.report.errors > 0 ? 'failed' : input.report ? 'success' : 'unknown';
     const build = {
-        ...(input.build?.at ? { at: input.build.at } : {}),
+        at: input.build?.at ?? input.build?.started,
         result,
         ...(transcript.elapsedMs ? { elapsedMs: transcript.elapsedMs } : {}),
         errors: input.report?.errors ?? diagnostics.filter(entry => entry.severity === 'error').length,
@@ -95,15 +107,28 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
         build,
         ...(size ? { size } : {}),
         capacity,
+        capacityWarningPercent: Number.isInteger(threshold) && threshold >= 0 && threshold <= 100 ? threshold : 90,
+        history,
         diagnostics,
+        toolMessages: (input.report?.messages ?? []).map(reportToolMessage),
+        ...(input.report?.messagesTruncated ? { toolMessagesTruncated: true } : {}),
         units: transcript.units,
         phases: transcript.phases,
         ...(memory ? { memory } : {}),
+        memorySource,
+        ...(diskOnly && memorySource === 'unavailable' ? { listingIssue: memory ? 'unreadable' : 'missing' } : {}),
         artifacts,
         ...(transcriptLog ? { log: { text: transcriptLog, truncated: transcriptLog !== input.log } } : {}),
         notes,
         generatedAt: Date.now()
     };
+}
+
+function reportToolMessage(message: string): ReportToolMessage {
+    const first = message.trimStart().split(/\r?\n/, 1)[0];
+    const headline = unlocatedHeadline(first) ?? first;
+    const level = /(?:^\**\s*|:\s*)(?:fatal\s+)?(error|warning)(?=[:\s]|$)/i.exec(headline)?.[1].toLowerCase();
+    return { severity: level === 'warning' ? 'warning' : 'error', message };
 }
 
 function reportDiagnostics(report: BuildReport | undefined, root: string): ReportDiagnostic[] {
@@ -124,12 +149,14 @@ function relativeDisplay(root: string, file: string): string {
     return (rel && !rel.startsWith('..') ? rel : file).replace(/\\/g, '/');
 }
 
-function buildSize(report: BuildReport | undefined, memory: MapReport | undefined): ReportData['size'] {
+export function buildSize(report: BuildReport | undefined, memory: MapReport | undefined): ReportData['size'] {
     const parsed = report?.size;
     if (parsed?.kind === 'arm') return parsed;
     if (parsed?.kind === '8051') {
+        // BL51/LX51 report bytes.bits, so 12.3 occupies 12 bytes and 3 bits.
+        const [bytes, bits = '0'] = parsed.data.split('.');
         return {
-            kind: '8051', code: parsed.code, data: Number(parsed.data) || 0, xdata: parsed.xdata,
+            kind: '8051', code: parsed.code, data: Number(bytes) + Number(bits) / 8, xdata: parsed.xdata,
             ...(parsed.constant !== undefined ? { constant: parsed.constant } : {}),
             ...(parsed.extendedData !== undefined ? { extendedData: parsed.extendedData } : {})
         };
@@ -293,7 +320,7 @@ function safe(value: string): string {
     return value.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 80) || 'target';
 }
 
-function baselineOwner(project: KeilProjectDocument, target: KeilTarget): string {
+export function baselineOwner(project: Pick<KeilProjectDocument, 'path'>, target: Pick<KeilTarget, 'name'>): string {
     return JSON.stringify([keilPathKey(project.path), target.name]);
 }
 

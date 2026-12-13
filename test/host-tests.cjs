@@ -28,7 +28,7 @@ const { verifySharedLegacyOutput } = require('./host-legacy-output-regression.cj
 
 const providerId = require('./extension-id.cjs');
 const managedCpp = configurations => configurations.find(entry =>
-    /^Keil Utility(?: \(\d+\))?$/.test(entry?.name ?? '') &&
+    /^Keil Utilities(?: \(\d+\))?$/.test(entry?.name ?? '') &&
     Array.isArray(entry?.includePath) && Array.isArray(entry?.defines) &&
     entry?.compilerPath === '' && entry?.intelliSenseMode === 'clang-arm' && Array.isArray(entry?.browse?.path) &&
     entry.browse.limitSymbolsToIncludedHeaders === true);
@@ -95,6 +95,7 @@ async function runConfiguredTask(label, timeoutMs = 15000) {
         if (!task) await new Promise(resolve => setTimeout(resolve, 100));
     } while (!task && Date.now() < deadline);
     assert(task, `Could not resolve the configured task ${label}.`);
+    assert.equal(task.presentationOptions.reveal, vscode.TaskRevealKind.Never, 'tasks.json can keep a configured task hidden');
     let timer;
     let subscription;
     const finished = new Promise((resolve, reject) => {
@@ -132,7 +133,7 @@ async function verifyPreLaunchBuild(root) {
     const project = path.join(root, 'PreLaunch Board.uvprojx');
     const installation = path.join(root, 'Keil');
     const events = [];
-    const debugName = 'Keil Utility pre-launch task regression';
+    const debugName = 'Keil Utilities pre-launch task regression';
     const debugProgram = path.join(root, 'prelaunch-debug-target.js');
     let taskExecution;
     let taskRunning = false;
@@ -231,7 +232,7 @@ async function verifyPreLaunchBuild(root) {
         };
 
         const result = await withDeadline(vscode.commands.executeCommand('keilUtility.debug'),
-            'Keil Utility Debug command', 7000);
+            'Keil Utilities Debug command', 7000);
         assert.equal(result, true,
             `the Debug command completes (events: ${events.join(', ')}; task exit code: ${taskExitCode}; ` +
             `startDebugging result: ${debugStartResult})`);
@@ -285,6 +286,8 @@ async function verifyWorkspaceBuild(root) {
     const uv4 = require('../out/src/uv4');
     const { mirrorDirectory } = require('../out/src/outputMirror');
     const { WorkbenchViews } = require('../out/src/workbenchViews');
+    const { FlashPanel } = require('../out/src/flashPanel');
+    const originalFlashUpdate = FlashPanel.prototype.update;
     const originalRun = uv4.runUv4;
     const originalUpdate = WorkbenchViews.prototype.update;
     const healthy = path.join(root, 'Healthy.uvprojx');
@@ -299,7 +302,12 @@ async function verifyWorkspaceBuild(root) {
     const command = (name, ...args) => vscode.commands.executeCommand(`keilUtility.${name}`, ...args);
     const validOptions = optionsXml('Debug', null);
     let workbench;
+    let state;
     try {
+        FlashPanel.prototype.update = function () {
+            state = this.readState();
+            return originalFlashUpdate.call(this);
+        };
         WorkbenchViews.prototype.update = function (...args) {
             workbench = this;
             return originalUpdate.apply(this, args);
@@ -357,10 +365,17 @@ async function verifyWorkspaceBuild(root) {
         assert.equal(await fs.readFile(path.join(mirror, 'workspace.elf'), 'utf8'), 'new image from the healthy project');
         assert.equal(existsSync(path.join(mirror, 'workspace.map')), false, 'the stale listing is not attributed to the healthy build');
         assert.equal(existsSync(path.join(path.dirname(native), 'workspace.elf')), false, 'generated ELF stays out of native outputs');
+        await command('useProject', healthy);
+        await command('buildFlash');
+        assert.equal(await command('workspaceRebuild'), false);
+        assert.equal(state.build.kind, 'failed', 'the whole workspace still reports the broken member');
+        assert.equal(state.flash.firmware?.provenance, 'recent', 'the active project produced a verified image');
+        assert.equal(state.flash.firmwareReason, undefined, 'a failed peer cannot invalidate a verified active target');
         console.log('Extension Host: stale project rows close by path, and healthy workspace builds publish diagnostics and owned artifacts.');
     } finally {
         uv4.runUv4 = originalRun;
         WorkbenchViews.prototype.update = originalUpdate;
+        FlashPanel.prototype.update = originalFlashUpdate;
         await fs.writeFile(options, validOptions);
     }
 }
@@ -385,6 +400,7 @@ async function verifyCombinedOperation(project, executable) {
     let next;
     let operations;
     let workbenchTooltip;
+    let buildButton;
     let dispatch;
     let updateFirmware = false;
     let replaceBeforeSpawn = false;
@@ -398,12 +414,14 @@ async function verifyCombinedOperation(project, executable) {
         WorkbenchViews.prototype.update = function () {
             originalWorkbenchUpdate.call(this);
             workbenchTooltip = this.buildStatus.tooltip;
+            buildButton = this.buildStatus.command;
         };
         uv4.runUv4 = async (_exe, action, _file, _target, _signal, beforeSpawn) => {
             attempts.push(action);
             if (action === 'flash' && replaceBeforeSpawn) await fs.appendFile(executable, 'replacement image');
             await beforeSpawn();
             if (action === 'flash') {
+                assert.equal(buildButton, undefined, 'the status bar must not stop programming as if it were a build');
                 passedFlashPreflight = true;
                 return { code: 0, signal: null, output: 'Flash Load finished.' };
             }
@@ -509,9 +527,14 @@ async function verifyCombinedOperation(project, executable) {
             assert.equal(await dispatch({ action: 'stop', revision: operationRevision - 1 }), false,
                 'a stale stop request cannot cancel a different operation');
             assert.equal(runningSignal.aborted, false);
-            await dispatch({ action: 'stop', revision: operationRevision });
+            assert.equal(buildButton?.command, 'keilUtility.stop');
+            assert.equal(buildButton.arguments[0].revision, operationRevision);
+            await vscode.commands.executeCommand(buildButton.command, ...buildButton.arguments);
             assert.equal(runningSignal.aborted, true, 'the toolbar operation receives cancellation');
+            assert.equal(buildButton, undefined, 'a second click cannot queue a second stop');
             assert.equal(operations.operation.cancelling, true);
+            assert.equal(await dispatch({ action: 'stop', revision: operationRevision }), false,
+                'a delayed duplicate stop does not claim the already cancelled operation');
             assert.equal(operations.idle, false, 'stop does not release the process before exit');
             assert.equal(await vscode.commands.executeCommand('keilUtility.build'), false,
                 'another operation cannot start before the cancelled process exits');
@@ -520,6 +543,7 @@ async function verifyCombinedOperation(project, executable) {
             assert.equal(operations.build.kind, 'cancelled');
             assert.equal(operations.operation, undefined);
             assert.equal(operations.idle, true);
+            assert.equal(buildButton, 'keilUtility.build');
         } finally {
             releaseProcess?.();
             uv4.runUv4 = immediateRun;
@@ -1253,7 +1277,7 @@ async function verifyCppPropertiesRetry(root, profile) {
         assert(blocked, 'the first attempt to replace the existing file was blocked');
         assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')).configurations, [
             { name: 'Local', defines: ['USER=1'] },
-            { name: 'Keil Utility', configurationProvider: providerId, ...profile }
+            { name: 'Keil Utilities', configurationProvider: providerId, ...profile }
         ]);
 
         await fs.writeFile(file, original);
@@ -1528,7 +1552,7 @@ async function verifyAc5StandaloneHeader(root, installation, { separateMetadata 
     }
     assert(propertiesWhenAdded, 'C/C++ can read the managed configuration as soon as the AC5 root is added');
     const initialProfiles = JSON.parse(propertiesWhenAdded).configurations;
-    assert.deepEqual(initialProfiles.map(profile => profile.name), ['Keil Utility'], 'a fresh root starts with only the managed profile');
+    assert.deepEqual(initialProfiles.map(profile => profile.name), ['Keil Utilities'], 'a fresh root starts with only the managed profile');
     const initialProfile = managedCpp(initialProfiles);
     assert(initialProfile?.includePath.includes(path.dirname(stdint)), 'the initial profile already includes ARMCC headers');
     assert(!initialProfile?.defines.some(macro => /^__(?:CC_ARM|ARMCC_VERSION)(?:=|$)/.test(macro)),
@@ -1555,7 +1579,7 @@ async function verifyAc5StandaloneHeader(root, installation, { separateMetadata 
         diagnostics = vscode.languages.getDiagnostics(header).filter(item => item.source === 'C/C++' &&
             item.severity === vscode.DiagnosticSeverity.Error);
         // A known semantic error proves the parser ran; initially empty diagnostics do not count.
-        if (activeConfig === 'Keil Utility' && diagnostics.some(isSentinel)) break;
+        if (activeConfig === 'Keil Utilities' && diagnostics.some(isSentinel)) break;
         await new Promise(resolve => setTimeout(resolve, 250));
     } while (Date.now() < deadline);
     const properties = await fs.readFile(propertiesFile, 'utf8');
@@ -1564,7 +1588,7 @@ async function verifyAc5StandaloneHeader(root, installation, { separateMetadata 
     const issues = diagnostics.map(item => `${item.range.start.line + 1}: ${item.message}`).join('\n') || '(none)';
     const editor = vscode.window.activeTextEditor?.document;
     assert.equal(editor?.uri.fsPath, header.fsPath, 'the standalone header stays active during verification');
-    assert.equal(activeConfig, 'Keil Utility',
+    assert.equal(activeConfig, 'Keil Utilities',
         `C/C++ selects the Keil profile for the standalone ${document.languageId} header:\n${issues}`);
     assert(diagnostics.some(isSentinel), `C/C++ did not parse the standalone ${document.languageId} header:\n${issues}`);
     assert(diagnostics.every(isSentinel), `C/C++ rejected the installed ARMCC stdint header or AC5 types/constants:\n${issues}`);
@@ -1727,12 +1751,12 @@ async function verifyWorkspaceIntelliSense(root) {
         previous = current;
         const sourceConfigurationProvided = providerCalls.some(call =>
             call.method === 'provideConfigurations' && call.sourceRequested && call.providedCount > 0);
-        if (activeConfig === 'Keil Utility' && activeConfigFolder === expectedFolder &&
+        if (activeConfig === 'Keil Utilities' && activeConfigFolder === expectedFolder &&
             sourceConfigurationProvided && stable >= 10) break;
         await new Promise(resolve => setTimeout(resolve, 500));
     } while (Date.now() < deadline);
     const hadInitialMatchingErrors = matchingDiagnostics.length > 0;
-    assert.equal(activeConfig, 'Keil Utility', 'cpptools selects the managed Keil configuration for the real source file');
+    assert.equal(activeConfig, 'Keil Utilities', 'cpptools selects the managed Keil configuration for the real source file');
     assert.equal(activeConfigFolder, expectedFolder,
         'cpptools selects the managed configuration belonging to the source file workspace folder');
     const definitions = [];
@@ -1826,7 +1850,7 @@ async function verifyWorkspaceIntelliSense(root) {
     } while (Date.now() < refreshDeadline);
     vscode.commands.executeCommand = originalExecuteCommand;
     assert(sourceRestarts.length <= 2 && (!hadInitialMatchingErrors || sourceRestarts.length >= 1),
-        `Keil Utility did not clear initial HAL diagnostics or exceeded the bounded retry: ${JSON.stringify(observedRestarts)}`);
+        `Keil Utilities did not clear initial HAL diagnostics or exceeded the bounded retry: ${JSON.stringify(observedRestarts)}`);
     const automaticDiagnostics = matchingDiagnostics;
     if (automaticDiagnostics.length) {
         await originalExecuteCommand.call(vscode.commands, restartCommand, sourceUri);
@@ -1914,7 +1938,7 @@ async function run() {
     const cppConfig = async () => require('jsonc-parser').parse(await fs.readFile(cppFile, 'utf8'));
     await fs.mkdir(path.dirname(cppFile));
     const existingKeilCpp = {
-        name: 'Keil Utility', configurationProvider: providerId,
+        name: 'Keil Utilities', configurationProvider: providerId,
         includePath: [root], defines: ['USE_HAL_DRIVER', 'STM32F103xB'],
         compilerPath: '', intelliSenseMode: 'clang-arm', cStandard: 'c11', cppStandard: 'c++17',
         browse: { path: [root, path.join(root, 'Debug Headers')], limitSymbolsToIncludedHeaders: true }
@@ -1941,7 +1965,8 @@ async function run() {
     const preservedCpp = [runnerCpp, localCpp, ...otherCpp];
     const runnerJsonc = JSON.stringify(runnerCpp).replace('"compilerArgs"', '/* Keep the Runner argument comment */ "compilerArgs"');
     const duplicates = [...Array(4).fill(rewrittenCpp), localCpp, ...otherCpp].map(entry => JSON.stringify(entry));
-    await fs.writeFile(cppFile, `{\n  // Keep my own settings\n  "configurations": [${JSON.stringify(existingKeilCpp)},\n` +
+    const oldProfile = { ...existingKeilCpp, name: 'Keil Utility' };
+    await fs.writeFile(cppFile, `{\n  // Keep my own settings\n  "configurations": [${JSON.stringify(oldProfile)},\n` +
         `  /* Keep the profile comment */ ${duplicates.join(',\n')},\n${runnerJsonc},\n  ], "version":4,\n}\n`);
     await fs.writeFile(options, optionsXml('Debug', null));
     await fs.mkdir(externalDirectory);
@@ -1952,6 +1977,7 @@ async function run() {
     assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, project, 'empty view discovery accepts undefined focus');
     const migratedCpp = (await cppConfig()).configurations;
     const migratedKeil = managedCpp(migratedCpp);
+    assert.equal(migratedKeil?.name, 'Keil Utilities', 'rename the old generated profile in place');
     const cppToolsAvailable = !!process.env.KEIL_CPPTOOLS_EXTENSION;
     if (cppToolsAvailable) {
         assert.deepEqual(migratedCpp.slice(1), preservedCpp, 'only the four overwritten Keil profiles are removed');
@@ -1982,7 +2008,7 @@ async function run() {
     const ac6 = { ...ac5, name: 'Alternate', toolchain: 'AC6', controls: { define: 'ALTERNATE_BOARD' } };
     const alternateInclude = path.join(alternateRoot, 'ARMCLANG', 'include');
     const primaryProfile = {
-        name: 'Keil Utility', configurationProvider: providerId,
+        name: 'Keil Utilities', configurationProvider: providerId,
         includePath: [alternateRoot], defines: ['__CC_ARM=1'], compilerPath: '', intelliSenseMode: 'clang-arm',
         cStandard: 'c11', cppStandard: 'c++17', browse: { path: [alternateRoot], limitSymbolsToIncludedHeaders: true }
     };
@@ -2008,7 +2034,7 @@ async function run() {
         configure = true;
         await provider.syncProperties();
         const updated = await fs.readFile(alternateFile, 'utf8');
-        const filePrimaryProfile = { ...primaryProfile, defines: [] };
+        const filePrimaryProfile = { ...primaryProfile, defines: [], cppStandard: 'c++03' };
         delete filePrimaryProfile.configurationProvider;
         filePrimaryProfile.customConfigurationVariables = {
             keilUtilityWorkspaceFolder: vscode.Uri.file(alternateRoot).toString()
@@ -2051,16 +2077,16 @@ async function run() {
 
     const collisionFolder = path.join(root, '..', 'Existing profile name');
     const collisionFile = path.join(collisionFolder, '.vscode', 'c_cpp_properties.json');
-    const sameName = { name: 'Keil Utility', configurationProvider: 'example.other-provider', defines: ['USER=1'] };
+    const sameName = { name: 'Keil Utilities', configurationProvider: 'example.other-provider', defines: ['USER=1'] };
     const userKeil = {
-        ...existingKeilCpp, name: 'Keil Utility (2)', defines: ['USER_KEIL=1'], mergeConfigurations: true
+        ...existingKeilCpp, name: 'Keil Utilities (2)', defines: ['USER_KEIL=1'], mergeConfigurations: true
     };
     await fs.mkdir(path.dirname(collisionFile), { recursive: true });
     await fs.writeFile(collisionFile, JSON.stringify({ configurations: [existingKeilCpp, sameName, userKeil], version: 4 }));
-    assert.equal(await writeCppProperties(vscode.Uri.file(collisionFolder), providerId, profile), 'Keil Utility (3)',
+    assert.equal(await writeCppProperties(vscode.Uri.file(collisionFolder), providerId, profile), 'Keil Utilities (3)',
         'native selection must distinguish managed profiles from both user-owned profiles');
     assert.deepEqual(JSON.parse(await fs.readFile(collisionFile, 'utf8')).configurations,
-        [sameName, userKeil, { name: 'Keil Utility (3)', configurationProvider: providerId, ...profile }]);
+        [sameName, userKeil, { name: 'Keil Utilities (3)', configurationProvider: providerId, ...profile }]);
     await writeCppProperties(vscode.Uri.file(collisionFolder), providerId, undefined, [profile]);
     assert.deepEqual(JSON.parse(await fs.readFile(collisionFile, 'utf8')).configurations, [sameName, userKeil],
         'closing the Keil project removes only its generated profile');
@@ -2075,10 +2101,10 @@ async function run() {
         let activeConfig;
         do {
             activeConfig = await vscode.commands.executeCommand('cpptools.activeConfigName');
-            if (activeConfig === 'Keil Utility') break;
+            if (activeConfig === 'Keil Utilities') break;
             await new Promise(resolve => setTimeout(resolve, 100));
         } while (Date.now() < selectionDeadline);
-        assert.equal(activeConfig, 'Keil Utility',
+        assert.equal(activeConfig, 'Keil Utilities',
             'opening a Keil source selects the managed C/C++ configuration');
         const position = new vscode.Position(1, 'int value(struct DebugBoard board) { return board.'.length);
         const until = Date.now() + 18000;
@@ -2184,6 +2210,8 @@ async function run() {
     if (process.platform === 'win32') {
         assert.deepEqual(tasks.map(task => task.definition.operation).sort(), ['build', 'rebuild']);
         assert(tasks.every(task => task.group?.id === vscode.TaskGroup.Build.id && task.execution instanceof vscode.CustomExecution));
+        assert(tasks.every(task => task.presentationOptions.reveal === vscode.TaskRevealKind.Always && !task.presentationOptions.focus),
+            'generated tasks show their terminal without taking focus');
     }
 
     await fs.writeFile(project, original.replace('<TargetName>Release</TargetName>', '<TargetName>From Keil</TargetName>'));
@@ -2449,10 +2477,10 @@ async function run() {
                     'keilUtilityWorkspaceFolder');
                 const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', boardSource, position, '.');
                 labels = completion?.items.map(item => typeof item.label === 'string' ? item.label : item.label.label) ?? [];
-                if (activeConfig === 'Keil Utility' && activeFolder === expectedFolder && labels.includes(member)) break;
+                if (activeConfig === 'Keil Utilities' && activeFolder === expectedFolder && labels.includes(member)) break;
                 await new Promise(resolve => setTimeout(resolve, 250));
             } while (Date.now() < deadline);
-            assert.equal(activeConfig, 'Keil Utility', `C/C++ selects the Keil profile for ${boardSource.fsPath}`);
+            assert.equal(activeConfig, 'Keil Utilities', `C/C++ selects the Keil profile for ${boardSource.fsPath}`);
             assert.equal(activeFolder, expectedFolder,
                 `C/C++ selects the profile belonging to ${expectedFolder}, not another workspace client`);
             assert(labels.includes(member), `completion in ${boardSource.fsPath}: ${labels.join(', ')}`);
@@ -2546,7 +2574,7 @@ async function run() {
         let configurations;
         do {
             configurations = await Promise.all(rows.map(async ({ file }) =>
-                (await readCpp(file)).find(profile => /^Keil Utility(?: \(\d+\))?$/.test(profile?.name ?? ''))));
+                (await readCpp(file)).find(profile => /^Keil Utilities(?: \(\d+\))?$/.test(profile?.name ?? ''))));
             if (rows.every(({ include }, index) => configurations[index]?.includePath.includes(include))) break;
             await new Promise(resolve => setTimeout(resolve, 100));
         } while (Date.now() < until);
@@ -2573,7 +2601,7 @@ async function run() {
     let armProfile;
     const familyDeadline = Date.now() + 5000;
     do {
-        armProfile = (await readCpp(rows[0].file)).find(profile => /^Keil Utility(?: \(\d+\))?$/.test(profile?.name ?? ''));
+        armProfile = (await readCpp(rows[0].file)).find(profile => /^Keil Utilities(?: \(\d+\))?$/.test(profile?.name ?? ''));
         if (armProfile?.includePath.includes(rows[0].include)) await new Promise(resolve => setTimeout(resolve, 100));
     } while (armProfile?.includePath.includes(rows[0].include) && Date.now() < familyDeadline);
     assert(armProfile, 'the managed ARM profile remains available when its matching headers are absent');

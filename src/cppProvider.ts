@@ -1,12 +1,14 @@
-import { dirname, isAbsolute, join } from 'path';
-import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
+import { dirname } from 'path';
 import { isDeepStrictEqual } from 'util';
 import * as vscode from 'vscode';
 import { KeilControls, keilPathKey, KeilProjectDocument, KeilTarget } from './KeilProjectDocument';
-import { CppProfile, cppPropertiesUri, cppWorkspaceFolderVariable, hasRenamedCppProfile, writeCppProperties } from './cppProperties';
+import { CppProfile, cppProfile, cppProfileFolder, cppPropertiesUri, cppWorkspaceFolderVariable, hasRenamedCppProfile,
+    isKeilProfile, isLegacyKeilProvider, readCppProfiles, writeCppProperties } from './cppProperties';
+import { diagnoseIntellisense, type DoctorText } from './features/intellisenseDoctor';
 import { browsePaths, EditorEnvironment, SourceFileConfiguration, sourceProjection, targetConfiguration } from './intellisense';
 import { projectFolderContains, projectSourceRoot } from './projectRoots';
 import type { EditorSourceProjection } from './sourceOptions';
+import { editorStandard } from './compilerOptions';
 
 export type CppTarget = {
     project: KeilProjectDocument;
@@ -52,6 +54,12 @@ type CppToolsExports = { getApi(version: number): CppToolsApi | undefined };
 type PendingIntelliSenseRefresh = { signature: string; dispose(): void };
 
 const workspaceFolderForPath = (path: string) => vscode.workspace.getWorkspaceFolder(vscode.Uri.file(path))?.uri;
+
+async function activeCppConfiguration() {
+    const name = await vscode.commands.executeCommand<string>('cpptools.activeConfigName');
+    const folder = await vscode.commands.executeCommand<string>('cpptools.activeConfigCustomVariable', cppWorkspaceFolderVariable);
+    return { name, folder };
+}
 
 function projectCppFolders(project: string, folderForPath = workspaceFolderForPath) {
     const metadata = folderForPath(project);
@@ -119,7 +127,7 @@ export class KeilCppProvider {
         private readonly onProfileRenamed?: () => void
     ) {
         this.apiProvider = {
-            name: 'Keil Utility',
+            name: cppProfile,
             extensionId,
             dispose: () => undefined,
             canProvideConfiguration: uri => this.canProvideConfiguration(uri),
@@ -292,9 +300,7 @@ export class KeilCppProvider {
         if (!profile) return false;
         if (!vscode.extensions.getExtension('ms-vscode.cpptools')?.isActive) return false;
         const request = ++this.selectionRequest;
-        const variables = profile.data.customConfigurationVariables;
-        const expectedFolder = variables && typeof variables === 'object' && !Array.isArray(variables)
-            ? (variables as Record<string, unknown>)[cppWorkspaceFolderVariable] : undefined;
+        const expectedFolder = cppProfileFolder(profile.data);
         if (typeof expectedFolder !== 'string') return false;
 
         for (const wait of [0, 50, 100, 250, 500, 1000, 1500, 2000, 500]) {
@@ -302,10 +308,8 @@ export class KeilCppProvider {
             if (this.disposed || request !== this.selectionRequest ||
                 vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString()) return false;
             try {
-                const active = await vscode.commands.executeCommand<string>('cpptools.activeConfigName');
-                const activeFolder = await vscode.commands.executeCommand<string>(
-                    'cpptools.activeConfigCustomVariable', cppWorkspaceFolderVariable);
-                if (active === profile.name && activeFolder === expectedFolder) {
+                const active = await activeCppConfiguration();
+                if (active.name === profile.name && active.folder === expectedFolder) {
                     const signature = JSON.stringify({ name: profile.name, configuration: projection.configuration });
                     this.refreshAfterDiagnostics(uri, signature);
                     return true;
@@ -493,7 +497,8 @@ export class KeilCppProvider {
             ...targetConfiguration(root, projected, legacy
                 ? { ...profileEnvironment, armclang: undefined, armccHeader: undefined } : profileEnvironment),
             ...(legacy && env.armclang && { compilerPath: env.armclang, compilerArgs: ['--target=arm-arm-none-eabi'] }),
-            cStandard: target.product === 'ARM' ? 'c11' : 'c89', cppStandard: 'c++17',
+            cStandard: target.product === 'ARM' ? (!legacy && editorStandard(target, false)) || 'c11' : 'c89',
+            cppStandard: (!legacy && editorStandard(target, true)) || 'c++17',
             browse: { path: browsePaths(root, projected, env), limitSymbolsToIncludedHeaders: true }
         };
     }
@@ -530,57 +535,44 @@ export class KeilCppProvider {
         }
     }
 
-}
-
-function doctorIncludePath(entry: string, folder: vscode.Uri): { path?: string; skip?: boolean } {
-    const expanded = entry.replace(/\$\{workspaceFolder\}/gi, folder.fsPath);
-    if (/\$\{/.test(expanded) || /[*?[\]]/.test(expanded)) return { skip: true };
-    return { path: isAbsolute(expanded) ? expanded : join(folder.fsPath, expanded) };
-}
-
-// Diagnostics for the "why is everything red" case: cpptools gives no error when a
-// configuration points at folders that no longer exist, so print what it will read.
-export async function intellisenseReport(folder: vscode.Uri): Promise<string[]> {
-    const uri = vscode.Uri.joinPath(folder, '.vscode', 'c_cpp_properties.json');
-    const lines: string[] = [];
-    try {
-        const errors: ParseError[] = [];
-        const parsed = parseJsonc((await vscode.workspace.fs.readFile(uri)).toString().replace(/^\uFEFF/, ''), errors,
-            { allowTrailingComma: true }) as { configurations?: Array<Record<string, unknown>> };
-        if (errors.length) throw new Error(`Invalid JSONC at offset ${errors[0].offset}`);
-        const list = parsed.configurations ?? [];
-        lines.push(`file: ${uri.fsPath}`);
-        lines.push(`configurations: ${list.map(entry => String(entry.name)).join(' | ') || '(none)'}`);
-        const active = list[0];
-        if (!active) return lines;
-        const includes = Array.isArray(active.includePath) ? active.includePath as string[] : [];
-        lines.push(`active (first): ${String(active.name)}`);
-        lines.push(`includePath: ${includes.length}`);
-        for (const entry of includes) {
-            const checked = doctorIncludePath(entry, folder);
-            if (checked.skip) {
-                lines.push(`  SKIP ${entry}`);
-                continue;
+    async intellisenseReport(selected: Pick<CppTarget, 'project' | 'target'> | undefined, t: DoctorText) {
+        const editor = vscode.window.activeTextEditor;
+        const file = editor?.document.uri;
+        const folders = vscode.workspace.workspaceFolders;
+        // Never substitute another workspace's profile for a file outside the workspace.
+        const folder = file ? vscode.workspace.getWorkspaceFolder(file)?.uri :
+            selected ? workspaceFolderForPath(selected.project.path) : folders?.length === 1 ? folders[0].uri : undefined;
+        const projection = file && this.sourceProjection(file);
+        const build = selected && { projectPath: selected.project.path, targetName: selected.target.name };
+        const uri = folder && cppPropertiesUri(folder);
+        const canConfigure = folder && vscode.workspace.isTrusted && this.targets().some(target =>
+            target.configure !== false && projectCppFolders(target.project.path).some(root => root.toString() === folder.toString()));
+        const defaultProvider = folder && vscode.workspace.getConfiguration('C_Cpp', editor?.document ?? folder)
+            .get<string>('default.configurationProvider');
+        let profiles: Awaited<ReturnType<typeof readCppProfiles>> = [];
+        let readError: string | undefined;
+        if (uri) {
+            try {
+                profiles = await readCppProfiles(uri);
+            } catch (error) {
+                readError = error instanceof Error ? error.message : String(error);
             }
-            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(checked.path!)).then(() => true, () => false);
-            lines.push(`  ${exists ? 'ok  ' : 'MISS'} ${entry}`);
         }
-        const forced = Array.isArray(active.forcedInclude) ? active.forcedInclude as string[] : [];
-        for (const entry of forced) {
-            const checked = doctorIncludePath(entry, folder);
-            if (checked.skip) {
-                lines.push(`  SKIP forced ${entry}`);
-                continue;
-            }
-            const exists = await vscode.workspace.fs.stat(vscode.Uri.file(checked.path!)).then(() => true, () => false);
-            lines.push(`  ${exists ? 'ok  ' : 'MISS'} forced ${entry}`);
+        // Unlike selectConfigurationFor, the doctor never switches clients or restarts IntelliSense.
+        let active;
+        if (folder && editor && editor === vscode.window.activeTextEditor &&
+            vscode.extensions.getExtension('ms-vscode.cpptools')?.isActive) {
+            const result = await activeCppConfiguration().catch(() => undefined);
+            if (editor === vscode.window.activeTextEditor) active = result;
         }
-        lines.push(`compilerPath: ${String(active.compilerPath ?? '(none)')}`);
-        lines.push(`intelliSenseMode: ${String(active.intelliSenseMode ?? '(default)')}`);
-    } catch (error) {
-        lines.push(`cannot read ${uri.fsPath}: ${error instanceof Error ? error.message : String(error)}`);
+        const report = await diagnoseIntellisense({
+            file: file?.fsPath, folder: folder?.fsPath, folderId: folder?.toString(), configurationFile: uri?.fsPath,
+            projection, build, active, readError, defaultProvider, extensionId: this.extensionId,
+            registered: !!this.cppToolsApi && vscode.workspace.isTrusted,
+            profiles: profiles.map(profile => ({
+                ...profile, folder: cppProfileFolder(profile), managed: isKeilProfile(profile, this.extensionId)
+            }))
+        }, path => vscode.workspace.fs.stat(vscode.Uri.file(path)).then(() => true, () => false), isLegacyKeilProvider, t);
+        return { ...report, uri, canConfigure };
     }
-    const setting = vscode.workspace.getConfiguration('C_Cpp', folder).inspect('default.configurationProvider');
-    lines.push(`C_Cpp.default.configurationProvider: ${JSON.stringify(setting?.workspaceFolderValue ?? setting?.workspaceValue ?? setting?.globalValue ?? null)}`);
-    return lines;
 }

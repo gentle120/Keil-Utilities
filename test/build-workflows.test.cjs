@@ -185,6 +185,23 @@ test('a completed workspace build is not cancelled by a stop during final log ha
     assert.equal(result.success, true);
 });
 
+test('a user stop is not a workspace failure and skips the remaining work in either execution mode', async () => {
+    for (const maxParallel of [1, 2]) {
+        const controller = new AbortController();
+        const result = await runWorkspaceBuild({
+            executable: 'UV4.exe', entries: [project('board'), project('board', 'Release')],
+            maxParallel, signal: controller.signal,
+            run: async () => {
+                controller.abort();
+                return { code: null, signal: 'SIGTERM', cancelled: true, output: '' };
+            }
+        });
+        assert.equal(result.cancelled, true);
+        assert.deepEqual(result.outcomes.map(outcome => outcome.status), ['cancelled', 'cancelled']);
+        assert.deepEqual(result.failures, []);
+    }
+});
+
 test('parallelizes different projects and keeps one project serial', async () => {
     let active = 0;
     let peak = 0;
@@ -294,6 +311,102 @@ async function workspaceFixture(t) {
 const buildResult = (target, output = '', errors = 0, warnings = 0) => ({
     code: errors ? 2 : warnings ? 1 : 0, signal: null,
     output: `${output}\n"${target}" - ${errors} Error(s), ${warnings} Warning(s).\n`
+});
+
+test('workspace builds reveal output only as requested and leave task presentation to VS Code', async t => {
+    const { add, host, operations, notes } = await workspaceFixture(t);
+    await add('firmware');
+    let result;
+    const reveals = [];
+    host.output.show = preserveFocus => reveals.push({ preserveFocus, when: notes.length ? 'end' : 'start' });
+    t.mock.method(uv4, 'runUv4', async () => result);
+    for (const [mode, errors, warnings, withTask, expected] of [
+        [undefined, 0, 0, false, 'start'],
+        [undefined, 0, 1, false, 'start'],
+        [undefined, 1, 0, false, 'start'],
+        ['onError', 0, 0, false, undefined],
+        ['onError', 0, 1, false, undefined],
+        ['onError', 1, 0, false, 'end'],
+        ['always', 1, 0, false, 'start'],
+        ['never', 1, 0, false, undefined],
+        ['always', 1, 0, true, undefined]
+    ]) {
+        buildSettings.buildOutput = mode;
+        result = buildResult('A', 'build log', errors, warnings);
+        notes.length = reveals.length = 0;
+        const task = withTask ? { signal: new AbortController().signal, write() {} } : undefined;
+        assert.equal(await operations.buildWorkspace('rebuild', task), !errors);
+        assert.deepEqual(reveals, expected ? [{ preserveFocus: true, when: expected }] : []);
+        assert.ok(notes.length, 'quiet builds still write the log');
+    }
+});
+
+test('workspace builds keep warnings from non-active targets and write a final result', async t => {
+    const { add, host, operations, notes, statuses } = await workspaceFixture(t);
+    const first = await add('active');
+    await add('other');
+    const active = host.snapshot = await readProjectSnapshot(first);
+    host.current = () => ({ project: active.project, target: active.project.targets[0] });
+    t.mock.method(uv4, 'runUv4', async (_tool, _action, file, target, _signal, _before, write) => {
+        const result = file === first ? buildResult(target) : buildResult(target, 'warning W123: unused', 0, 1);
+        write(result.output);
+        return result;
+    });
+    assert.equal(await operations.buildWorkspace('build'), true);
+    assert.equal(statuses.at(-1), 'warnings');
+    assert.equal(notes.at(-1), 'warnings');
+    assert.equal(notes.join('\n').match(/warning W123/g)?.length, 1);
+});
+
+test('a stopped workspace build does not publish partial errors or misleading failure summaries', async t => {
+    const { add, host, operations, notes, diagnostics, statuses } = await workspaceFixture(t);
+    const file = await add('cancelled');
+    const active = host.snapshot = await readProjectSnapshot(file);
+    host.current = () => ({ project: active.project, target: active.project.targets[0] });
+    const controller = new AbortController();
+    host.withOperation = (_action, _task, run) => run(controller.signal);
+    let report;
+    host.publishReport = parsed => { report = parsed; };
+    t.mock.method(uv4, 'runUv4', async () => {
+        controller.abort();
+        return { ...buildResult('A', 'src\\a.c(3): error E123: partial', 1), cancelled: true };
+    });
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.equal(statuses.at(-1), 'cancelled');
+    assert.equal(report, undefined);
+    assert.deepEqual(diagnostics, []);
+    assert.doesNotMatch(notes.join('\n'), /workspaceBuildFailed/);
+    assert.equal(notes.at(-1), 'cancelled');
+    assert.deepEqual(workspaceNotifications, []);
+});
+
+test('workspace output reports an empty or clipped UV4 log and keeps final-only logs', async t => {
+    const { add, operations, notes } = await workspaceFixture(t);
+    await add('check');
+    const run = t.mock.method(uv4, 'runUv4', async () => ({ code: 2, signal: null, output: '' }));
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.match(notes.join('\n'), /noLog/);
+    run.mock.mockImplementationOnce(async () => ({ ...buildResult('A', 'error: missing linker file', 1), outputTruncated: true }));
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.match(notes.join('\n'), /missing linker file[\s\S]*buildLogTruncated/);
+});
+
+test('an early workspace failure or cancellation retains an attempt instead of reverting to disk', async t => {
+    const { host, add, operations } = await workspaceFixture(t);
+    const file = await add('active');
+    const snapshot = await readProjectSnapshot(file);
+    host.snapshot = snapshot;
+    host.current = () => ({ project: snapshot.project, target: snapshot.project.targets[0] });
+    let shown;
+    host.setBuildAttempt = value => { shown = value; };
+    host.saveSources = async () => false;
+    assert.equal(await operations.buildWorkspace('build'), false);
+    assert.equal(shown?.status.kind, 'cancelled');
+    host.preflight = async () => { throw new Error('stale'); };
+    await assert.rejects(operations.buildWorkspace('rebuild'), /stale/);
+    assert.equal(shown?.status.kind, 'failed');
+    assert.equal(shown.projectPath, file);
+    assert.equal(shown.target, 'A');
 });
 
 test('workspace rebuild uses valid remembered inactive targets and ignores obsolete preferences', async t => {
@@ -480,7 +593,7 @@ test('workspace builds reuse an unchanged active snapshot without activating an 
 });
 
 test('single-file build records its wall-clock start separately from its elapsed time', async t => {
-    const { add, host, operations, attempts } = await workspaceFixture(t);
+    const { add, host, operations, attempts, notes } = await workspaceFixture(t);
     const file = await add('single');
     const selected = await readProjectSnapshot(file);
     const [initial] = selected.project.targets;
@@ -491,13 +604,27 @@ test('single-file build records its wall-clock start separately from its elapsed
         revision: 1, disposed: false, cppSync: Promise.resolve(),
         cppTargets: [{ target, tools: { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' } }]
     });
-    t.mock.method(workflows, 'runSingleFileCompile', async () => buildResult('A'));
+    const reveals = [];
+    host.output.show = preserveFocus => reveals.push(preserveFocus);
+    const compile = t.mock.method(workflows, 'runSingleFileCompile', async () => buildResult('A'));
     const before = Date.now();
 
     assert.equal(await operations.compileSource(selected, target, source, 1), true);
     assert.equal(attempts.length, 1);
     assert(attempts[0].started >= before && attempts[0].started <= Date.now(), 'stored times are Unix timestamps');
     assert(attempts[0].elapsed >= 0 && attempts[0].elapsed < 10_000);
+    assert.deepEqual(reveals.splice(0), [true], 'a single-file build shows the log and leaves the editor focused');
+    buildSettings.buildOutput = 'onError';
+    compile.mock.mockImplementationOnce(async () => ({ ...buildResult('A'), cancelled: true }));
+    assert.equal(await operations.compileSource(selected, target, source, 1), false);
+    assert.deepEqual(reveals, []);
+    compile.mock.mockImplementationOnce(async () => buildResult('A', 'main.c(4): error: missing value', 1));
+    assert.equal(await operations.compileSource(selected, target, source, 1), false);
+    assert.deepEqual(reveals, [true]);
+    assert.match(notes.join('\n'), /main.c\(4\): error: missing value/);
+    compile.mock.mockImplementationOnce(async () => ({ code: null, signal: 'SIGKILL', output: '', timedOut: true }));
+    assert.equal(await operations.compileSource(selected, target, source, 1), false);
+    assert.match(notes.join('\n'), /singleCompileTimeout/);
 });
 
 test('plans an exact ARM single-file compiler invocation', () => {
@@ -643,6 +770,7 @@ test('exports ARM AC5 native commands for C and C++ sources', () => {
         assert(record.arguments.includes(`-I${path.join(root, 'Inc')}`));
         assert(record.arguments.includes('-DDEBUG=1'));
         assert(record.arguments.includes('-O1'));
+        assert(!record.arguments.some(arg => arg === '--short_enums' || arg === '--short_wchar'));
         assert(record.arguments.includes('-c'));
         assert(record.arguments.includes('-o'));
         assert(record.arguments.some(argument => argument.endsWith('.o')));
@@ -915,16 +1043,79 @@ test('maps native AC6 compiler switches with group and file inheritance', async 
     assert(cpp.args.includes('-fno-rtti'));
 });
 
-test('native all-warnings mode retains the documented Keil diagnostics and suppressions', () => {
+test('AC6 warning modes match the µVision 5.43 response files and preserve warnings as errors', () => {
     const input = armInput();
-    input.target.controls.native = { wLevel: '2' };
+    input.target.controls.native = { wLevel: '2', v6WtE: '1' };
     const plan = planSingleFileCompile(input);
     assert.equal(plan.supported, true, plan.reason);
     assert.deepEqual(plan.args.filter(arg => arg.startsWith('-W')), [
-        '-Weverything', '-Wno-reserved-id-macro', '-Wno-unused-macros',
-        '-Wno-documentation-unknown-command', '-Wno-documentation'
+        '-Werror', '-Wall', '-Wextra', '-Wno-packed', '-Wno-reserved-id-macro', '-Wno-unused-macros',
+        '-Wno-documentation-unknown-command', '-Wno-documentation', '-Wno-license-management',
+        '-Wno-parentheses-equality', '-Wno-reserved-identifier'
     ]);
-    assert(!plan.args.includes('-Wall'));
+    for (const level of ['0', '1', '3', '4']) {
+        input.target.controls.native.wLevel = level;
+        const args = compileCommandsForTarget(input)[0].arguments;
+        assert(args.includes('-Werror'));
+        assert(!args.includes('-Wall'));
+        assert.equal(args.includes('-w'), level === '1');
+        assert.equal(args.includes('-Wno-missing-prototypes'), level === '3' || level === '4');
+        assert.equal(args.includes('-Wno-covered-switch-default'), level === '4');
+    }
+});
+
+test('AC6 language and optimization indices are independent of stale AC5 switches and respect overrides', () => {
+    const { sourceConfiguration } = require('../out/src/intellisense');
+    const input = armInput();
+    const group = input.target.groups[0];
+    for (const [Optim, flag, v6Lang, language] of [
+        ['5', '-Ofast', '3', 'c99'], ['6', '-Os', '4', 'gnu99'], ['7', '-Oz', '6', 'gnu11']
+    ]) {
+        input.target.controls.native = { Optim, v6Lang, uC99: '0', uGnu: '0', oTime: '1' };
+        const args = compileCommandsForTarget(input)[0].arguments;
+        assert(args.includes(flag));
+        assert(args.includes(`-std=${language}`));
+        assert.equal(sourceConfiguration(path.dirname(input.sourcePath), input.target, input.sourcePath).standard, language);
+    }
+    group.controls = { native: { v6Lang: '1', Optim: '2' } };
+    group.files[0].controls = { native: { v6Lang: '0', Optim: '0' } };
+    const plan = planSingleFileCompile(input);
+    assert(plan.args.includes('-O1') && plan.args.includes('-std=c90'));
+    assert.equal(sourceConfiguration(path.dirname(input.sourcePath), input.target, input.sourcePath).standard, 'c89');
+});
+
+test('AC5 C90, GNU extensions, speed and warnings reach both ARMCC and clangd', () => {
+    const input = armInput();
+    input.target.toolchain = 'AC5';
+    input.environment = { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' };
+    input.target.controls.native = { Optim: '4', wLevel: '1', oTime: '1', uC99: '0', uGnu: '1' };
+    const plan = planSingleFileCompile(input);
+    assert.equal(plan.supported, true, plan.reason);
+    for (const flag of ['--c90', '--gnu', '-W', '-O3', '-Otime']) assert(plan.args.includes(flag));
+    const clang = compileCommandsForTarget({ ...input, mode: 'clangd' })[0].arguments;
+    assert(clang.includes('-std=gnu90') && clang.includes('-w') && clang.includes('-O3'));
+    assert(!clang.includes('-W') && !clang.includes('-Otime'));
+});
+
+test('MicroLIB projects define __MICROLIB on C compilation and reject incompatible C++ compilation', async () => {
+    const { sourceConfiguration } = require('../out/src/intellisense');
+    const input = await nativeArmInput({ useUlib: '1' });
+    const file = input.target.groups[0].files[0];
+    const root = path.dirname(input.sourcePath);
+    assert(sourceConfiguration(root, input.target, file.path).defines.includes('__MICROLIB'));
+    for (const toolchain of ['AC6', 'AC5']) {
+        input.target.toolchain = toolchain;
+        if (toolchain === 'AC5') input.environment = { compilerExecutable: 'C:\\Keil\\ARM\\ARMCC\\bin\\armcc.exe' };
+        const args = compileCommandsForTarget(input)[0].arguments;
+        assert.equal(args.filter(arg => arg === '-D__MICROLIB').length, 1);
+        assert(!args.some(arg => arg.startsWith('--library_type')));
+        file.controls = { undefine: '__MICROLIB' };
+        assert(!planSingleFileCompile(input).args.includes('-D__MICROLIB'));
+        delete file.controls;
+        file.path = path.join(root, 'main.cpp');
+        assert.match(planSingleFileCompile({ ...input, sourcePath: file.path }).reason, /MicroLIB.*C\+\+/);
+        file.path = input.sourcePath;
+    }
 });
 
 test('native target options with zero values do not disable an already projected CPU', async () => {
@@ -937,7 +1128,7 @@ test('native target options with zero values do not disable an already projected
 test('real native target fields cannot silently change FPU, ABI, library or security semantics', async () => {
     for (const [name, value] of [
         ['RvdsVP', '2'], ['RvdsMve', '2'], ['RvdsCdeCp', '1'], ['nBranchProt', '1'],
-        ['useUlib', '1'], ['BigEnd', '1'], ['uLtcg', '1'], ['nSecure', '1'], ['mOS', '1'], ['OptFeed', '1']
+        ['useUlib', '2'], ['BigEnd', '1'], ['uLtcg', '1'], ['nSecure', '1'], ['mOS', '1'], ['OptFeed', '1']
     ]) {
         const input = await nativeArmInput({ [name]: value });
         const plan = planSingleFileCompile(input);

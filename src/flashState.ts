@@ -8,7 +8,7 @@ import type { FlashConnectionView, FlashDebugConfigurationView, FlashDetectorVie
 import type { Language } from './strings';
 
 export type PanelAction =
-    | 'project' | 'target' | 'build' | 'rebuild' | 'clean'
+    | 'import' | 'project' | 'target' | 'build' | 'rebuild' | 'clean'
     | 'flash' | 'buildAndProgram' | 'stop' | 'browseFirmware' | 'useTargetFirmware'
     | 'openArtifact' | 'openOutputFolder' | 'refreshArtifacts' | 'output' | 'problems'
     | 'setFlashBackend' | 'setFlashProbe' | 'setFlashChip' | 'scanProbes' | 'detectChip' | 'detectAnyChip'
@@ -27,6 +27,7 @@ export interface Artifact { name: string; path: string; }
 export interface BuildFlashState {
     language: Language;
     revision: number;
+    multipleProjects?: boolean;
     project?: { name: string; path: string; target: string; device?: string; toolchain: string; multipleTargets: boolean };
     idle: boolean;
     canSelectCompiler: boolean;
@@ -68,7 +69,9 @@ export interface BuildFlashState {
         firmwareReason?: string;
         probeReason?: string;
         canProgram: boolean;
+        canBuildFirmware: boolean;
         canBuildAndProgram: boolean;
+        buildAndProgramReason?: string;
         canConfigure: boolean;
         toolInstall?: FlashConnectionView['toolInstall'];
         canScanProbes?: boolean;

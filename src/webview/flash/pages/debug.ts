@@ -42,6 +42,8 @@ export class FlashDebugPage extends FlashPage {
                     ${kv(panelText('debugLaunchFile'), pathValue(debug?.launchFile))}
                 </div>
                 ${reason && reason !== view.operation?.label ? html`<p class="ku-muted" role="status">${reason}</p>` : nothing}
+                ${view.project && view.firmwareSource === 'manual' ? html`<p class="ku-muted">${panelText('debugManual')}</p>` : nothing}
+                ${disabled ? nothing : html`<p class="ku-muted">${panelText('debugSteps')}</p>`}
                 <div class="ku-actions">
                     ${this.button(panelText('configureDebug'), 'configureEditorDebug', true, disabled, reason, this.backend)}
                 </div>

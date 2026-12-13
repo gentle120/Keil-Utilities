@@ -7,6 +7,7 @@
 import { html, nothing, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import type { SettingsController, SettingsField } from '../settings-controller.js';
+import { pathActions, toolsText } from './tools.js';
 
 export interface FieldOptions {
     hint?: string;
@@ -46,14 +47,16 @@ function control(c: SettingsController, field: SettingsField, opts: FieldOptions
     }
     if (field.choices) {
         const current = String(value).trim();
-        const choices = field.choices.some(choice => choice.value === current)
-            ? field.choices
-            : [...field.choices, { value: current, label: current }];
+        const known = field.choices.some(choice => choice.value === current);
+        const compiler = c.compilerFields.some(entry => entry.id === id);
         return html`
-            <select id=${id} name=${id} aria-label=${ariaLabel ?? nothing}
+            <select class="ku-select" id=${id} name=${id} aria-label=${ariaLabel ?? nothing}
                 aria-describedby=${describedBy(c, id, field, opts) ?? nothing} aria-invalid=${invalid ?? nothing}
                 ?disabled=${opts.inactive} @change=${onInput}>
-                ${choices.map(choice => html`<option value=${choice.value} ?selected=${choice.value === current}>${choice.label}</option>`)}
+                ${!known ? html`<option value=${current} selected disabled>${compiler ? c.fieldDisplay(field) : current}</option>` : nothing}
+                ${field.choices.map(choice => html`<option value=${choice.value} .selected=${live(choice.value === current)}>${
+                    compiler ? c.fieldDisplay(field, choice.value) : choice.label
+                }</option>`)}
             </select>
         `;
     }
@@ -116,6 +119,37 @@ function pathPreview(c: SettingsController, id: string): TemplateResult {
     `;
 }
 
+function pathList(c: SettingsController, id: string) {
+    const t = toolsText(c);
+    const rows = c.pathRows(id);
+    if (!rows.length) return nothing;
+    const dragKey = `application/x-keil-${id.toLowerCase()}`;
+    return html`<ol class="ordered-paths">
+        ${rows.map(({ path, index, duplicate, preview }) => html`
+            <li class="path-row" draggable="true" ?data-duplicate=${duplicate} ?data-missing=${preview?.status === 'missing'}
+                @dragstart=${(e: DragEvent) => e.dataTransfer?.setData(dragKey, String(index))}
+                @dragover=${(e: DragEvent) => { if (e.dataTransfer?.types.includes(dragKey)) e.preventDefault(); }}
+                @drop=${(e: DragEvent) => {
+                    const from = e.dataTransfer?.getData(dragKey);
+                    if (!from) return;
+                    e.preventDefault();
+                    c.movePath(id, Number(from), index);
+                }}>
+                <span class="codicon codicon-gripper" aria-hidden="true"></span>
+                <code title=${preview?.resolved ?? path}>${path}</code>
+                ${duplicate ? html`<span class="path-status missing">${t.duplicate}</span>` : nothing}
+                ${pathActions(c, id, index)}
+                ${(['up', 'down', 'remove'] as const).map(action => html`
+                    <button type="button" class="icon-button" title=${t[action]} aria-label="${t[action]} ${path}"
+                        ?disabled=${action === 'up' ? !index : action === 'down' && index === rows.length - 1}
+                        @click=${() => action === 'remove' ? c.removePath(id, index) :
+                            c.movePath(id, index, index + (action === 'up' ? -1 : 1))}>
+                        <span class="codicon codicon-${action === 'remove' ? 'trash' : `arrow-${action}`}" aria-hidden="true"></span>
+                    </button>`)}
+            </li>`)}
+    </ol>`;
+}
+
 export function renderField(c: SettingsController, field: SettingsField, opts: FieldOptions = {}): TemplateResult {
     const id = field.id;
     const label = c.text[field.label] ?? field.label;
@@ -123,12 +157,19 @@ export function renderField(c: SettingsController, field: SettingsField, opts: F
     const issue = c.issueFor(id);
     const inlineCheckbox = field.kind === 'boolean' && !opts.region;
     const isPath = ['paths', 'directory', 'file'].includes(field.kind);
-    const revert = html`
+    const pinned = c.favorites.includes(id);
+    const pinLabel = `${toolsText(c)[pinned ? 'unpin' : 'pin']} · ${c.fieldLabel(id)}`;
+    const revert = html`<span class="field-actions">
+        ${isPath && field.kind !== 'paths' ? pathActions(c, id) : nothing}
+        ${opts.region ? nothing : html`<button type="button" class="icon-button favorite-button" data-favorite=${id}
+            title=${pinLabel} aria-label=${pinLabel} aria-pressed=${String(pinned)} @click=${() => c.toggleFavorite(id)}>
+            <span class="codicon codicon-star-${pinned ? 'full' : 'empty'}" aria-hidden="true"></span>
+        </button>`}
         <button type="button" class="icon-button field-revert" data-tip="revert"
             title=${c.text.revert} aria-label=${c.text.revert} ?hidden=${!modified}
             @click=${() => { c.revert(id); focusField(id); }}>
             <span class="codicon codicon-discard" aria-hidden="true"></span>
-        </button>
+        </button></span>
     `;
     const inner = control(c, field, opts);
     const heading = inlineCheckbox
@@ -145,6 +186,7 @@ export function renderField(c: SettingsController, field: SettingsField, opts: F
                 <span class="codicon ${field.kind === 'paths' ? 'codicon-new-folder' : 'codicon-folder-opened'}" aria-hidden="true"></span>
             </button>
         </div>
+        ${field.kind === 'paths' ? pathList(c, id) : nothing}
         ${pathPreview(c, id)}
         ${opts.inactiveNote ? html`<p class="inactive-note" ?hidden=${!opts.inactive}>${opts.inactiveNote}</p>` : nothing}
     ` : inner;
@@ -165,9 +207,10 @@ export function focusField(id: string): void {
     requestAnimationFrame(() => {
         const root = document.querySelector('ku-settings-app');
         const control = root?.querySelector<HTMLElement>(`[name="${id}"]`);
-        const target = control && (control as HTMLInputElement).disabled && id !== 'useTargetMemory'
-            ? root?.querySelector<HTMLElement>('[name="useTargetMemory"]') ?? control
+        const target = control?.matches(':disabled') && id !== 'useTargetMemory'
+            ? root?.querySelector<HTMLElement>(id === 'linkerFile' ? '[data-settings-section="memory"]' : '[name="useTargetMemory"]')
             : control;
         target?.focus();
+        target?.scrollIntoView({ block: 'nearest' });
     });
 }

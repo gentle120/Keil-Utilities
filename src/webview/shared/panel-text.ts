@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * Derived from Zephyr IDE (https://github.com/mylonics/zephyr-ide),
  * src/panels/webview_shared/panel-text.ts, Apache License 2.0.
- * Modified for Keil Utility: element id renamed to `ku-messages`.
+ * Modified for Keil Utilities: element id renamed to `ku-messages`.
  * Full license text: LICENSES/Zephyr-IDE-Apache-2.0.txt.
  */
 
@@ -12,7 +12,14 @@
  * common `uiStrings` main table with the panel supplement (supplement wins).
  */
 const data = document.getElementById('ku-messages')?.textContent;
-const messages: Record<string, string> = data ? JSON.parse(data) as Record<string, string> : {};
+let messages: Record<string, string> = data ? JSON.parse(data) as Record<string, string> : {};
+
+/** Update the open document in place so tab, scroll and form state survive a language change. */
+export function updatePanelText(language: string, bundle: Record<string, string>): void {
+    messages = bundle;
+    document.documentElement.lang = language;
+    document.title = `Keil Utilities${language.startsWith('zh') ? '：' : ': '}${panelText('title')}`;
+}
 
 /** Look up a localized string; `{0}`-style placeholders are filled from values. */
 export function panelText(key: string, ...values: unknown[]): string {

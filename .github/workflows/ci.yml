@@ -19,3 +19,5 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Run Webview smoke tests with Edge
+        run: npm run test:ui:compiled

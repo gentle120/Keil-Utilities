@@ -1,6 +1,7 @@
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { KeilControls, KeilTarget, keilPathKey, resolveKeilPath, targetSourceEntry } from './KeilProjectDocument';
 import { includeDirectoryLines } from './settingsPaths';
+import { editorStandard } from './compilerOptions';
 
 export interface EditorEnvironment {
     toolchainInclude?: string;
@@ -148,7 +149,7 @@ function armCpuName(value: string | undefined): string | undefined {
 
 type ArmOption = 'target' | 'cpu' | 'arch' | 'fpu' | 'floatAbi' | 'instructionSet';
 
-function projectedControls(root: string, controls: KeilControls | undefined, arm: boolean) {
+export function projectedControls(root: string, controls: KeilControls | undefined, arm: boolean) {
     const includes = configuredPaths(controls?.includePath);
     const argumentIncludes: string[] = [];
     const defines = macros(controls?.define ?? '').map(value => ({ value, undefine: false }));
@@ -294,6 +295,9 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
             if (name) definitions.set(name, value);
         }
     }
+    if (target.product === 'ARM' && target.nativeArmOptions?.useUlib === '1') {
+        definitions.set('__MICROLIB', '__MICROLIB');
+    }
     const [base, ...additional] = [target.controls, ...overrides].map(controls => projectedControls(root, controls, target.product === 'ARM'));
     for (const config of [base, ...additional]) {
         for (const { value, undefine } of config.defines) {
@@ -375,10 +379,13 @@ function projectSource(root: string, target: KeilTarget, uri: string, env: Edito
         const child = relative(folder, resolve(uri));
         return child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
     }))) return;
-    const { configuration: config, undefinedNames } = configuration(root, target, env, [entry?.group.controls, source?.controls]);
+    const overrides = [entry?.group.controls, source?.controls];
+    const { configuration: config, undefinedNames } = configuration(root, target, env, overrides);
+    const cpp = ['.cpp', '.cxx', '.cc', '.hpp', '.hxx', '.hh'].includes(extension);
+    const standard = target.product === 'ARM' ? editorStandard(target, cpp, overrides) : 'c89';
     return {
         undefinedNames,
-        configuration: target.product === 'ARM' ? config : { ...config, standard: 'c89' },
+        configuration: standard ? { ...config, standard } : config,
         ...(entry && { group: { index: entry.groupIndex, name: entry.group.name, fileIndex: entry.fileIndex } })
     };
 }

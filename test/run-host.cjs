@@ -13,6 +13,8 @@ async function main() {
         const workspace = path.join(temporary, 'Workspace');
         await fs.mkdir(workspace);
         await fs.mkdir(path.join(temporary, 'Other'));
+        await fs.mkdir(path.join(profile, 'User'), { recursive: true });
+        await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({ 'chat.disableAIFeatures': true }));
         const multiRoot = path.join(temporary, 'Boards.code-workspace');
         await fs.writeFile(multiRoot, JSON.stringify({ folders: [{ path: 'Workspace' }, { path: 'Other' }] }));
         const extensions = path.join(temporary, 'extensions');
@@ -25,14 +27,15 @@ async function main() {
             extensionTestsPath: path.join(__dirname, 'host-tests.cjs'),
             extensionTestsEnv: process.env.KEIL_TEST_ROOT ? { Keil_Root: process.env.KEIL_TEST_ROOT } : undefined,
             launchArgs: [multiRoot, ...(!process.env.KEIL_CPPTOOLS_EXTENSION ? ['--disable-extensions'] : []),
-                '--disable-workspace-trust', '--no-proxy-server', '--user-data-dir', profile,
-                '--extensions-dir', extensions]
+                '--disable-workspace-trust', '--disable-telemetry', '--no-proxy-server', '--user-data-dir', profile,
+                '--extensions-dir', extensions, '--shared-data-dir', path.join(temporary, 'shared'),
+                '--agents-user-data-dir', path.join(temporary, 'agents'), '--agent-plugins-dir', path.join(temporary, 'agent-plugins')]
         });
     } catch (error) {
         const logs = await fs.readdir(path.join(profile, 'logs'), { recursive: true, withFileTypes: true }).catch(() => []);
-        for (const entry of logs.filter(entry => entry.isFile() && /(?:^|-)Keil Utility\.log$/i.test(entry.name))) {
+        for (const entry of logs.filter(entry => entry.isFile() && /(?:^|-)Keil Utilities\.log$/i.test(entry.name))) {
             const log = await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8').catch(() => '');
-            if (log.trim()) console.error(`Keil Utility Output:\n${log.trim()}`);
+            if (log.trim()) console.error(`Keil Utilities Output:\n${log.trim()}`);
         }
         throw error;
     } finally {

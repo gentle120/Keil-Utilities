@@ -22,10 +22,12 @@ test('pyOCD selects an exact, unambiguous probe from its JSON inventory', () => 
 });
 
 test('contributes native project and build trees with localized menus and task types', () => {
-    assert.equal(extension.displayName, 'Keil Utility');
-    assert.equal(extension.name, 'keil-utility');
+    assert.equal(extension.displayName, 'Keil Utilities');
+    assert.equal(extension.name, 'keilutility');
     const { viewsContainers, views, viewsWelcome, commands, menus, taskDefinitions } = extension.contributes;
-    assert.equal(menus['explorer/context'][0].submenu, 'keilUtility.importArchitecture');
+    assert.equal(menus['explorer/context'][0].command, 'keilUtility.import');
+    assert(menus['explorer/context'].some(item => item.submenu === 'keilUtility.importArchitecture' &&
+        item.when === menus['explorer/context'][0].when));
     assert.deepEqual(menus['keilUtility.importArchitecture'].map(entry => entry.command),
         ['keilUtility.importC251', 'keilUtility.importC51', 'keilUtility.importARM']);
     for (const suffix of ['Board.uvprojx', 'Board.UVPROJ', 'Workspace.uvmpw']) {
@@ -48,7 +50,7 @@ test('contributes native project and build trees with localized menus and task t
             else assert(registered.has(entry.command), `unregistered command in ${placement}: ${entry.command}`);
         }
     }
-    for (const locale of ['../package.nls.json', '../package.nls.zh-cn.json']) {
+    for (const locale of ['../package.nls.json', '../package.nls.zh-CN.json']) {
         const messages = require(locale);
         assert([...commands.map(command => command.title), ...workbench.map(view => view.name)]
             .every(key => !!messages[key.slice(1, -1)]));
@@ -156,7 +158,7 @@ test('keeps one Build and Flash shortcut in the project toolbar without duplicat
     const { commands, menus } = extension.contributes;
     const installSetting = extension.contributes.configuration.properties['keilUtility.installDirectory'];
     assert.equal(installSetting.scope, 'machine');
-    for (const locale of ['../package.nls.json', '../package.nls.zh-cn.json']) {
+    for (const locale of ['../package.nls.json', '../package.nls.zh-CN.json']) {
         const copy = require(locale);
         assert(copy[installSetting.description.slice(1, -1)]);
     }
@@ -194,7 +196,7 @@ test('keeps one Build and Flash shortcut in the project toolbar without duplicat
     const combined = commands.find(entry => entry.command === 'keilUtility.buildAndProgram');
     assert.equal(open.enablement, undefined, 'opening the view does not require a build environment');
     assert.equal(combined.enablement, 'keilUtility.canBuildAndProgram');
-    for (const locale of ['../package.nls.json', '../package.nls.zh-cn.json']) {
+    for (const locale of ['../package.nls.json', '../package.nls.zh-CN.json']) {
         const messages = require(locale);
         assert.notEqual(messages[open.title.slice(1, -1)], messages[combined.title.slice(1, -1)]);
     }
@@ -299,6 +301,84 @@ test('edits ARM memory and linker paths in the selected native target only', asy
     await assert.rejects(editProject(saved, 'Target 1', { kind: 'settings', native: { 'ROM1-start': '0x100000000' } }),
         /memory/i);
     assert.equal(fs.readFileSync(file, 'utf8'), xml);
+});
+
+test('ARM compiler options round trip with the active compiler, without touching the other target or user flags', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const xml = fs.readFileSync(path.join(__dirname, '../res/template/ARM.uvprojx'), 'utf8');
+    const ac5 = /<Target>[\s\S]*?<\/Target>/.exec(xml)[0].replace('Target 1', 'AC5');
+    const original = xml.replace('<uAC6>0', '<uAC6>1').replace('</Targets>', `${ac5}</Targets>`);
+    fs.writeFileSync(file, original);
+    const initial = await readProjectSnapshot(file);
+    const keys = target => target.native.compiler.map(field => field.id);
+    assert(keys(initial.project.targets[0]).includes('AC6-v6Lang'));
+    assert(!keys(initial.project.targets[0]).includes('AC5-uC99'));
+    assert(keys(initial.project.targets[1]).includes('AC5-uC99'));
+    const saved = await editProject(initial, 'Target 1', {
+        kind: 'settings', compiler: { includePath: 'inc', define: 'APP', undefine: '', misc: '-DKEEP=1' },
+        native: { 'AC6-Optim': '7', 'AC6-v6Lang': '5', 'AC6-v6LangP': '8', 'AC6-wLevel': '3',
+            'AC6-v6WtE': true, 'AC6-useUlib': true }
+    });
+    const [target] = saved.project.targets;
+    assert.equal(target.controls.native.Optim, '7');
+    assert.equal(target.controls.native.v6Lang, '5');
+    assert.equal(target.controls.native.v6LangP, '8');
+    assert.equal(target.controls.native.wLevel, '3');
+    assert.equal(target.controls.native.v6WtE, '1');
+    assert.equal(target.nativeArmOptions.useUlib, '1');
+    assert.equal(target.controls.misc, '-DKEEP=1');
+    assert(saved.projectBytes.toString().includes(ac5));
+    await assert.rejects(editProject(saved, 'AC5', { kind: 'settings', native: { 'AC6-Optim': '3' } }));
+    await assert.rejects(editProject(saved, 'Target 1', { kind: 'settings', native: { 'AC6-v6Lang': '33' } }));
+    assert.deepEqual(fs.readFileSync(file), saved.projectBytes);
+    const second = await editProject(saved, 'AC5', { kind: 'settings', native: {
+        'AC5-uC99': '0', 'AC5-uGnu': true, 'AC5-Optim': '4', 'AC5-oTime': '1', 'AC5-wLevel': '1'
+    } });
+    const controls = second.project.targets[1].controls.native;
+    assert.deepEqual([controls.uC99, controls.uGnu, controls.Optim, controls.oTime, controls.wLevel], ['0', '1', '4', '1', '1']);
+    assert.equal(controls.v6Lang, '3');
+});
+
+test('older targets receive missing compiler fields in schema order without normalizing other XML', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    const { file } = temporaryProject(t);
+    const xml = `<Project><Targets><Target><TargetName>Board</TargetName><uAC6>1</uAC6>
+        <TargetOption><TargetArmAds><ArmAdsMisc><StupSel>8</StupSel><EndSel>0</EndSel></ArmAdsMisc>
+        <Cads><interw>1</interw><wLevel>9</wLevel><!-- vendor --><vShortEn>1</vShortEn><VariousControls/></Cads>
+        </TargetArmAds></TargetOption></Target></Targets></Project>`;
+    fs.writeFileSync(file, xml);
+    const snapshot = await readProjectSnapshot(file);
+    const saved = await editProject(snapshot, 'Board', { kind: 'settings', native: {
+        'AC6-v6LangP': '8', 'AC6-useUlib': true, 'AC6-v6Lang': '5', 'AC6-Optim': '2', 'AC6-v6WtE': true
+    } });
+    assert.equal(saved.projectBytes.toString(), xml.replace('<EndSel>', '<useUlib>1</useUlib><EndSel>')
+        .replace('<wLevel>', '<Optim>2</Optim><wLevel>')
+        .replace('<vShortEn>', '<v6Lang>5</v6Lang><v6LangP>8</v6LangP><vShortEn>')
+        .replace('<VariousControls/>', '<v6WtE>1</v6WtE><VariousControls/>'));
+});
+
+test('C51 and C251 compiler edits preserve linker warnings and source overrides', async t => {
+    const { editProject, readProjectSnapshot } = require('../out/src/projectFiles');
+    for (const [product, group, opt, warning, speed] of [
+        ['C51', 'Target51', 'Optimize', 'WarningLevel', 'SizeSpeed'],
+        ['C251', 'Target251', 'Optim', 'wLevel', 'SizSpd']
+    ]) {
+        const { file } = temporaryProject(t);
+        const declaration = `<${product}><${opt}>8</${opt}><${warning}>2</${warning}><${speed}>1</${speed}></${product}>`;
+        const groupOverride = `<GroupOption><Group${product.slice(1)}>${declaration}</Group${product.slice(1)}></GroupOption>`;
+        fs.writeFileSync(file, `<Project><Targets><Target><TargetName>Board</TargetName><TargetOption><${group}>
+            ${declaration}<Lx51><WarningLevel>2</WarningLevel></Lx51></${group}></TargetOption>
+            <Groups><Group><GroupName>App</GroupName>${groupOverride}</Group></Groups></Target></Targets></Project>`);
+        const before = await readProjectSnapshot(file);
+        const next = await editProject(before, 'Board', { kind: 'settings', native: {
+            [`${product}-${opt}`]: '4', [`${product}-${warning}`]: '1', [`${product}-${speed}`]: '0'
+        } });
+        const raw = next.projectBytes.toString();
+        assert(raw.includes(`<${opt}>4</${opt}><${warning}>1</${warning}><${speed}>0</${speed}>`));
+        assert(raw.includes('<Lx51><WarningLevel>2</WarningLevel></Lx51>'));
+        assert(raw.includes(groupOverride));
+    }
 });
 
 test('enabling MAP output enables the native listing and detail options for only the selected ARM target', async t => {
@@ -1498,7 +1578,7 @@ test('creates an OpenOCD Cortex-Debug launch for the selected executable and con
         targetName: 'Release', cwd: 'D:/Keil Project', executable: 'D:/Keil Project/Objects/board.axf',
         server: 'openocd', configFiles: ['D:/OpenOCD/board.cfg']
     }), {
-        name: 'Keil Utility: Release', type: 'cortex-debug', request: 'launch',
+        name: 'Keil Utilities: Release', type: 'cortex-debug', request: 'launch',
         cwd: 'D:/Keil Project', executable: 'D:/Keil Project/Objects/board.axf',
         servertype: 'openocd', configFiles: ['D:/OpenOCD/board.cfg'], breakAfterReset: true
     });

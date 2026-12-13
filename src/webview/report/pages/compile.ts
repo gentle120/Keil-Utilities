@@ -17,7 +17,9 @@ export class CompilePage extends KuLitElement {
         const rows = data.units.map(unit => {
             const tone = unit.status === 'failed' ? 'err' : unit.status === 'warning' ? 'warn' : 'ok';
             const icon = unit.status === 'ok' ? 'codicon-check' : unit.status === 'warning' ? 'codicon-warning' : 'codicon-error';
-            const first = unit.diagnostics.length ? data.diagnostics[unit.diagnostics[0]] : undefined;
+            const severity = unit.status === 'failed' ? 'error' : 'warning';
+            const index = unit.diagnostics.find(id => data.diagnostics[id]?.severity === severity) ?? unit.diagnostics[0];
+            const first = data.diagnostics[index];
             const path = first?.file ?? unit.file;
             const file = path
                 ? html`<button type="button" class="ku-link" title=${unit.displayFile}

@@ -15,7 +15,8 @@ export class FlashBuildPage extends FlashPage {
         const view = this.view;
         const build = view?.build;
         const busy = !!view?.operation;
-        const disabledReason = busy ? panelText('running') : panelText('buildUnavailable');
+        const disabledReason = busy ? panelText('running') : build?.reason ?? panelText('buildUnavailable');
+        const recovery = view?.project && view.idle && !busy && !build?.enabled ? build?.recoveryAction : undefined;
         return html`<div class="ku-workbench-section">
             ${build?.result ? html`
                 <div class="ku-firmware-row">
@@ -25,15 +26,18 @@ export class FlashBuildPage extends FlashPage {
                 ${build.summary ? html`<p class="ku-muted">${build.summary}</p>` : nothing}
                 ${build.metrics.map(metric => kv(metric.label, metric.value))}
             ` : html`<p class="ku-muted">${panelText('noBuild')}</p>`}
+            ${view?.project && !busy && build?.reason ? html`<p class="ku-muted">${build.reason}</p>` : nothing}
             <div class="ku-actions">
+                ${recovery ? this.button(recovery.label, recovery.action, true) : nothing}
                 ${this.button(panelText('compile'), 'build', false, !build?.enabled || busy, disabledReason)}
                 ${this.button(panelText('rebuild'), 'rebuild', false, !build?.enabled || busy, disabledReason)}
                 ${this.button(panelText('clean'), 'clean', false, !build?.enabled || busy, disabledReason)}
+                ${this.button(panelText('openOutput'), 'output')}
                 ${this.button(panelText('viewReport'), 'openReport', false, !view?.project)}
                 ${this.button(panelText('buildAndFlash'), 'buildAndProgram', false,
                     busy || view?.firmwareSource === 'manual' || !view?.connection.canBuildAndProgram,
                     busy ? panelText('running') : view?.firmwareSource === 'manual' ? panelText('buildAndFlashTargetOnly')
-                        : view?.connection.reason ?? panelText('buildUnavailable'))}
+                        : view?.connection.buildAndProgramReason ?? view?.connection.reason ?? disabledReason)}
                 ${this.button(panelText('problems'), 'problems')}
                 ${this.button(panelText('refreshArtifacts'), 'refreshArtifacts', false, busy || !view?.project)}
                 ${this.button(panelText('outputFolder'), 'openOutputFolder', false, !view?.project)}

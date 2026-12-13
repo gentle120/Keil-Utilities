@@ -29,8 +29,9 @@ export class MapDocumentProvider implements vscode.TextDocumentContentProvider, 
     }
 }
 
-export async function openMapDocument(path: string, sourceDigest?: string): Promise<void> {
+export async function openMapDocument(path: string, sourceDigest?: string, line?: number): Promise<void> {
     const uri = vscode.Uri.file(path).with({ scheme: MAP_SCHEME, query: sourceDigest });
     const document = await vscode.workspace.openTextDocument(uri);
-    await vscode.window.showTextDocument(document, { preview: false });
+    const selection = line && line <= document.lineCount ? document.lineAt(line - 1).range : undefined;
+    await vscode.window.showTextDocument(document, { preview: false, ...(selection && { selection }) });
 }

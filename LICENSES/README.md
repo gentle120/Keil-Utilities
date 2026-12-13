@@ -1,13 +1,13 @@
-# Third-party notices for Keil Utility
+# Third-party notices for Keil Utilities
 
-Keil Utility's own license is in the top-level `LICENSE` file (`LICENSE.txt` in the VSIX). The files in this directory contain the licenses and attribution for third-party material. npm versions below are from `package-lock.json`.
+Keil Utilities's own license is in the top-level `LICENSE` file (`LICENSE.txt` in the VSIX). The files in this directory contain the licenses and attribution for third-party material. npm versions below are from `package-lock.json`.
 
 ## Source and bundled assets
 
 | Component | Source or distribution | License and notice |
 | --- | --- | --- |
 | EIDE | [github0null/eide](https://github.com/github0null/eide) | [MIT](EIDE-MIT.txt) |
-| Zephyr IDE | [mylonics/zephyr-ide](https://github.com/mylonics/zephyr-ide); selected webview code and styles adapted for Keil Utility | [Apache-2.0](Zephyr-IDE-Apache-2.0.txt) |
+| Zephyr IDE | [mylonics/zephyr-ide](https://github.com/mylonics/zephyr-ide); selected webview code and styles adapted for Keil Utilities | [Apache-2.0](Zephyr-IDE-Apache-2.0.txt) |
 | Lit (`lit` 3.3.3, `lit-html` 3.3.3, `lit-element` 4.2.2, and `@lit/reactive-element` 2.1.2) | [Lit](https://github.com/lit/lit); included in the webview JavaScript bundles | [BSD-3-Clause](Lit-BSD-3-Clause.txt) |
 | VS Code Codicons (`@vscode/codicons` 0.0.45) | [Microsoft and contributors](https://github.com/microsoft/vscode-codicons); `codicon.ttf` and `codicon.css` copied unmodified from the npm release | [CC BY 4.0](VS-Code-Codicons-CC-BY-4.0.txt) for icon art, including the upstream attribution for Jason Long's Git Logo under CC BY 3.0; [MIT](VS-Code-Codicons-MIT.txt) for code and styles |
 

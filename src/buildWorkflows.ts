@@ -3,8 +3,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'pat
 import { spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
 import { StringDecoder } from 'string_decoder';
-import { KeilSourceFile, KeilTarget, keilPathKey, targetSourceEntry } from './KeilProjectDocument';
+import { armTargetCompilerKeys, KeilSourceFile, KeilTarget, keilPathKey, targetSourceEntry } from './KeilProjectDocument';
 import { EditorEnvironment, nativeSourceProjection, sourceProjection } from './intellisense';
+import { ac6C, ac6Cpp, ac6Optimization, ac6WarningFlags, armInheritedSwitches, armOptimization } from './compilerOptions';
 import {
     clangdCompilationArguments, compilationDatabaseMode, mergeCompilationCommands,
     type CompilationCommand, type CompilationDatabaseMode
@@ -181,6 +182,10 @@ export async function runWorkspaceBuild(options: {
                             }
                             throw error;
                         }
+                        if (result.cancelled) {
+                            controller.abort();
+                            throw new BuildTaskFailure(result);
+                        }
                         if (!buildSucceeded(entry.projectPath, result)) {
                             if (!options.continueOnError && !options.signal?.aborted && !signal.aborted) {
                                 internalFailFast = true;
@@ -234,9 +239,9 @@ export async function runWorkspaceBuild(options: {
             result = await run(options.executable, entry.action, entry.projectPath, entry.targetName,
                 options.signal, undefined, options.onOutput);
         } catch (error) {
-            const failure = { entry, error };
-            failures.push(failure);
-            outcomes.push({ entry, status: options.signal?.aborted ? 'cancelled' : 'failed', error });
+            const cancelled = options.signal?.aborted;
+            if (!cancelled) failures.push({ entry, error });
+            outcomes.push({ entry, status: cancelled ? 'cancelled' : 'failed', error });
             if (!options.continueOnError || options.signal?.aborted) {
                 stopRemaining(index + 1, options.signal?.aborted ? 'cancelled' : 'skipped');
                 return finish();
@@ -245,8 +250,7 @@ export async function runWorkspaceBuild(options: {
         }
         results.push(result);
         if (!buildSucceeded(entry.projectPath, result)) {
-            const failure = { entry, result };
-            failures.push(failure);
+            if (!result.cancelled) failures.push({ entry, result });
             outcomes.push({ entry, status: result.cancelled ? 'cancelled' : 'failed', result });
             if (!options.continueOnError || result.cancelled || options.signal?.aborted) {
                 stopRemaining(index + 1, result.cancelled || options.signal?.aborted ? 'cancelled' : 'skipped');
@@ -352,22 +356,7 @@ function sourceCompilerOptions(target: KeilTarget, sourcePath: string) {
 }
 
 function nativeCompilerArguments(target: KeilTarget, group: KeilTarget['groups'][number], file: KeilSourceFile) {
-    const inherited: Record<string, string> = {
-        Optim: '0', wLevel: '0', v6Lang: '0', v6LangP: '0',
-        interw: '2', oTime: '2', SplitLS: '2', OneElfS: '2', Strict: '2', EnumInt: '2',
-        PlainCh: '2', Ropi: '2', Rwpi: '2', uThumb: '2', uSurpInc: '2', uC99: '2', uGnu: '2',
-        useXO: '2', vShortEn: '2', vShortWch: '2', v6Lto: '2', v6WtE: '2', v6Rtti: '2'
-    };
-    const effective = new Map<string, string>();
-    for (const [index, controls] of [target.controls, group.controls, file.controls].entries()) {
-        for (const [name, value] of Object.entries(controls?.native ?? {})) {
-            if (!(name in inherited) || !/^\d+$/.test(value)) {
-                throw new Error(`Unsupported native compiler option ${name}=${value}.`);
-            }
-            if (index > 0 && value === inherited[name]) continue;
-            effective.set(name, value);
-        }
-    }
+    const effective = armEffectiveOptions(target, group, file);
     const args: string[] = [];
     const unsupported = (name: string, value: string): never => {
         throw new Error(`Unsupported native compiler option ${name}=${value}; use the native target build.`);
@@ -380,18 +369,14 @@ function nativeCompilerArguments(target: KeilTarget, group: KeilTarget['groups']
     };
     const optimization = effective.get('Optim');
     if (optimization !== undefined && optimization !== '0') {
-        const levels: Record<string, string> = { '1': '-O0', '2': '-O1', '3': '-O2', '4': '-O3' };
-        args.push(levels[optimization] ?? unsupported('Optim', optimization));
+        args.push(ac6Optimization[Number(optimization)] || unsupported('Optim', optimization));
     }
     const cpp = /\.(?:cc|cpp|cxx)$/i.test(file.path);
     const language = effective.get(cpp ? 'v6LangP' : 'v6Lang');
-    if (language !== undefined && language !== '0') {
-        const standards: Record<string, string> = cpp
-            ? { '1': 'c++98', '2': 'gnu++98', '3': 'c++11', '4': 'gnu++11', '5': 'c++03',
-                '6': 'c++14', '7': 'gnu++14', '8': 'c++17', '9': 'gnu++17' }
-            : { '1': 'c90', '2': 'gnu90', '3': effective.get('uC99') === '0' ? 'c11' : 'c99',
-                '4': effective.get('uGnu') === '0' ? 'gnu11' : 'gnu99', '5': 'c11', '6': 'gnu11' };
-        args.push(`-std=${standards[language] ?? unsupported(cpp ? 'v6LangP' : 'v6Lang', language)}`);
+    if (cpp && language === '0') args.push('-std=gnu++14');
+    else if (language !== undefined && language !== '0') {
+        const standard = (cpp ? ac6Cpp : ac6C)[Number(language)];
+        args.push(`-std=${standard || unsupported(cpp ? 'v6LangP' : 'v6Lang', language)}`);
     }
     boolean('vShortEn', ['-fshort-enums'], ['-fno-short-enums']);
     boolean('vShortWch', ['-fshort-wchar'], ['-fno-short-wchar']);
@@ -400,26 +385,26 @@ function nativeCompilerArguments(target: KeilTarget, group: KeilTarget['groups']
     boolean('OneElfS', ['-ffunction-sections', '-fdata-sections'], ['-fno-function-sections', '-fno-data-sections']);
     if (cpp) boolean('v6Rtti', ['-frtti'], ['-fno-rtti']);
     else boolean('v6Rtti', []);
-    for (const name of ['Ropi', 'Rwpi', 'SplitLS', 'Strict', 'EnumInt', 'PlainCh', 'uSurpInc', 'useXO', 'oTime']) {
+    for (const name of ['Ropi', 'Rwpi', 'SplitLS', 'Strict', 'EnumInt', 'PlainCh', 'uSurpInc', 'useXO']) {
         const value = effective.get(name);
         if (value !== undefined && value !== '0' && value !== '2') unsupported(name, value);
     }
-    for (const name of ['interw', 'uThumb', 'uC99', 'uGnu']) {
+    for (const name of ['interw', 'uThumb', 'uC99', 'uGnu', 'oTime']) {
         const value = effective.get(name);
         if (value !== undefined && !['0', '1', '2'].includes(value)) unsupported(name, value);
     }
     const warnings = effective.get('wLevel');
-    if (warnings === '1') args.push('-w');
-    else if (warnings === '2') args.push('-Weverything', '-Wno-reserved-id-macro', '-Wno-unused-macros',
-        '-Wno-documentation-unknown-command', '-Wno-documentation');
-    else if (warnings !== undefined && warnings !== '0') unsupported('wLevel', warnings);
+    if (warnings !== undefined) args.push(...(ac6WarningFlags(warnings) ?? unsupported('wLevel', warnings)));
     return args;
 }
 
-function assertNativeTargetCompilerOptions(target: KeilTarget) {
-    for (const name of ['BigEnd', 'RvdsVP', 'RvdsMve', 'RvdsCdeCp', 'nBranchProt', 'useUlib',
-        'uLtcg', 'nSecure', 'mOS', 'OptFeed']) {
+function assertNativeTargetCompilerOptions(target: KeilTarget, cpp: boolean) {
+    for (const name of armTargetCompilerKeys) {
         const value = target.nativeArmOptions?.[name];
+        if (name === 'useUlib' && value === '1') {
+            if (cpp) throw new Error('MicroLIB does not support C++ sources.');
+            continue;
+        }
         if (value && !/^0+$/.test(value)) {
             throw new Error(`Unsupported native target compiler option ${name}=${value}; use the native target build.`);
         }
@@ -551,21 +536,15 @@ function ac5Cpu(target: KeilTarget, group: KeilTarget['groups'][number], file: K
     return selected;
 }
 
-function ac5EffectiveOptions(target: KeilTarget, group: KeilTarget['groups'][number],
+function armEffectiveOptions(target: KeilTarget, group: KeilTarget['groups'][number],
     file: KeilSourceFile): Map<string, string> {
-    const inherited: Record<string, string> = {
-        Optim: '0', oTime: '2', SplitLS: '2', OneElfS: '2', Strict: '2', EnumInt: '2', PlainCh: '2',
-        Ropi: '2', Rwpi: '2', wLevel: '0', uThumb: '2', uSurpInc: '2', uC99: '2', uGnu: '2',
-        useXO: '2', vShortEn: '2', vShortWch: '2', interw: '2', v6Lto: '2', v6WtE: '2', v6Rtti: '2',
-        v6Lang: '0', v6LangP: '0'
-    };
     const effective = new Map<string, string>();
     for (const [index, controls] of [target.controls, group.controls, file.controls].entries()) {
         for (const [name, value] of Object.entries(controls?.native ?? {})) {
-            if (!(name in inherited) || !/^\d+$/.test(value)) {
+            if (!Object.hasOwn(armInheritedSwitches, name) || !/^\d+$/.test(value)) {
                 throw new Error(`Unsupported native compiler option ${name}=${value}.`);
             }
-            if (index > 0 && value === inherited[name]) continue;
+            if (index > 0 && value === armInheritedSwitches[name]) continue;
             effective.set(name, value);
         }
     }
@@ -604,7 +583,7 @@ function ac5FpuArguments(target: KeilTarget, group: KeilTarget['groups'][number]
 
 function ac5NativeArguments(target: KeilTarget, group: KeilTarget['groups'][number], file: KeilSourceFile,
     cpp: boolean, cpu: string): string[] {
-    const effective = ac5EffectiveOptions(target, group, file);
+    const effective = armEffectiveOptions(target, group, file);
     const args: string[] = [];
     const unsupported = (name: string, value: string): never => {
         throw new Error(`Unsupported native compiler option ${name}=${value}; use the native target build.`);
@@ -623,31 +602,34 @@ function ac5NativeArguments(target: KeilTarget, group: KeilTarget['groups'][numb
     else if (interwork !== '0') unsupported('interw', interwork);
 
     if (cpp) args.push('--cpp');
-    else if (effective.get('uC99') === '0') args.push('--c90');
-    else args.push('--c99');
-    if (effective.get('uGnu') === '1') args.push('--gnu');
-
-    const optimization = effective.get('Optim');
-    if (optimization !== undefined && optimization !== '0') {
-        const levels: Record<string, string> = { '1': '-O0', '2': '-O1', '3': '-O2', '4': '-O3' };
-        args.push(levels[optimization] ?? unsupported('Optim', optimization));
-        const time = effective.get('oTime');
-        if (time === '1') args.push('-Otime');
-        else if (time === undefined || time === '0' || time === '2') args.push('-Ospace');
-        else unsupported('oTime', time);
+    else {
+        // µVision initializes a missing uC99 to C99. An explicit zero selects C90.
+        args.push(effective.get('uC99') === '0' ? '--c90' : '--c99');
+        if (effective.get('uGnu') === '1') args.push('--gnu');
     }
 
-    if (effective.get('vShortEn') === '1') args.push('--short_enums');
-    if (effective.get('vShortWch') === '1') args.push('--short_wchar');
+    const optimization = effective.get('Optim');
+    if (optimization === '0') args.push('-O2');
+    else if (optimization !== undefined) {
+        args.push(armOptimization[Number(optimization)] || unsupported('Optim', optimization));
+    }
+    const time = effective.get('oTime');
+    if (time === '1') args.push('-Otime');
+    else if (time === '0') args.push('-Ospace');
+    else if (time !== undefined && time !== '2') unsupported('oTime', time);
+    const warnings = effective.get('wLevel');
+    if (warnings === '1') args.push('-W');
+    else if (warnings !== undefined && warnings !== '0' && warnings !== '2') unsupported('wLevel', warnings);
+
+    // Cads also retains AC6-only switches after switching compilers. ARMCC ignores those in µVision.
+    for (const name of ['uC99', 'uGnu', 'vShortEn', 'vShortWch', 'v6Lto', 'v6WtE', 'v6Rtti']) {
+        const value = effective.get(name);
+        if (value !== undefined && !['0', '1', '2'].includes(value)) unsupported(name, value);
+    }
     if (effective.get('OneElfS') === '1') args.push('--split_sections');
     if (effective.get('Strict') === '1') args.push('--strict');
     if (effective.get('EnumInt') === '1') args.push('--enum_is_int');
     if (effective.get('PlainCh') === '1') args.push('--plain_chars');
-    if (cpp && effective.get('v6Rtti') === '1') args.push('--rtti');
-    for (const name of ['v6Lto', 'v6WtE']) {
-        const value = effective.get(name);
-        if (value !== undefined && value !== '0' && value !== '2') unsupported(name, value);
-    }
     return args;
 }
 
@@ -689,7 +671,7 @@ function ac5CompilationCommand(input: {
         args.push(...ac5FpuArguments(input.target, group, file));
         assertAc5Undefines(input.target, group, file);
         for (const name of projection.undefinedNames) args.push(`-U${name}`);
-        assertNativeTargetCompilerOptions(input.target);
+        assertNativeTargetCompilerOptions(input.target, compiler.cpp);
         args.push(...ac5NativeArguments(input.target, group, file, compiler.cpp, cpu));
     } catch (error) {
         throw new UnsupportedSingleFileCompile(error instanceof Error ? error.message : String(error));
@@ -772,7 +754,7 @@ export function planSingleFileCompile(input: SingleFileCompileInput): SingleFile
     for (const define of projection.configuration.defines ?? []) args.push(`-D${define}`);
     for (const forced of projection.configuration.forcedInclude ?? []) args.push('-include', forced);
     try {
-        assertNativeTargetCompilerOptions(input.target);
+        assertNativeTargetCompilerOptions(input.target, /\.(?:cc|cpp|cxx)$/i.test(file.path));
         assertProjectedArchitecture(input.target, group, file);
         args.push(...nativeCompilerArguments(input.target, group, file));
         args.push(...miscArguments(input.target, group, file));

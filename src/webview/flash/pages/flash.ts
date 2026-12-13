@@ -50,7 +50,15 @@ export class FlashFlashPage extends FlashPage {
         const disabledReason = view.operation?.label ?? connection.reason ?? (view.project ? undefined : panelText('empty'));
         return html`
             <section class="ku-workbench-section ku-flash-band" aria-labelledby="ku-firmware-heading">
-                <h2 class="ku-workbench-section-title" id="ku-firmware-heading">${panelText('firmwareAndTarget')}</h2>
+                <div class="ku-flash-operation">
+                    <h2 class="ku-workbench-section-title" id="ku-firmware-heading">${panelText('firmwareAndTarget')}</h2>
+                    ${view.multipleProjects || view.project?.multipleTargets ? html`<div class="ku-actions">
+                        ${view.multipleProjects ? this.button(panelText('projectPicker'), 'project', false,
+                            !view.idle || !!view.operation) : nothing}
+                        ${view.project?.multipleTargets ? this.button(panelText('targetPicker'), 'target', false,
+                            !view.idle || !!view.operation) : nothing}
+                    </div>` : nothing}
+                </div>
                 <div class="ku-flash-firmware-line">
                     <div class="ku-flash-file">
                         <div class="ku-firmware-row">
@@ -61,7 +69,15 @@ export class FlashFlashPage extends FlashPage {
                                 : manual ? nothing : badge(panelText(firmware.provenance),
                                     firmware.provenance === 'recent' ? 'ok' : firmware.provenance === 'old' ? 'warn' : 'muted') : nothing}
                         </div>
-                        ${path ? html`<code class="ku-flash-path" dir="ltr" title=${path}>${path}</code>` : nothing}
+                        ${path ? html`<div class="ku-firmware-row">
+                            <code class="ku-flash-path" dir="ltr" title=${path}>${path}</code>
+                            ${(['copy', 'reveal'] as const).map(mode => html`
+                                <button type="button" class="ku-button ku-button-small"
+                                    title=${panelText(`${mode}Path`)} aria-label=${panelText(`${mode}Path`)}
+                                    @click=${() => this.post({ type: 'firmwarePath', mode, revision: view.revision, path })}>
+                                    <span class="codicon ${mode === 'copy' ? 'codicon-copy' : 'codicon-folder-opened'}" aria-hidden="true"></span>
+                                </button>`)}
+                        </div>` : nothing}
                     </div>
                     <div class="ku-actions">
                         ${view.legacy ? firmware ? this.button(panelText('openHex'), 'openArtifact', false, false, undefined, firmware.path) : nothing
@@ -79,7 +95,10 @@ export class FlashFlashPage extends FlashPage {
             return html`${this.installFlashToolButton()}${this.button(panelText('toolSettings'), 'flashToolSettings')}`;
         }
         if (connection.canProgram || !view.idle || view.operation || !connection.reason) return nothing;
-        if (connection.recoveryAction) return this.button(connection.recoveryAction.label, connection.recoveryAction.action);
+        if (connection.recoveryAction) {
+            const { label, action } = connection.recoveryAction;
+            return this.button(label, action, false, false, undefined, action === 'openKeil' ? view.project?.path : undefined);
+        }
         if (connection.recovery === 'tool') return this.button(panelText('toolSettings'), 'flashToolSettings', true);
         if (!connection.canConfigure) return nothing;
         if (connection.recovery === 'configuration') return this.button(panelText('flashSettings'), 'configureFlash', true);
@@ -93,6 +112,9 @@ export class FlashFlashPage extends FlashPage {
         const installationStatus = install?.installing ? flashToolInstallLabel(install.backend, true) : undefined;
         const ready = view.idle && connection.canProgram && !installationStatus;
         const busy = !!(operation || installationStatus);
+        const target = view.firmwareSource === 'target';
+        const buildFirst = target && !!view.firmwareIssue && view.canBuildFirmware;
+        const combined = target && connection.canBuildAndProgram;
         const reason = connection.reason ?? view.firmwareIssue ?? panelText(view.project ? 'blockedHint' : 'empty');
         const blockedReason = !ready && !operation ? reason : undefined;
         const failureDetail = !operation && result?.kind === 'failed' && view.detail !== blockedReason ? view.detail : undefined;
@@ -113,7 +135,10 @@ export class FlashFlashPage extends FlashPage {
                         </div>
                         <div class="ku-actions">
                             ${this.renderRecovery(view)}
-                            ${this.button(panelText('flash'), 'flash', true, !ready || !!operation, operation?.label ?? reason)}
+                            ${buildFirst ? this.button(panelText('compile'), 'build', false, busy || !view.idle) : nothing}
+                            ${target && (combined || busy) ? this.button(panelText('buildAndFlash'), 'buildAndProgram',
+                                !ready && combined, busy || !view.idle || !combined, operation?.label ?? reason) : nothing}
+                            ${this.button(panelText('flash'), 'flash', ready || !combined, !ready || !!operation, operation?.label ?? reason)}
                             ${operation ? this.button(panelText('stop'), 'stop', false, operation.cancelling, operation.label) : nothing}
                         </div>
                     </div>
@@ -125,6 +150,16 @@ export class FlashFlashPage extends FlashPage {
 
     override render(): TemplateResult {
         const view = this.view;
-        return view ? html`${this.renderFirmware(view)}${this.renderConnection(view)}${this.renderOperations(view)}` : html``;
+        if (!view) return html``;
+        if (!view.project && !view.operation) return html`
+            <section class="ku-workbench-section ku-flash-start">
+                <h2 class="ku-workbench-section-title">${panelText('empty')}</h2>
+                <p class="ku-muted">${panelText('importHint')}</p>
+                <div class="ku-actions">
+                    ${this.button(panelText('importProject'), 'import', true, !view.idle)}
+                    ${view.multipleProjects ? this.button(panelText('pickExisting'), 'project', false, !view.idle) : nothing}
+                </div>
+            </section>`;
+        return html`${this.renderFirmware(view)}${this.renderConnection(view)}${this.renderOperations(view)}`;
     }
 }

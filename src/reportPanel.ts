@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import { openMapDocument } from './mapProvider';
-import { reportBuildResult, reportTabs, type HostToWebview, type MemoryRegion, type ReportData, type ReportTab, type WebviewToHost } from './report/protocol';
+import { translate } from './strings';
+import {
+    reportBuildResult, reportEntrySummary, reportMemorySourceKey, reportTabs,
+    type HostToWebview, type MemoryRegion, type ReportData, type ReportTab, type WebviewToHost
+} from './report/protocol';
 import { webviewDocument } from './webviewHtml';
 import { webviewMessages } from './webviewText';
 
@@ -23,16 +27,22 @@ export class BuildReportPanel {
     private pendingTab?: ReportTab;
     private generation = 0;
     private rebuilding?: vscode.WebviewPanel;
+    private renderedLanguage?: string;
 
     constructor(private readonly extensionUri: vscode.Uri, private readonly provider: ReportProvider,
-        private readonly onDispose: () => void = () => undefined) { }
+        private readonly onDispose: () => void = () => undefined,
+        private readonly language: () => string = () => vscode.env.language) { }
 
     get visible(): boolean {
         return !!this.panel?.visible;
     }
 
+    private get chinese(): boolean {
+        return this.language().toLowerCase().startsWith('zh');
+    }
+
     private get defaultTitle(): string {
-        return vscode.env.language.toLowerCase().startsWith('zh') ? 'Keil 构建报告' : 'Keil Build Report';
+        return this.chinese ? 'Keil 构建报告' : 'Keil Build Report';
     }
 
     async show(tab?: ReportTab): Promise<void> {
@@ -63,7 +73,7 @@ export class BuildReportPanel {
                 if (this.delivery) this.deliver(panel);
                 else this.send(panel, { type: 'updating' });
             });
-            panel.webview.html = this.html(panel.webview);
+            this.renderedLanguage = undefined;
         } else {
             this.panel.reveal(undefined, false);
         }
@@ -77,6 +87,12 @@ export class BuildReportPanel {
         const id = ++this.generation;
         const hadDelivery = !!this.delivery?.binding;
         this.delivery = undefined;
+        if (this.renderedLanguage !== this.language()) {
+            this.ready = false;
+            this.renderedLanguage = this.language();
+            panel.title = this.defaultTitle;
+            panel.webview.html = this.html(panel.webview);
+        }
         if (hadDelivery && this.ready) this.send(panel, { type: 'updating' });
         const binding = await this.provider().catch(() => undefined);
         if (this.panel !== panel || id !== this.generation) return;
@@ -88,12 +104,12 @@ export class BuildReportPanel {
         if (!this.ready || !panel.visible || !this.delivery) return;
         const { binding, id } = this.delivery;
         if (binding) {
-            panel.title = `Build Report — ${binding.data.project.name}`;
+            panel.title = `${this.chinese ? '构建报告' : 'Build Report'} — ${binding.data.project.name}`;
             this.send(panel, { type: 'data', data: binding.data, reportId: id });
             this.send(panel, { type: 'rebuild-state', rebuilding: this.rebuilding === panel });
         } else {
             panel.title = this.defaultTitle;
-            const message = vscode.env.language.toLowerCase().startsWith('zh')
+            const message = this.chinese
                 ? '没有活动的 Keil 目标，先打开一个工程并选择目标。'
                 : 'No active Keil target. Open a Keil project and pick a target first.';
             this.send(panel, { type: 'notice', message });
@@ -128,9 +144,9 @@ export class BuildReportPanel {
                 if (!binding || typeof message.path !== 'string' || !message.path) return;
                 const diagnostic = binding.data.diagnostics.find(entry =>
                     entry.file === message.path && entry.line === message.line && entry.column === message.column);
-                if (diagnostic) void openLocation(diagnostic.file, diagnostic.line, diagnostic.column);
+                if (diagnostic) void this.openLocation(binding, diagnostic.file, diagnostic.line, diagnostic.column);
                 else if (binding.data.units.some(unit => unit.file === message.path) ||
-                    binding.data.artifacts.some(artifact => artifact.path === message.path)) void openLocation(message.path);
+                    binding.data.artifacts.some(artifact => artifact.path === message.path)) void this.openLocation(binding, message.path);
                 return;
             }
             case 'reveal':
@@ -156,6 +172,19 @@ export class BuildReportPanel {
         }
     }
 
+    private async openLocation(binding: ReportBinding, path: string, line = 1, column = 1): Promise<void> {
+        const current = () => this.visible && this.delivery?.binding === binding;
+        if (!current()) return;
+        try {
+            const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+            if (!current()) return;
+            const position = new vscode.Position(Math.max(0, line - 1), Math.max(0, column - 1));
+            await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position), preview: true });
+        } catch {
+            if (current()) void vscode.window.showErrorMessage(translate(this.chinese ? 'zh-CN' : 'en', 'sourceFailed', path));
+        }
+    }
+
     private async rebuild(panel: vscode.WebviewPanel, binding: ReportBinding): Promise<void> {
         this.rebuilding = panel;
         this.send(panel, { type: 'rebuild-state', rebuilding: true });
@@ -176,13 +205,15 @@ export class BuildReportPanel {
         const contents = Buffer.from(renderMarkdown(data, tab), 'utf8');
         try {
             const target = await vscode.window.showSaveDialog({
-                saveLabel: 'Export report', filters: { Markdown: ['md'] }, defaultUri: vscode.Uri.file(`${data.project.name}-${tab}.md`)
+                saveLabel: this.chinese ? '导出报告' : 'Export report', filters: { Markdown: ['md'] },
+                defaultUri: vscode.Uri.file(`${data.project.name}-${tab}.md`)
             });
             if (!target || this.panel !== panel) return;
             await vscode.workspace.fs.writeFile(target, contents);
             if (this.panel === panel) this.send(panel, { type: 'exported', path: target.fsPath });
         } catch (error) {
-            void vscode.window.showErrorMessage(`Could not export the build report: ${String(error)}`);
+            void vscode.window.showErrorMessage(this.chinese ? `无法导出构建报告：${String(error)}` :
+                `Could not export the build report: ${String(error)}`);
         }
     }
 
@@ -194,24 +225,12 @@ export class BuildReportPanel {
             script: uri('report/index.js'),
             styles: [uri('report/index.css')],
             codicon: uri('assets/codicon.css'),
-            messages: webviewMessages('report', vscode.env.language),
-            language: vscode.env.language,
+            messages: webviewMessages('report', this.language()),
+            language: this.language(),
             title: this.defaultTitle,
             bodyClass: 'ku-report'
         });
     }
-}
-
-async function openLocation(path: string, line?: number, column?: number): Promise<void> {
-    const uri = vscode.Uri.file(path);
-    let document: vscode.TextDocument | undefined;
-    try {
-        document = await vscode.workspace.openTextDocument(uri);
-    } catch {
-        return;
-    }
-    const position = new vscode.Position(Math.max(0, (line ?? 1) - 1), Math.max(0, (column ?? 1) - 1));
-    await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position), preview: true });
 }
 
 /** Markdown export: the same numbers the panel shows, without the chart. */
@@ -232,15 +251,22 @@ function renderMarkdown(data: ReportData, tab: ReportTab): string {
         ] : data.size?.kind === '8051' ? [
             `- CODE: ${bytes(data.size.code)}`, `- DATA: ${bytes(data.size.data)}`, `- XDATA: ${bytes(data.size.xdata)}`
         ] : [];
+    const sourceKey = reportMemorySourceKey(data);
+    if (sourceKey) memoryRows.unshift(`- Memory source: ${webviewMessages('report', 'en')[sourceKey]}`);
+    if (data.build.at !== undefined) memoryRows.unshift(`- Started: ${new Date(data.build.at).toISOString()}`);
     const lines: string[] = [`# Build report — ${data.project.name} / ${data.project.target}`, ''];
     if (tab === 'compile') {
         lines.push('## Compile units', '', '| status | file | errors | warnings |', '| --- | --- | --- | --- |');
         for (const unit of data.units) lines.push(`| ${unit.status} | ${unit.displayFile} | ${unit.errors} | ${unit.warnings} |`);
     } else if (tab === 'diagnostics') {
+        const { entries, incomplete } = reportEntrySummary(data);
         lines.push('## Diagnostics', '', '| severity | location | message |', '| --- | --- | --- |');
-        for (const diagnostic of data.diagnostics) {
-            lines.push(`| ${diagnostic.severity} | ${diagnostic.displayFile}:${diagnostic.line}:${diagnostic.column} | ${diagnostic.message.replace(/\|/g, '\\|')} |`);
+        for (const entry of entries) {
+            const location = 'file' in entry ? `${entry.displayFile}:${entry.line}:${entry.column}` : 'Tool';
+            const message = entry.message.replace(/\|/g, '\\|').replace(/\r\n?|\n/g, '<br>');
+            lines.push(`| ${entry.severity} | ${location} | ${message} |`);
         }
+        if (incomplete) lines.push('', webviewMessages('report', 'en')[data.log?.text ? 'diagnostics-partial' : 'diagnostics-partial-no-log']);
     } else if (tab === 'memory') {
         lines.push('## Memory', '', ...memoryRows);
         if (data.memory?.modules.length) {
@@ -250,7 +276,7 @@ function renderMarkdown(data: ReportData, tab: ReportTab): string {
             }
         }
     } else if (tab === 'artifacts') {
-        lines.push('## Artifacts', '', '| file | size | modified |', '| --- | --- | --- |');
+        lines.push('## Artifacts — Files on disk', '', '| file | size | modified |', '| --- | --- | --- |');
         for (const artifact of data.artifacts) {
             lines.push(`| ${artifact.name} | ${bytes(artifact.size)} | ${new Date(artifact.modified).toISOString()} |`);
         }

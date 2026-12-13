@@ -101,6 +101,22 @@ test('a folder plan superseded while staging its C/C++ profile does not publish 
     assert(superseded, 'the plan became stale after its profile was staged');
 });
 
+test('the ARM fallback profile and individual headers use the selected language dialect and MicroLIB', async () => {
+    const file = board('A');
+    const options = `<TargetArmAds><ArmAdsMisc><useUlib>1</useUlib></ArmAdsMisc>
+        <Cads><v6Lang>4</v6Lang><uGnu>0</uGnu><v6LangP>6</v6LangP></Cads></TargetArmAds>`;
+    const doc = await project(file, 'Native', options, group(source('board.hpp') + source('board.h')));
+    const current = { project: doc, target: doc.targets[0], tools: {} };
+    const KeilCppProvider = providerClass();
+    const provider = new KeilCppProvider('test.keil', '', () => [current]);
+    const profile = provider.profileData(current);
+    assert.equal(profile.cStandard, 'gnu99');
+    assert.equal(profile.cppStandard, 'c++14');
+    assert(profile.defines.includes('__MICROLIB'));
+    const configs = provider.provideConfigurations(['board.h', 'board.hpp'].map(name => uri(path.join(path.dirname(file), name))));
+    assert.deepEqual(configs.map(item => item.configuration.standard), ['gnu99', 'c++14']);
+});
+
 test('the source root gets a C/C++ profile when MDK-ARM is already a separate workspace folder', async t => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keil-cpp-roots-'));
     t.after(() => fs.rm(directory, { recursive: true, force: true }));
@@ -148,7 +164,7 @@ test('C51 and C251 mdk imports configure the workspace folder that contains thei
             `${product} opens the board containing user/main.c without removing its user-owned mdk folder`);
         await provider.prepareNewFolders([uri(metadata), sourceFolder], plan.add.map(uri), targets, () => true);
         const { configurations: [profile] } = JSON.parse(await fs.readFile(path.join(folder, '.vscode', 'c_cpp_properties.json')));
-        assert.equal(profile.name, 'Keil Utility');
+        assert.equal(profile.name, 'Keil Utilities');
         assert(profile.includePath.includes(path.join(folder, 'user')));
         assert(profile.defines.includes(`__${product}__=${version}`));
         assert(profile.defines.includes('LEGACY_BOARD'));

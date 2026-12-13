@@ -13,6 +13,9 @@ export interface BuildAttempt {
     projectPath: string;
     target: string;
     action: 'build' | 'rebuild';
+    scope: 'target' | 'file';
+    confirmed?: boolean;
+    unchanged?: boolean;
     started: number;
     status: Status;
     elapsed?: number;

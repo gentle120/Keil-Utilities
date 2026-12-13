@@ -212,7 +212,7 @@ export function createDebugConfiguration(options: ProbeOptions & DebugConfigurat
     const rtos = options.rtos?.trim();
     const runToEntryPoint = options.runToEntryPoint?.trim();
     return {
-        name: `Keil Utility: ${options.targetName}`,
+        name: `Keil Utilities: ${options.targetName}`,
         type: 'cortex-debug',
         request,
         cwd: options.cwd,

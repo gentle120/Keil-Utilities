@@ -190,6 +190,7 @@ const overflow = page => page.evaluate(() => document.documentElement.scrollWidt
             if (panel === 'settings') await page.evaluate(d => window.postMessage(d, '*'), { ...settingsFixture, resetDraft: true });
             if (panel === 'flash') await page.evaluate(() => window.postMessage({ type: 'data', epoch: '1', data: {
                 language: 'zh-cn', revision: 1, idle: true, firmwareSource: 'target',
+                project: { name: 'Board', path: 'D:/Board.uvprojx', target: 'Debug', multipleTargets: true },
                 connection: { backend: 'pyocd', backends: ['pyocd', 'openocd'], rows: [], canConfigure: true, canProgram: true, canBuildAndProgram: true },
                 probe: { scanning: false, probes: [], canScan: true }
             } }, '*'));

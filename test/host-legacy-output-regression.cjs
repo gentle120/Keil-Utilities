@@ -66,6 +66,11 @@ async function verifySharedLegacyOutput(root, previousProject) {
         await command('useProject', first);
         await command('buildFlash');
         await waitFor(() => operations?.project?.path === first && operations.flash.canProgram);
+        const openHex = { action: 'openArtifact', value: hex, revision: operations.revision };
+        assert.equal(await dispatch({ ...openHex, revision: operations.revision - 1 }), false);
+        assert.equal(await dispatch({ ...openHex, value: `${uniqueProgram}.hex` }), false);
+        assert.equal(await dispatch(openHex), true, 'Open HEX uses the legacy target file even before a mirror exists');
+        await waitFor(() => vscode.window.activeTextEditor?.document.uri.fsPath === hex);
         assert.equal(await command('flash'), true, 'unique legacy firmware works with one click before any tracked build');
         assert.equal(flashes.length, 1);
 
@@ -87,6 +92,11 @@ async function verifySharedLegacyOutput(root, previousProject) {
             [[first, 'First target'], [first, 'First target']]);
         assert.match(flashes.at(-1).output, /build from First target$/);
         assert.equal(operations.flash.canProgram, true, 'recent output for the selected target can be programmed again');
+        assert.equal(operations.flash.kind, 'success');
+        await fs.appendFile(program, '\nexternally replaced executable');
+        await dispatch({ action: 'refreshArtifacts', revision: operations.revision });
+        assert.equal(operations.flash.kind, 'ready', 'the HEX alone cannot carry success over to a different executable');
+        assert.equal(operations.flash.log, undefined);
     } finally {
         uv4.runUv4 = originalRun;
         FlashPanel.prototype.update = originalUpdate;

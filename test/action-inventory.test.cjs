@@ -68,23 +68,23 @@ function collectHandlerTableKeys(source) {
 // adding/removing behaviour — a silent diff here means dispatch was lost.
 const HANDLED_ACTIONS = [
     'addFiles', 'addFolder', 'addGroup', 'attach', 'browse', 'browseFirmware', 'build', 'buildAndProgram',
-    'buildFlash', 'checkEnvironment', 'clean', 'compileFile', 'configureAttach', 'configureDetectionProbe',
+    'buildFlash', 'checkEnvironment', 'clean', 'compareTargets', 'compileFile', 'configureAttach', 'configureDetectionProbe',
     'configureEditorDebug', 'configureFlash',
-    'configureInstallation', 'configureLaunch', 'copyArtifactPath', 'createFile', 'createFolder',
+    'configureInstallation', 'configureLaunch', 'copyArtifactPath', 'copyPath', 'createFile', 'createFolder',
     'createTarget', 'debug', 'debugQuick', 'debuggerDetails', 'debuggerSettings', 'deleteSelection',
-    'deleteTarget', 'detectAnyChip', 'detectChip', 'detectInstallation', 'discover',
+    'deleteTarget', 'detectAnyChip', 'detectChip', 'detectInstallation', 'discover', 'down',
     'draftState', 'editSourceOptions', 'excludeSource', 'exitProject', 'export', 'exportAttach',
     'exportCompilationDatabase', 'exportLaunch', 'flash', 'flashToolSettings',
     'import', 'includePaths', 'includeSource', 'inspectSourceOptions', 'installFlashTool',
     'language', 'memorySettings', 'moveFile', 'new', 'open', 'openArtifact', 'openKeil',
-    'openMap', 'openOutputFolder', 'openProject', 'openReport', 'output', 'previewPaths',
+    'openMap', 'openOutputFolder', 'openProject', 'openReport', 'output', 'previewFileOptions', 'previewPaths',
     'probeToolSettings', 'problems', 'project', 'pythonSettings',
     'ready', 'rebuild', 'recoverAttach', 'recoverLaunch', 'refresh', 'refreshArtifacts',
-    'refreshOutput', 'reload', 'removeExternalSources', 'removeFile', 'removeGroup', 'renameGroup', 'renameSelection',
-    'reset', 'restoreProject', 'reveal', 'revealArtifact', 'revealProjectFolder', 'revealSource',
+    'refreshOutput', 'reload', 'remove', 'removeExternalSources', 'removeFile', 'removeGroup', 'renameGroup', 'renameSelection',
+    'reset', 'restoreProject', 'reveal', 'revealArtifact', 'revealPath', 'revealProjectFolder', 'revealSource',
     'save', 'scanDetectionProbes', 'scanProbes', 'select', 'selectCompiler', 'selectFlashBackend', 'selectFlashProbe',
     'setDetectionProbe', 'setFlashBackend', 'setFlashChip', 'setFlashProbe', 'settings', 'setupCpp', 'stop', 'target',
-    'targetPaths', 'targetSettings', 'useProject', 'useTargetFirmware', 'workspaceBuild', 'workspaceRebuild',
+    'targetPaths', 'targetSettings', 'up', 'useProject', 'useTargetFirmware', 'workspaceBuild', 'workspaceRebuild',
 ];
 
 test('action literal inventory matches the frozen snapshot', () => {

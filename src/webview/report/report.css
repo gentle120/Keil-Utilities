@@ -4,13 +4,51 @@
 
 body.ku-report { background: var(--vscode-editor-background); }
 
-
-
 .ku-result-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
 .ku-muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
 
 .ku-diag-loc { color: var(--vscode-textLink-foreground); min-width: 200px; font-family: var(--vscode-editor-font-family, monospace); }
 .ku-diag-msg { color: var(--vscode-foreground); }
+.ku-diag-hint { display: block; color: var(--vscode-descriptionForeground); margin-top: 4px; font-size: 12px; }
+.ku-capacity-warning { display: inline-flex; gap: 4px; color: var(--ku-warn); align-items: center; }
+.ku-history { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ku-history h3 { font-size: 13px; margin: 14px 0 8px; }
+.ku-history-choices { display: flex; flex-wrap: wrap; gap: 10px; }
+.ku-history-choices label { flex: 1 1 220px; min-width: 0; }
+.ku-history select { display: block; width: 100%; margin-top: 5px; height: 28px; font: inherit;
+    background: var(--vscode-dropdown-background, var(--vscode-input-background));
+    color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); border: 1px solid var(--ku-workbench-line); }
+.ku-history .ku-table-wrap { margin-top: 8px; }
+.ku-history :is(td,th):not(:first-child) { text-align: right; }
+.ku-trend { display: grid; grid-template-columns: 80px minmax(60px, 1fr) minmax(80px, 180px);
+    align-items: center; gap: 12px; margin-top: 8px; font-size: 12px; }
+.ku-trend-plot { display: flex; gap: 3px; height: 28px; }
+.ku-trend-plot button { display: flex; align-items: end; flex: 1; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.ku-trend-plot button:hover { background: var(--vscode-list-hoverBackground); }
+.ku-trend-plot span { width: 100%; min-height: 1px; background: var(--vscode-textLink-foreground); }
+.ku-trend:last-child .ku-trend-plot span { background: var(--ku-seg-rw); }
+.ku-tool-message { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-family: var(--vscode-editor-font-family, monospace); }
+.ku-diagnostic-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0; }
+.ku-diagnostic-context .ku-button { margin-left: auto; }
+.ku-diagnostic-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 10px; }
+.ku-diagnostic-search { display: flex; align-items: center; position: relative; flex: 1 1 300px; min-width: 0;
+    max-width: 430px; margin-left: auto; }
+.ku-diagnostic-search .ku-muted { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ku-diagnostic-search .ku-muted:not(:empty) { margin-left: 8px; }
+.ku-diagnostics-body .ku-badge { white-space: nowrap; }
+.ku-diagnostics-body .ku-link, .ku-diagnostics-body .ku-diag-cell { overflow-wrap: anywhere; }
+.ku-diagnostics-body .ku-diag-cell { flex-wrap: wrap; }
+.ku-diagnostics { container-type: inline-size; }
+@container (max-width: 480px) {
+    .ku-diagnostics-body .ku-table, .ku-diagnostics-body tbody { display: block; }
+    .ku-diagnostics-body thead { position: absolute; clip-path: inset(50%); }
+    .ku-diagnostics-body tbody tr {
+        display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline;
+        gap: 4px 8px; padding: 8px 0; border-top: 1px solid var(--ku-workbench-line);
+    }
+    .ku-diagnostics-body tbody td { padding: 0; border: 0; }
+    .ku-diagnostics-body tbody td:last-child { grid-column: 1 / -1; }
+}
 .ku-sev-error .ku-diag-loc { color: var(--ku-err); }
 .ku-sev-warning .ku-diag-loc { color: var(--ku-warn); }
 
@@ -24,42 +62,16 @@ body.ku-report { background: var(--vscode-editor-background); }
 /* ------------------------------------------------------------ memory page */
 
 .ku-memory { container-type: inline-size; gap: 0; }
-.ku-memory-card {
-    min-width: 0;
-    padding: 14px 16px 16px;
-    border: 1px solid var(--ku-workbench-line);
-    border-radius: var(--ku-radius);
-    background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
-    background-image: linear-gradient(180deg,
-        color-mix(in srgb, var(--vscode-focusBorder, #007acc) 5%, transparent), transparent 76px);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .16), 0 18px 38px -32px rgba(0, 0, 0, .55);
-}
-.ku-memory-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.ku-memory-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; }
-.ku-memory-title::before {
-    content: '';
-    width: 3px;
-    height: 12px;
-    border-radius: 2px;
-    background: var(--vscode-focusBorder, #007acc);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
-}
+.ku-memory-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-bottom: 10px; }
+.ku-report-memory-summary .ku-memory-source { display: block; margin-bottom: 8px; }
+.ku-memory-title { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0; }
 .ku-memory-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .ku-memory-search { display: flex; position: relative; flex: 1 1 auto; min-width: 180px; margin-left: 4px; align-items: center; }
-.ku-memory-search > .codicon {
+:is(.ku-memory-search, .ku-diagnostic-search) > .codicon {
     position: absolute;
     left: 9px;
     color: var(--vscode-descriptionForeground);
     pointer-events: none;
-}
-.ku-search { width: 100%; min-width: 0; height: 28px; padding: 0 9px 0 28px; border-radius: 6px;
-    border: 1px solid var(--vscode-input-border, var(--ku-border)); background: var(--vscode-input-background); color: var(--vscode-input-foreground); font: inherit;
-    transition: border-color .12s ease, box-shadow .12s ease; }
-.ku-search:hover { border-color: color-mix(in srgb, var(--ku-workbench-line) 55%, var(--vscode-focusBorder, #007acc)); }
-.ku-search:focus {
-    outline: none;
-    border-color: var(--vscode-focusBorder, #007fd4);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vscode-focusBorder, #007fd4) 24%, transparent);
 }
 .ku-memory-toolbar .ku-tabs { display: inline-flex; flex: none; gap: 16px; padding: 0; margin: 0;
     border: 0; border-radius: 0; background: transparent; }
@@ -143,11 +155,6 @@ mark { background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 9
     .ku-diag-loc { min-width: 0; }
 }
 
-@media (max-width: 480px) {
-    .ku-workbench .ku-card.ku-report-card,
-    .ku-workbench .ku-workbench-section.ku-report-card { padding: 10px 10px 12px; }
-}
-
 @container (max-width: 360px) {
     .ku-tree-head { grid-template-columns: minmax(0, 1fr) auto; }
     .ku-tree-head > :nth-child(3), .ku-tree-head > :nth-child(4) { display: none; }
@@ -159,35 +166,6 @@ mark { background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 9
 
 /* --------------------------------------------------------- overview */
 .ku-overview { gap: 12px; }
-.ku-workbench .ku-card.ku-report-card,
-.ku-workbench .ku-workbench-section.ku-report-card {
-    min-width: 0;
-    padding: 12px 14px 14px;
-    border: 1px solid var(--ku-workbench-line);
-    border-radius: var(--ku-radius);
-    background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
-    background-image: linear-gradient(180deg,
-        color-mix(in srgb, var(--vscode-focusBorder, #007acc) 4%, transparent), transparent 64px);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, .14), 0 16px 34px -32px rgba(0, 0, 0, .5);
-}
-.ku-workbench .ku-report-card > .ku-card-title,
-.ku-workbench .ku-report-card > .ku-workbench-section-title,
-.ku-workbench .ku-report-card .ku-memory-heading .ku-workbench-section-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.ku-workbench .ku-report-card > .ku-card-title::before,
-.ku-workbench .ku-report-card > .ku-workbench-section-title::before,
-.ku-workbench .ku-report-card .ku-memory-heading .ku-workbench-section-title::before {
-    content: '';
-    flex: none;
-    width: 3px;
-    height: 12px;
-    border-radius: 2px;
-    background: var(--vscode-focusBorder, #007acc);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--vscode-focusBorder, #007acc) 55%, transparent);
-}
 .ku-report-facts {
     padding: 0;
     border: 0;

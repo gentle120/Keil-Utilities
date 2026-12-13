@@ -18,7 +18,8 @@ const settings = {
 
 function nativeWithValues(native, values) {
     const update = fields => fields.map(field => Object.hasOwn(values, field.id) ? { ...field, value: values[field.id] } : field);
-    return { paths: update(native.paths), memory: native.memory.map(group => ({ ...group, fields: update(group.fields) })) };
+    return { ...native, paths: update(native.paths), compiler: update(native.compiler), commands: update(native.commands),
+        memory: native.memory.map(group => ({ ...group, fields: update(group.fields) })) };
 }
 
 async function checkPathPreviews() {
@@ -155,6 +156,7 @@ async function main() {
             window.postMessage(value, '*');
         }), data);
         const publishSettings = data => publish({ ...data, resetDraft: true });
+        const expectFocus = id => page.waitForFunction(name => document.activeElement?.id === name, id, { timeout: 3000 });
         const messages = () => page.evaluate(() => window.messages);
         const advanceSaveTimers = ms => page.evaluate(delay => window.advanceSaveTimers(delay), ms);
         const inspectUnsavedLayout = () => page.evaluate(() => { window.inspectUnsavedLayout = true; });
@@ -274,9 +276,12 @@ async function main() {
         assert.equal(await page.locator('.ku-nav-item').count(), 4, 'the overview tab is present');
         assert.equal(await page.locator('.ku-nav-item[aria-selected="true"]').getAttribute('data-page-id'), 'overview', 'target settings opens on the overview');
         await checkTopNavigation();
+        assert.equal(await page.locator('[data-action="compareTargets"]').count(), 1);
+        await page.locator('[data-action="previewFileOptions"]').click();
+        assert.equal((await messages()).at(-1).action, 'previewFileOptions');
         await page.setViewportSize({ width: 1030, height: 810 });
         await checkTopNavigation();
-        assert.deepEqual([loadingTitle, await topHeading.textContent()], ['目标选项', '目标选项'],
+        assert.deepEqual([loadingTitle, await topHeading.textContent()], ['目标配置', '目标配置'],
             'the localized target options navigation title remains fixed when a project loads');
         const context = page.locator('.ku-panel-header .page-subtitle');
         const identityLabel = `${settings.project} / ${settings.name}`;
@@ -284,7 +289,7 @@ async function main() {
         assert.equal(await context.textContent(), identityLabel);
         const overview = page.getByRole('region', { name: settings.text.overview, exact: true });
         const identity = overview.getByRole('region', { name: settings.text.targetIdentity, exact: true });
-        for (const value of [settings.project, settings.name, settings.path, settings.device, settings.toolchain]) {
+        for (const value of [settings.path, settings.device, settings.toolchain, settings.product]) {
             assert.equal(await identity.getByText(value, { exact: true }).isVisible(), true, `overview shows ${value}`);
         }
         const summaryValue = (group, label) => group.getByText(label, { exact: true })
@@ -295,10 +300,16 @@ async function main() {
         assert.equal(await summaryValue(compilerSummary, settings.text.defines), '2', 'a function macro with a comma counts once');
         assert.equal(await summaryValue(pathsSummary, settings.text.includePath), '2');
         assert.equal(await summaryValue(outputSummary, settings.text.outputName), 'firmware');
-        const groups = await Promise.all([identity, compilerSummary, pathsSummary, outputSummary].map(group => group.boundingBox()));
-        assert.ok(groups.every((group, index) => group && (!index ||
-            Math.abs(group.x - groups[0].x) <= 1 && group.y >= groups[index - 1].y + groups[index - 1].height - 1)),
-        'overview sections stack in one readable column even at the wide editor size');
+        const [compilers, pathsBox, outputs] = await Promise.all([compilerSummary, pathsSummary, outputSummary].map(group => group.boundingBox()));
+        assert.ok(compilers && pathsBox && outputs && compilers.x === pathsBox.x && compilers.width === pathsBox.width
+            && pathsBox.y >= compilers.y + compilers.height && outputs.y >= pathsBox.y + pathsBox.height,
+        'overview cards share the full workbench width');
+        const [firstSetting, nextSetting] = await Promise.all([0, 1].map(index =>
+            compilerSummary.locator('.settings-overview-row').nth(index).boundingBox()));
+        assert.ok(firstSetting && nextSetting && firstSetting.x + firstSetting.width <= nextSetting.x,
+            'wide overview keeps two columns of settings inside each card');
+        assert.equal(await overview.getByRole('region', { name: settings.text.memorySettings }).count(), 0,
+            'a project without memory controls has no empty memory panel');
         await page.setViewportSize({ width: 1030, height: 720 });
         const [overviewBounds, scrollBounds] = await Promise.all([
             overview.boundingBox(), page.locator('.settings-scroll').boundingBox()
@@ -310,6 +321,8 @@ async function main() {
         await page.screenshot({ path: path.join(output, 'target-overview-wide-dark.png') });
         await page.setViewportSize({ width: 278, height: 810 });
         await noOverflow();
+        const [narrowCompiler, narrowPaths] = await Promise.all([compilerSummary.boundingBox(), pathsSummary.boundingBox()]);
+        assert.ok(narrowCompiler && narrowPaths && narrowCompiler.y + narrowCompiler.height <= narrowPaths.y);
         await page.screenshot({ path: path.join(output, 'target-overview-dark.png') });
         await compilerSummary.getByRole('button', { name: settings.text.compilerOptions, exact: true }).press('Enter');
         await page.waitForFunction(() => document.activeElement?.id === 'define');
@@ -425,7 +438,7 @@ async function main() {
         await page.setViewportSize({ width: 1030, height: 740 });
         await theme(true);
         const text = uiStrings('en');
-        const publishSaved = settings => publish({ type: 'result', success: true, label: text.settingsSaved, settings });
+        const publishSaved = settings => publish({ type: 'result', success: true, label: settings.text.settingsSaved, settings });
         await publishSettings({ ...settings, text, language: 'en' });
         await page.getByRole('tab', { name: 'Compiler options', selected: true }).waitFor();
         assert.equal(await topHeading.textContent(), 'Target options');
@@ -441,7 +454,7 @@ async function main() {
         await tab(text.compilerOptions).click();
         const defines = page.getByLabel('Preprocessor definitions', { exact: true });
         const name = page.getByLabel('Output file name', { exact: true });
-        const hex = page.getByLabel('Create HEX file');
+        const hex = page.getByRole('checkbox', { name: 'Create HEX file', exact: true });
         assert.equal(await defines.inputValue(), 'STM32F429xx\nPAIR(1,2)');
         await defines.fill('Changed');
         await tab(text.outputOptions).click();
@@ -455,9 +468,11 @@ async function main() {
         assert.equal(await defines.inputValue(), 'STM32F429xx\nPAIR(1,2)');
         await page.getByText('1 unsaved', { exact: true }).waitFor();
         await page.getByRole('button', { name: 'Revert all', exact: true }).click();
+        await tab(text.outputOptions).click();
         assert.equal(await name.inputValue(), settings.output.name);
         assert.equal(await page.locator('#revert-all').count(), 0, 'a clean form does not offer Revert all');
 
+        await tab(text.compilerOptions).click();
         await defines.fill('');
         await defines.evaluate(field => {
             const clipboardData = new DataTransfer();
@@ -579,15 +594,17 @@ async function main() {
         const armXml = await fs.readFile(path.join(root, 'res/template/ARM.uvprojx'), 'utf8');
         const { native } = (await parseKeilProject('Test.uvprojx',
             armXml.replace('<ScatterFile></ScatterFile>', '<ScatterFile>.\\dormant.sct</ScatterFile>'))).targets[0];
-        const armSettings = { ...settings, text, language: 'en', native };
+        const armSettings = { ...settings, text, language: 'en', toolchain: 'AC5', native };
         await publishSettings(armSettings);
         assert.equal(await page.getByRole('tab').count(), 5);
         await tab(text.overview).click();
         const memorySummary = page.getByRole('region', { name: text.memorySettings, exact: true });
-        assert.equal(await summaryValue(memorySummary, 'IROM1'), '0x10000', 'the overview shows the native region size');
+        assert.match(await summaryValue(memorySummary, 'IROM1'), /0x10000\s*64 KiB/);
+        assert.match(await summaryValue(memorySummary, 'IRAM1'), /0x5000\s*20 KiB/);
+        assert.equal(await memorySummary.getByText('ROM1', { exact: true }).count(), 0);
         await publish({ type: 'focusSettings', section: 'paths' });
         assert.equal(await tab(text.pathSettings).getAttribute('aria-selected'), 'true');
-        assert.equal(await tab(text.pathSettings).evaluate(button => button === document.activeElement), true);
+        await expectFocus('ku-tab-paths');
         const libraries = page.getByLabel('Library search paths', { exact: true });
         const linker = page.getByLabel('Scatter file', { exact: true });
         const paths = page.locator('#paths');
@@ -643,7 +660,7 @@ async function main() {
         assert.equal((await jumpToMemory.textContent()).trim(), '', 'the jump does not repeat the tab label');
         await jumpToMemory.click();
         assert.equal(await tab(text.memorySettings).getAttribute('aria-selected'), 'true');
-        assert.equal(await tab(text.memorySettings).evaluate(button => button === document.activeElement), true);
+        await expectFocus('ku-tab-memory');
         const targetLayout = memory.getByLabel(text.useTargetMemory, { exact: true });
         const flash = memory.getByLabel('IROM1 Size (bytes)', { exact: true });
         assert.equal(await memory.getByRole('table').count(), 1, 'ARM regions share a single table');
@@ -676,7 +693,7 @@ async function main() {
         assert.equal(await flash.inputValue(), '0x10000');
         await memory.getByRole('button', { name: text.pathLinkerGroup, exact: true }).click();
         assert.equal(await tab(text.pathSettings).getAttribute('aria-selected'), 'true');
-        assert.equal(await paths.getByRole('heading', { name: text.pathLinkerGroup }).evaluate(heading => heading === document.activeElement), true);
+        await expectFocus('linker-paths-heading');
         assert.equal(await linker.isEnabled(), true);
         await linker.fill('');
         await paths.getByText('Linker options (no scatter file)', { exact: true }).waitFor();
@@ -698,7 +715,7 @@ async function main() {
         await page.setViewportSize({ width: 278, height: 810 });
         await theme(false);
         await publish({ type: 'focusSettings', section: 'memory' });
-        assert.equal(await tab(text.memorySettings).evaluate(button => button === document.activeElement), true);
+        await expectFocus('ku-tab-memory');
         await checkControls(memory);
         const start = await memory.getByLabel('IROM1 Start address', { exact: true }).boundingBox();
         const size = await flash.boundingBox();
@@ -798,7 +815,162 @@ async function main() {
         assert.equal(await saveCount(), beforeMap + 1);
         assert.deepEqual((await messages()).at(-1).native, { generateMap: true });
 
+        const ac6Xml = armXml.replace('<uAC6>0', '<uAC6>1');
+        const ac6 = (await parseKeilProject('Board.uvprojx', ac6Xml)).targets[0];
+        const board = { ...settings, native: ac6.native, compiler: ac6.controls, name: 'Debug',
+            compilerVersion: 'V6.24', hasCpp: true };
+        await publishSettings(board);
+        await page.setViewportSize({ width: 1030, height: 740 });
+        await tab(settings.text.overview).click();
+        assert.equal(await summaryValue(identity, settings.text.toolchain), 'AC6 · V6.24');
+        assert.equal(await summaryValue(compilerSummary, settings.text.compilerOptimization), '-O0');
+        assert.equal(await summaryValue(compilerSummary, settings.text.compilerLanguageC), 'C99');
+        const summaryBounds = await overview.boundingBox();
+        assert.ok(summaryBounds && summaryBounds.y + summaryBounds.height <= page.viewportSize().height,
+            'all five sections fit in the wide editor for the AC6 template');
+        await page.screenshot({ path: path.join(output, 'target-summary-zh.png') });
+        const finder = page.getByRole('combobox', { name: settings.text.settingsSearch });
+        const savedBeforeNavigation = await saveCount();
+        await compilerSummary.locator('[data-jump="AC6-v6Lang"]').click();
+        await expectFocus('AC6-v6Lang');
+        await tab(settings.text.compilerOptions).press('/');
+        await expectFocus('setting-search');
+        await finder.fill('IROM1');
+        assert.equal(await page.getByRole('listbox').getByRole('option').count(), 4);
+        await finder.press('ArrowDown');
+        await finder.press('Enter');
+        await expectFocus('IROM1-size');
+        const onlyEnabled = page.getByRole('checkbox', { name: settings.text.settingsMemoryOnly });
+        await onlyEnabled.check();
+        assert.equal(await page.locator('#ROM1-size').count(), 0);
+        assert.equal(await page.locator('#IRAM1-size').count(), 1);
+        await finder.fill('ROM1-start');
+        assert.equal(await page.locator('#setting-results [role="option"]').count(), 2);
+        await page.locator('#setting-results [role="option"]').first().click();
+        await expectFocus('ROM1-start');
+        assert(!await onlyEnabled.isChecked());
+        for (const [query, id] of [['-Oz', 'AC6-Optim'], ['includePath', 'includePath'], ['listingDirectory', 'listingDirectory'],
+            ['警告等级', 'AC6-wLevel'], ['useUlib', 'AC6-useUlib']]) {
+            await finder.fill(query);
+            await finder.press('Enter');
+            await expectFocus(id);
+        }
+        await finder.fill('unknown option xyz');
+        await page.getByText(settings.text.settingsNoResults).waitFor();
+        await finder.press('Escape');
+        assert.equal(await page.getByRole('listbox').count(), 0);
+        await finder.fill('MicroLIB');
+        await tab(settings.text.overview).click();
+        assert.equal(await page.getByRole('listbox').count(), 0, 'moving focus away closes and clears search results');
+        await advanceSaveTimers(300);
+        assert.equal(await saveCount(), savedBeforeNavigation, 'navigation and region filtering must never edit the project');
+        await tab(settings.text.overview).click();
+        await compilerSummary.getByRole('button', { name: settings.text.compilerOptions }).click();
+        await page.waitForFunction(() => document.activeElement?.id === 'AC6-Optim');
+        const compilerPanel = page.locator('#compiler');
+        const opt = page.locator('#AC6-Optim');
+        await page.evaluate(() => {
+            window.hiddenPageMutations = Object.fromEntries(['overview', 'paths', 'memory', 'output'].map(id => [id, 0]));
+            window.hiddenPageObservers = Object.entries(window.hiddenPageMutations).map(([id]) => {
+                const page = document.querySelector(`ku-settings-${id}`);
+                const observer = new MutationObserver(records => { window.hiddenPageMutations[id] += records.length; });
+                observer.observe(page, { subtree: true, childList: true, characterData: true, attributes: true });
+                return observer;
+            });
+        });
+        await opt.selectOption('3');
+        await page.waitForTimeout(30);
+        assert.deepEqual(await page.evaluate(() => window.hiddenPageMutations), {
+            overview: 0, paths: 0, memory: 0, output: 0
+        }, 'editing the active compiler does not render the hidden settings pages');
+        await page.evaluate(() => window.hiddenPageObservers.forEach(observer => observer.disconnect()));
+        await compilerPanel.locator('[data-field="AC6-Optim"] .field-revert').click();
+        assert.equal(await opt.inputValue(), '1', 'revert restores the visible selection');
+        const beforeOptions = await saveCount();
+        await opt.selectOption('7');
+        await page.locator('#AC6-v6Lang').selectOption('5');
+        await page.locator('#AC6-v6LangP').selectOption('8');
+        await page.locator('#AC6-wLevel').selectOption('3');
+        await page.locator('#AC6-v6WtE').check();
+        await page.locator('#AC6-useUlib').check();
+        await compilerPanel.getByText(settings.text.microLibCpp).waitFor();
+        await page.locator('#AC6-useUlib').uncheck();
+        assert.equal(await compilerPanel.getByText(settings.text.microLibCpp).count(), 0);
+        const changes = { 'AC6-Optim': '7', 'AC6-v6Lang': '5', 'AC6-v6LangP': '8',
+            'AC6-wLevel': '3', 'AC6-v6WtE': true };
+        await tab(settings.text.overview).click();
+        assert.equal(await summaryValue(compilerSummary, settings.text.compilerOptimization), '-Oz');
+        assert.equal(await summaryValue(compilerSummary, settings.text.compilerLanguageCpp), 'C++17');
+        assert.equal(await summaryValue(compilerSummary, settings.text.compilerWarnings), settings.text.compilerAc5Warnings);
+        await advanceSaveTimers(200);
+        assert.equal(await saveCount(), beforeOptions + 1);
+        assert.deepEqual((await messages()).at(-1).native, changes);
+        await publishSaved({ ...board, native: nativeWithValues(ac6.native, changes) });
+        await page.locator('#settings-history').click();
+        await page.locator('.history-entry').first().getByText('-Oz', { exact: true }).waitFor();
+        await page.locator('#settings-history').click();
+        await tab(settings.text.compilerOptions).click();
+        await page.locator('[data-preset="debug"]').click();
+        assert.equal(await opt.inputValue(), '1');
+        await page.locator('#revert-all').click();
+        await page.locator('[data-favorite="AC6-Optim"]').click();
+        await page.setViewportSize({ width: 310, height: 490 });
+        await page.locator('.settings-scroll').evaluate(el => new Promise(resolve => {
+            el.addEventListener('scroll', () => resolve(), { once: true });
+            el.scrollTop = 154;
+        }));
+        await page.reload();
+        await inspectUnsavedLayout();
+        await page.waitForFunction(() => window.messages?.some(message => message.action === 'ready'));
+        await publishSettings(board);
+        await tab(settings.text.compilerOptions).waitFor();
+        await page.waitForFunction(() => document.querySelector('.settings-scroll')?.scrollTop === 154, null, { timeout: 3000 });
+        await page.setViewportSize({ width: 1030, height: 740 });
+        await tab(settings.text.overview).click();
+        await page.locator('.settings-favorites [data-jump="AC6-Optim"]').click();
+        await expectFocus('AC6-Optim');
+        await page.locator('.macro-editor summary').click();
+        await page.locator('#macro-bulk').fill('A=1,B="x,y"\nC=3');
+        await page.locator('#macro-add').click();
+        await page.locator('#macro-filter').fill('B=');
+        assert.equal(await page.locator('.macro-row').count(), 1);
+        await page.locator('.macro-row input').last().fill('33');
+        await page.locator('.macro-row input').last().press('Tab');
+        assert.match(await page.locator('#define').inputValue(), /A=1\nB=33\nC=3/);
+        await page.locator('.macro-editor summary').click();
+        await page.locator('#revert-all').click();
+        await tab(settings.text.pathSettings).click();
+        await page.locator('#includePath').fill('../a\n../b\n../A');
+        const pathList = page.locator('[data-field="includePath"] .ordered-paths');
+        assert.equal(await pathList.locator('[data-duplicate]').count(), 1);
+        await pathList.locator('.path-row').first().dragTo(pathList.locator('.path-row').nth(1));
+        assert.equal(await page.locator('#includePath').inputValue(), '../b\n../a\n../A');
+        await page.locator('#revert-all').click();
+        await tab(settings.text.compilerOptions).click();
+        for (const width of [1030, 278]) {
+            await page.setViewportSize({ width, height: 860 });
+            await checkControls(compilerPanel);
+            await page.evaluate(() => { document.querySelector('.settings-scroll').scrollTop = 0; });
+            await page.screenshot({ path: path.join(output, `target-compiler-zh-${width}.png`) });
+        }
+        const uncommon = (await parseKeilProject('Board.uvprojx',
+            ac6Xml.replace('<Optim>1', '<Optim>8').replace('<v6LangP>3', '<v6LangP>15'))).targets[0];
+        await publishSettings({ ...board, native: uncommon.native, hasCpp: false });
+        assert.equal(await opt.locator('option:checked').textContent(), '-Omax');
+        assert.equal(await page.locator('#AC6-v6LangP').inputValue(), '15');
+        await page.locator('#AC6-useUlib').check();
+        await advanceSaveTimers(200);
+        assert.deepEqual((await messages()).at(-1).native, { 'AC6-useUlib': true });
+        assert.equal(await compilerPanel.getByText(settings.text.microLibCpp).count(), 0);
+        await publishSettings(armSettings);
+        await tab(text.compilerOptions).click();
+        assert.equal(await page.locator('#AC5-uC99').inputValue(), '1');
+        assert.equal(await page.locator('#AC5-oTime option:checked').textContent(), 'Size (-Ospace)');
+        assert.equal(await page.locator('#AC6-v6LangP').count(), 0);
+        await checkControls(compilerPanel);
+
         const c251Xml = `<Project><Targets><Target><TargetName>C251</TargetName><TargetOption><Target251>
+            <C251><Optim>6</Optim><wLevel>1</wLevel><SizSpd>0</SizSpd></C251>
             <Target251Misc><OnChipMemories>
                 <IRO><StartAddress>0x0</StartAddress><Size>0x800</Size></IRO>
                 <Ocm1><Type>1</Type><StartAddress>0x8000</StartAddress><Size>0x4000</Size></Ocm1>
@@ -806,8 +978,13 @@ async function main() {
         const c51Xml = await fs.readFile(path.join(root, 'res/template/C51.uvproj'), 'utf8');
         for (const [product, xml] of [['C51', c51Xml], ['C251', c251Xml]]) {
             const { native } = (await parseKeilProject('Test.uvproj', xml)).targets[0];
-            await publishSettings({ ...settings, product, text, language: 'en', native });
+            await publishSettings({ ...settings, product, toolchain: product, text, language: 'en', native });
             assert.equal(await generateMap.count(), 0);
+            await tab(text.compilerOptions).click();
+            assert.equal(await compilerPanel.getByLabel(text.compilerMicroLib).count(), 0);
+            assert.equal(await compilerPanel.getByLabel(text.compilerLanguageC, { exact: true }).count(), 0);
+            assert.equal(await compilerPanel.locator('.compiler-fields select').count(), 3);
+            await checkControls(compilerPanel);
             await tab(text.memorySettings).click();
             const values = product === 'C51'
                 ? [['IROM Size (bytes)', '0x2000'], ['CODE 1 Start address', '0x0']]
@@ -822,7 +999,7 @@ async function main() {
             await checkControls(memory);
         }
         assert.deepEqual(failures, []);
-        console.log('Target options: path previews, linker modes and native memory groups, plus revert, browse, paste, save and reload passed.');
+        console.log('Target options passed for AC5, AC6, C51 and C251, including compiler defaults, drafts, paths, memory and output.');
     } finally {
         await browser.close();
     }
