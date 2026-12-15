@@ -20,7 +20,7 @@ export interface ReportBuildInfo {
     action?: 'build' | 'rebuild';
     started?: number;
     elapsedMs?: number;
-    status?: 'ready' | 'preparing' | 'confirming' | 'running' | 'cancelling' | 'success' | 'warnings' | 'failed' | 'cancelled' | 'started';
+    status?: 'ready' | 'preparing' | 'running' | 'cancelling' | 'success' | 'warnings' | 'failed' | 'cancelled' | 'started';
 }
 
 export interface ReportInput {
@@ -84,7 +84,7 @@ export async function collectReportData(input: ReportInput, storage: Uri | undef
     const status = input.build?.status;
     const result: ReportBuild['result'] = status === 'success' || status === 'warnings' || status === 'failed' || status === 'cancelled'
         ? status
-        : status === 'running' || status === 'started' || status === 'preparing' || status === 'confirming' ? 'running'
+        : status === 'running' || status === 'started' || status === 'preparing' ? 'running'
         : input.report && input.report.errors > 0 ? 'failed' : input.report ? 'success' : 'unknown';
     const build = {
         at: input.build?.at ?? input.build?.started,
@@ -279,7 +279,6 @@ export function memoryCapacity(text: string, targetName: string): ReportData['ca
 }
 
 async function readCapacity(project: KeilProjectDocument, target: KeilTarget, projectBytes?: Buffer): Promise<ReportData['capacity']> {
-    if (target.product !== 'ARM') return;
     const bytes = projectBytes ?? await readFile(project.path).catch(() => undefined);
     try {
         return bytes && memoryCapacity(decodeKeilXml(bytes).text, target.name);

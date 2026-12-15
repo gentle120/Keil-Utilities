@@ -23,7 +23,7 @@ export class FlashConnectionOptions extends FlashPage {
             <section class="ku-workbench-section ku-flash-band" aria-labelledby="ku-programming-connection">
                 <h2 class="ku-workbench-section-title" id="ku-programming-connection">${panelText('connection')}</h2>
                 <div class="ku-flash-control-grid">
-                    ${kv(panelText('probeLabel'), this.probePicker(probe, {
+                    ${connection.backend === 'uv4' ? nothing : kv(panelText('probeLabel'), this.probePicker(probe, {
                         id: 'ku-probe-select', selectAction: 'setFlashProbe', scanAction: 'scanProbes',
                         selectDisabled: !this.canEdit, scanDisabled: !view.idle || !!view.operation
                     }))}
@@ -37,12 +37,12 @@ export class FlashConnectionOptions extends FlashPage {
                         </select>
                     `)}
                 </div>
-                ${probe.scanning || probe.error ? html`
+                ${connection.backend === 'uv4' ? nothing : probe.scanning || probe.error ? html`
                     <p class="ku-muted ku-flash-scan-state" role="status">
                         ${probe.scanning ? panelText('probeScanning') : probe.error}
                     </p>
                 ` : nothing}
-                ${this.usbProbeHint(probe, true)}
+                ${connection.backend === 'uv4' ? nothing : this.usbProbeHint(probe, true)}
             </section>
             <div class="ku-workbench-section">
                 ${[...rows.values()].map(({ label, value }) => kv(label, value))}
@@ -50,7 +50,7 @@ export class FlashConnectionOptions extends FlashPage {
                     ${this.installFlashToolButton()}
                     ${this.button(panelText('flashSettings'), 'configureFlash', false,
                         !this.canEdit, view.operation?.label ?? connection.reason)}
-                    ${this.button(panelText('toolSettings'), 'flashToolSettings')}
+                    ${connection.backend === 'uv4' ? nothing : this.button(panelText('toolSettings'), 'flashToolSettings')}
                 </div>
                 ${install?.installing ? this.progress(flashToolInstallLabel(install.backend, true)) : nothing}
             </div>

@@ -1196,7 +1196,19 @@ for (const partial of [false, true]) {
             outputPath: path.join(root, '.keil-utility', 'objects', 'main.o')
         }, undefined, line => { pid = Number(line.trim()); throw failure; }, 5000), error => error === failure);
         assert(Number.isInteger(pid) && pid > 0);
-        assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH');
+        // On Windows taskkill can exit just before the process handle is gone;
+        // wait briefly for ESRCH instead of racing the OS cleanup.
+        let reaped = false;
+        for (let attempt = 0; attempt < 40 && !reaped; attempt++) {
+            try {
+                process.kill(pid, 0);
+            } catch (error) {
+                if (error.code === 'ESRCH') reaped = true;
+                else throw error;
+            }
+            if (!reaped) await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.equal(reaped, true, `single-file runner did not reap process ${pid}`);
     });
 }
 

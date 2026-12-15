@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import type { ExecFileException } from 'child_process';
-import { realpath, stat } from 'fs/promises';
+import { open, realpath, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, delimiter, isAbsolute, join, normalize, relative } from 'path';
 
@@ -309,8 +309,55 @@ async function inspectTool(tool: Tool, roots: readonly string[]): Promise<Enviro
     };
     if (diagnostic.status !== 'ready' || !diagnostic.path) return diagnostic;
     const args = versionArguments(tool, diagnostic.path);
-    return args ? readVersion(diagnostic, args)
-        : { ...diagnostic, detail: 'Executable found; not launched by environment diagnostics.' };
+    if (args) return readVersion(diagnostic, args);
+    // Tools that must not be launched are still checked for a real Windows executable image, so a
+    // renamed file or a broken install cannot pass as ready.
+    const executable = await checkWindowsExecutable(diagnostic);
+    return executable ?? { ...diagnostic, detail: 'Executable found; not launched by environment diagnostics.' };
+}
+
+async function checkWindowsExecutable(diagnostic: EnvironmentDiagnostic): Promise<EnvironmentDiagnostic | undefined> {
+    if (process.platform !== 'win32') return undefined;
+    let header: Buffer;
+    try {
+        const handle = await open(diagnostic.path!, 'r');
+        try {
+            const size = (await handle.stat()).size;
+            header = Buffer.alloc(Math.min(64, size));
+            const { bytesRead } = await handle.read(header, 0, header.length, 0);
+            if (bytesRead < header.length || header.length < 64) {
+                return { ...diagnostic, status: 'error', detail: 'The file is not a complete Windows executable.' };
+            }
+        } finally {
+            await handle.close();
+        }
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return { ...diagnostic, status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'error',
+            detail: code === 'ENOENT' || code === 'ENOTDIR' ? 'The executable was not found.' : 'The executable could not be read.' };
+    }
+    if (header.toString('latin1', 0, 2) !== 'MZ') {
+        return { ...diagnostic, status: 'error', detail: 'The file is not a Windows executable.' };
+    }
+    // The DOS header alone is not proof: the PE signature must be where e_lfanew points.
+    const peOffset = header.readUInt32LE(0x3c);
+    try {
+        const handle = await open(diagnostic.path!, 'r');
+        try {
+            const signature = Buffer.alloc(4);
+            const { bytesRead } = await handle.read(signature, 0, 4, peOffset);
+            if (bytesRead < 4 || signature.toString('latin1') !== 'PE\u0000\u0000') {
+                return { ...diagnostic, status: 'error', detail: 'The file is not a Windows executable.' };
+            }
+        } finally {
+            await handle.close();
+        }
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return { ...diagnostic, status: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'error',
+            detail: code === 'ENOENT' || code === 'ENOTDIR' ? 'The executable was not found.' : 'The executable could not be read.' };
+    }
+    return undefined;
 }
 
 export async function diagnoseEnvironment(input: EnvironmentDiagnosticInput): Promise<EnvironmentDiagnostic[]> {

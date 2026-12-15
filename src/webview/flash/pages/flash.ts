@@ -118,6 +118,7 @@ export class FlashFlashPage extends FlashPage {
         const reason = connection.reason ?? view.firmwareIssue ?? panelText(view.project ? 'blockedHint' : 'empty');
         const blockedReason = !ready && !operation ? reason : undefined;
         const failureDetail = !operation && result?.kind === 'failed' && view.detail !== blockedReason ? view.detail : undefined;
+        const successNote = !operation && result?.kind === 'success' && view.detail !== blockedReason ? view.detail : undefined;
         const status = operation?.label ?? installationStatus ?? panelText(ready ? 'ready' : 'blocked');
         return html`
             <section class="ku-workbench-section" aria-labelledby="ku-operation-heading">
@@ -132,6 +133,7 @@ export class FlashFlashPage extends FlashPage {
                             </div>
                             ${blockedReason ? html`<p class="ku-muted">${blockedReason}</p>` : nothing}
                             ${failureDetail ? html`<p class="ku-muted">${failureDetail}</p>` : nothing}
+                            ${successNote ? html`<p class="ku-muted">${successNote}</p>` : nothing}
                         </div>
                         <div class="ku-actions">
                             ${this.renderRecovery(view)}

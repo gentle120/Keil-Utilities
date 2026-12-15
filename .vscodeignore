@@ -3,6 +3,7 @@
 .vscode/**
 .vscode-test/**
 compile-probe.log
+*.log
 dist/**
 **/*.vsix
 scripts/**

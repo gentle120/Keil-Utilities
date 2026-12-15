@@ -19,12 +19,21 @@ function loadWithHost(modulePath, overrides, environment = process) {
     return module.exports;
 }
 
+function minimalPeImage() {
+    // A tiny but structurally valid PE header: MZ, e_lfanew at 0x3c, and the PE signature.
+    const image = Buffer.alloc(0x60);
+    image.write('MZ', 0, 'latin1');
+    image.writeUInt32LE(0x40, 0x3c);
+    image.write('PE\0\0', 0x40, 'latin1');
+    return image;
+}
+
 function temporaryTools(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'keil-environment-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     return {
         directory,
-        file(name, contents = 'simulated native executable') {
+        file(name, contents = process.platform === 'win32' ? minimalPeImage() : 'simulated native executable') {
             const filename = path.join(directory, name);
             fs.mkdirSync(path.dirname(filename), { recursive: true });
             fs.writeFileSync(filename, contents);
@@ -461,6 +470,21 @@ test('PATH lookup unquotes quoted entries before checking the executable', { ski
     assert.equal(found.path.toLowerCase(), uv4.toLowerCase());
 });
 
+test('tools that are not launched must still resolve to a real Windows executable', { skip: process.platform !== 'win32' }, async t => {
+    const tools = temporaryTools(t);
+    const uv4 = tools.file('UV4.exe', 'not a portable executable, only a renamed text file');
+    const jlink = tools.file('JLink.exe', 'still not an executable');
+    const host = diagnosticHost(() => ({ stdout: '' }));
+    const result = await host.diagnoseEnvironment({
+        uv4, flashTools: [{ id: 'jlink', label: 'J-Link', kind: 'jlink', path: jlink, source: 'Setting' }]
+    });
+    assert.equal(result.find(entry => entry.id === 'uv4').status, 'error');
+    assert.match(result.find(entry => entry.id === 'uv4').detail, /Windows executable/i);
+    assert.equal(result.find(entry => entry.id === 'jlink-flash' || entry.kind === 'jlink').status, 'error');
+    assert.equal(host.calls.filter(call => [uv4, jlink].includes(call.executable)).length, 0,
+        'unversioned tools must still never be launched');
+});
+
 test('diagnostics distinguish missing tools and packages from unsupported or untrusted paths', async t => {
     const tools = temporaryTools(t);
     const python = tools.file('python.exe');
@@ -605,7 +629,9 @@ function runMetadataFixture(invocation, tools, fixture, executable) {
         '-I', '-S', '-c', bootstrap, invocation.args[3], JSON.stringify(payload),
         fixture.base, fixture.userSite, fixture.workspace
     ], {
-        encoding: 'utf8', timeout: 5000, maxBuffer: 16384, windowsHide: true, cwd: tools.directory,
+        // The fixture is fast; the wide limit only keeps a busy parallel test run from
+        // misreporting Python startup as a metadata inspection hang.
+        encoding: 'utf8', timeout: 30000, maxBuffer: 16384, windowsHide: true, cwd: tools.directory,
         env: { ...process.env, PYTHONPATH: fixture.workspace, PYTHONUSERBASE: fixture.workspace }
     });
     return JSON.parse(output);

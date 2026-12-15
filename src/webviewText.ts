@@ -192,7 +192,7 @@ const flashEn: Record<string, string> = {
 const environmentZh: Record<string, string> = {
     navLabel: '页面导航',
     title: '环境与工具', subtitle: '当前工作区解析到的 Keil、编译器与调试器工具。',
-    recheck: '重新检查', empty: '还没有环境检查结果。可在「工具」视图运行「检查环境」。', loading: '正在读取环境…',
+    recheck: '重新检查', empty: '还没有环境检查结果。可在「工具」视图运行「检查环境」。', loading: '正在读取环境…', checking: '正在重新检查环境…',
     ready: '就绪', missing: '缺失', error: '错误', unchecked: '未检查',
     locate: '定位', fix: '打开设置', copyPath: '复制路径', count: '编译环境 {0}/{1} 就绪',
     'group-overview': '概览', 'group-build': '编译必需', 'group-optional': '可选工具',
@@ -203,7 +203,7 @@ const environmentZh: Record<string, string> = {
 const environmentEn: Record<string, string> = {
     navLabel: 'Panel pages',
     title: 'Environment & tools', subtitle: 'Keil, compilers and debugger tools resolved for this workspace.',
-    recheck: 'Check again', empty: 'No environment checks yet. Run “Check environment” from the Tools view.', loading: 'Loading environment…',
+    recheck: 'Check again', empty: 'No environment checks yet. Run “Check environment” from the Tools view.', loading: 'Loading environment…', checking: 'Checking the environment again…',
     ready: 'Ready', missing: 'Missing', error: 'Error', unchecked: 'Not checked',
     locate: 'Locate', fix: 'Open settings', copyPath: 'Copy path', count: 'Build tools {0}/{1} ready',
     'group-overview': 'Overview', 'group-build': 'Build requirements', 'group-optional': 'Optional tools',

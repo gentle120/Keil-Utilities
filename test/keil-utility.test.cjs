@@ -1757,6 +1757,6 @@ test('uses Chinese by default and translates workflow status without a reload', 
     assert.equal(languageFromState(undefined), 'zh-CN');
     assert.equal(uiStrings('zh-CN').flash, '\u70e7\u5f55');
     assert.equal(uiStrings('en').flash, 'Flash');
-    assert.equal(translate('en', 'flashConfirm', 'Board ARM'), 'Program Flash using target Board ARM?');
-    assert.match(translate('zh-CN', 'flashConfirm', 'Board ARM'), /Board ARM/);
+    assert.equal(translate('en', 'debugConfirm', 'Board ARM'), 'Start a debug session for target Board ARM?');
+    assert.match(translate('zh-CN', 'debugConfirm', 'Board ARM'), /Board ARM/);
 });

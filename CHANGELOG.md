@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.4 — Keil Utilities for Windows x64
+
+- 导入工程后不再把焦点切到资源管理器；打开包含 Keil 工程的工作区不会自动载入工程，只有明确导入或选择过的工程才会在启动时恢复。重新添加已导入工程所在目录时沿用现有文件监视器，删除工程文件后列表仍会立即刷新。
+- 统一烧录配置：烧录与调试面板、编辑器工具栏、命令面板及资源管理器命令共用按工程目标保存的烧录会话，重启 VS Code 后保留；旧版 `flashProfiles` 激活时自动迁移。ARM 目标只提供 pyOCD、OpenOCD 与 J-Link，µVision 仅用于 C51/C251 烧录和调试。
+- 修复重启 VS Code 后工程已是最新时「编译后烧录」提示无法确认固件的问题：已确认的固件历史随工作区状态保存，未变更的成功编译不再丢失来源。
+- 保留用户为 pyOCD 显式设置的目标（芯片），不再强制改回工程器件。
+- pyOCD 烧录跳过 ELF 中不位于 Flash 的加载段（如 RAM 初始化数据）并在复位前读回校验；J-Link 为每个加载段加入 `verifybin` 校验。
+- 关闭工程或工作区目录短暂不可用时不再删除该工程的烧录会话；旧配置迁移先写入新会话再清理旧记录。更换编译器或输出路径时保留手选的固件，只有器件变化才丢弃它。pyOCD 在加载段未设置物理地址时回退使用虚拟地址。固件来源历史只保留最近 256 条记录，避免工作区状态无限增长。
+- 环境面板在重新检查期间显示进度并保留上一次结果，健康工具不再显示无意义的设置按钮；不启动版本检查的 µVision、J-Link 与 C51/C251 编译器也会校验文件确为 Windows 可执行文件，重命名的假文件不再显示为就绪。8051 工程同样显示 Flash/RAM 容量百分比，pyOCD 跳过 Flash 外加载段的提示会显示在烧录结果中。
+
 ## 0.0.3 — Keil Utilities for Windows x64
 
 - Stop pending workspace updates and diagnostic logging when VS Code restarts the extension host during import, exit or restore. Disable the JavaScript debugger's Network view in this repository to work around a Windows F5 crash during host startup.

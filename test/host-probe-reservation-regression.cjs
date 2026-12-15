@@ -107,7 +107,6 @@ async function run() {
     let nativeFlashResult;
     let programmingLabel;
     let pyOcdScanError;
-    let staleLegacyProfile;
     let browseDirectory;
     let programmed = 0;
     const livePyOcdProbes = [
@@ -163,10 +162,6 @@ async function run() {
         };
         usbPresence.scanUsbProbePresence = async () => { usbReads++; return attachedUsb; };
         flashCommands.prepareNativeFlash = async (profile, image) => {
-            if (staleLegacyProfile) {
-                staleLegacyProfile = profile;
-                throw new flashCommands.FlashGuidance('Host test stops before preparing the probe');
-            }
             flashPreparations.push({ probe: profile.probe, image: image.path });
             return {
                 connection: 'Host reservation test',
@@ -316,6 +311,7 @@ async function run() {
             'the Flash panel exposes the active project and receiver');
         assert.equal(operations.flash.firmwareSource, 'target', 'the editor defaults to the active target image');
         assert.equal(operations.flash.backends.includes('uv4'), false, 'the editor only offers external probes');
+        assert.equal(operations.flash.profile.backend, 'pyocd', 'the editor defaults to the external probe workflow');
         assert.equal(scanAttempts, 0, 'showing the editor does not initialize probes');
         assert.equal(operations.flash.selectedProbe, undefined);
         assert.equal(operations.flash.firmware, undefined);
@@ -589,9 +585,11 @@ async function run() {
         assert.equal(debugStarts, 0, 'old editor actions and offline configuration do not start debug');
         assert.equal(await vscode.commands.executeCommand('keilUtility.debug'), true);
         assert.equal(debugStarts, 1, 'the separate command palette debug action still starts debugging');
-        assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), true);
-        assert.deepEqual(nativeActions, ['flash'], 'the command palette still uses the original uVision backend');
-        assert.equal(flashPreparations.length, 1, 'the legacy command cannot access the manual image');
+        assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), true,
+            'the command palette shares the editor flash configuration');
+        assert.deepEqual(nativeActions, [], 'the command palette does not call the uVision downloader');
+        assert.deepEqual(flashPreparations.pop(), { image: manualElf, probe: 'OTHER-DAP' },
+            'the command palette honors the selected ELF and exact probe');
 
         await fs.rm(manualElf);
         await act('refreshArtifacts');
@@ -602,7 +600,7 @@ async function run() {
         assert.equal(await act('flash'), false);
         assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), false,
             'the editor toolbar does not substitute a target image for a missing manual ELF');
-        assert.deepEqual(nativeActions, ['flash'], 'missing firmware does not trigger an implicit build');
+        assert.deepEqual(nativeActions, [], 'missing firmware does not trigger an implicit build');
         assert.equal(flashPreparations.length, 1);
         await act('useTargetFirmware');
         assert.equal(operations.flash.firmwareSource, 'target');
@@ -629,10 +627,10 @@ async function run() {
         assert.equal(operations.flash.canBuildAndProgram, true);
         assert.equal(await vscode.commands.executeCommand('keilUtility.flashOrBuild'), false,
             'the editor toolbar requires the same usable target ELF as the Flash page');
-        assert.deepEqual(nativeActions, ['flash'], 'missing project ELF does not start a build');
+        assert.deepEqual(nativeActions, [], 'missing project ELF does not start a build');
         changeProjectAfterPreflight = true;
         assert.equal(await act('buildAndProgram'), false, 'an editor request cannot silently build changed project metadata');
-        assert.deepEqual(nativeActions, ['flash'], 'the project conflict is caught before UV4 starts');
+        assert.deepEqual(nativeActions, [], 'the project conflict is caught before UV4 starts');
         writeBuildImage = false;
         await configuration.update('buildOutput', 'onError', vscode.ConfigurationTarget.Global);
         logEvents.length = 0;
@@ -772,8 +770,10 @@ async function run() {
         assert.equal(nativeActions.length, beforeCheck, 'the editor toolbar programs an existing target ELF without a build');
         assert.deepEqual(flashPreparations.at(-1), { image: generatedElf, probe: 'OTHER-DAP' });
         assert.equal(await vscode.commands.executeCommand('keilUtility.buildAndProgram'), true);
-        assert.deepEqual(nativeActions.slice(beforeCheck), ['build', 'flash'],
-            'the explicit legacy Build and Program still runs a dependency check and can use unchanged, proven output');
+        assert.deepEqual(nativeActions.slice(beforeCheck), ['build'],
+            'the explicit Build and Program shares the configured external probe backend');
+        assert.deepEqual(flashPreparations.at(-1), { image: generatedElf, probe: 'OTHER-DAP' },
+            'the command uses unchanged, proven output with the configured probe');
         await fs.appendFile(path.join(root, 'debug.c'), '\n/* changed after link */\n');
         const compileRevision = operations.revision;
         assert.equal(await vscode.commands.executeCommand('keilUtility.compileFile', {
@@ -783,7 +783,7 @@ async function run() {
         const beforeFullBuild = nativeActions.length;
         writeBuildImage = true;
         assert.equal(await vscode.commands.executeCommand('keilUtility.buildAndProgram'), true);
-        assert.deepEqual(nativeActions.slice(beforeFullBuild), ['build', 'flash'],
+        assert.deepEqual(nativeActions.slice(beforeFullBuild), ['build'],
             'single-file success cannot authorize a stale image');
 
         let releasePreparation;
@@ -879,17 +879,24 @@ async function run() {
         await fs.writeFile(project, updatedProject);
         await vscode.commands.executeCommand('keilUtility.refresh');
         assert.equal(operations.project.device, 'RP2040');
-        assert.equal(operations.flash.profile.target, 'rp2040', 'automatically inferred chips track the configured target even after choosing a probe');
+        assert.equal(operations.flash.profile.backend, 'openocd', 'the downloader choice survives a changed device');
+        assert.equal(operations.flash.selectedProbe, 'HOST-DAP', 'the physical probe survives a changed device');
+        assert.equal(operations.flash.targetConfigSuggested, true,
+            'the new chip receives its own suggested script instead of the old one');
+        assert.notEqual(operations.flash.profile.targetConfig, 'target/stm32f1x.cfg',
+            'an old chip script is not applied to the new chip');
         assert.equal(operations.flash.firmwareSource, 'target', 'the old manual firmware is not carried to a changed device');
         await fs.stat(generatedElf);
         assert.equal(operations.flash.firmware, undefined, 'the existing old chip ELF is not selected for the changed target');
-        staleLegacyProfile = true;
-        assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), false);
-        assert.equal(staleLegacyProfile.backend, 'openocd');
-        assert.equal(staleLegacyProfile.probe, 'HOST-DAP', 'legacy settings keep the physical probe');
-        assert.equal(staleLegacyProfile.targetConfig, undefined, 'legacy settings do not program a new chip with an old script');
-        staleLegacyProfile = undefined;
-        await act('setFlashBackend', 'openocd');
+        assert.equal(await vscode.commands.executeCommand('keilUtility.flash'), false,
+            'the shared command palette requires a target image for the changed device');
+        const reconfigureProbe = flashConfiguration.selectNativeFlashProfile;
+        try {
+            flashConfiguration.selectNativeFlashProfile = async profile => ({ ...profile, adapter: 'stlink', probe: undefined });
+            assert.equal(await act('configureFlash'), true);
+        } finally {
+            flashConfiguration.selectNativeFlashProfile = reconfigureProbe;
+        }
         await act('scanProbes');
         assert.equal(await act('setFlashProbe', 'HOST-STLINK'), true);
         assert.equal(operations.flash.targetConfigSuggested, false, 'RP2040 is not recommended to ST-Link HLA');

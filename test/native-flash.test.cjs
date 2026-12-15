@@ -622,14 +622,21 @@ test('J-Link uses an exact USB serial and an ELF snapshot with a noninteractive 
     const snapshot = /^loadfile "([^"]+firmware\.elf)"$/m.exec(script)?.[1];
     assert(snapshot, script);
     assert.deepEqual(await fs.readFile(snapshot), f.bytes);
-    assert.deepEqual(script.trim().split(/\r?\n/).filter(line => !line.startsWith('loadfile ')),
-        ['r', 'h', 'r', 'g', 'exit']);
+    const commands = script.trim().split(/\r?\n/).filter(line => !line.startsWith('loadfile '));
+    assert.equal(commands[0], 'r');
+    assert.equal(commands[1], 'h');
+    const verify = /^verifybin "([^"]+segment-0\.bin)" 0x8000000$/.exec(commands[2]);
+    assert(verify, script);
+    assert.deepEqual(await fs.readFile(verify[1]), Buffer.from([1, 2, 3, 4]),
+        'the J-Link verification binary is the ELF load segment at its physical address');
+    assert.deepEqual(commands.slice(3), ['r', 'g', 'exit']);
     fake.child.stdout.write('Downloading\r\nVerified OK\r\n');
     fake.child.finish();
     assert.equal((await pending).code, 0);
     assert.deepEqual(lines, ['Downloading', 'Verified OK']);
     await assert.rejects(fs.stat(scriptPath), { code: 'ENOENT' });
     await assert.rejects(fs.stat(snapshot), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(verify[1]), { code: 'ENOENT' });
 });
 
 test('native flash rejects a changed approved image without spawning any tool', async t => {

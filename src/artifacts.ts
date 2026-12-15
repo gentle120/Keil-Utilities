@@ -114,15 +114,20 @@ export async function fingerprintFirmware(file: FirmwareFile): Promise<string | 
 export class FirmwareHistory {
     private readonly outputs = new Map<string, { owner: string; file: FirmwareFile } | null>();
 
+    constructor(private readonly changed?: (entries: FirmwareHistoryEntry[]) => void) {}
+
     recordBuild(owner: string, before: FirmwareFile | undefined, after: FirmwareFile | undefined, confirmed: boolean) {
         const observed = after ?? before;
         if (!observed) return;
         const key = keilPathKey(observed.path);
-        // An unconfirmed build means "this image is not known to match the current
-        // sources": keep the warning by forgetting the record, and only record a
-        // fresh stamp when both the build was confirmed and the image is known.
         if (!confirmed || !after) this.outputs.set(key, null);
         else if (!sameFirmware(before, after)) this.outputs.set(key, { owner, file: after });
+        while (this.outputs.size > 1024) {
+            const oldest = this.outputs.keys().next().value;
+            if (oldest === undefined) break;
+            this.outputs.delete(oldest);
+        }
+        this.changed?.(this.snapshot());
     }
 
     provenance(owner: string, file: FirmwareFile): FirmwareProvenance {
@@ -130,7 +135,25 @@ export class FirmwareHistory {
         return output === undefined ? 'unknown'
             : output?.owner === owner && sameFirmware(output.file, file) ? 'recent' : 'old';
     }
+
+    snapshot(): FirmwareHistoryEntry[] {
+        // Keeping only the most recent entries bounds workspace state across removed projects.
+        return [...this.outputs.entries()].slice(-256).map(([key, value]) => value
+            ? [key, { owner: value.owner, path: value.file.path, stamp: value.file.stamp }]
+            : [key, null]);
+    }
+
+    restore(entries: readonly FirmwareHistoryEntry[] | undefined) {
+        this.outputs.clear();
+        for (const [key, value] of entries ?? []) {
+            if (!value || typeof value.owner !== 'string' || typeof value.path !== 'string'
+                || typeof value.stamp !== 'string') continue;
+            this.outputs.set(key, { owner: value.owner, file: { path: value.path, stamp: value.stamp } });
+        }
+    }
 }
+
+export type FirmwareHistoryEntry = [string, { owner: string; path: string; stamp: string } | null];
 
 export async function buildArtifacts(project: KeilProjectDocument, target: KeilTarget, storageRoot?: string): Promise<string[]> {
     const elf = storageRoot ? generatedElfPath(project, target, storageRoot) : undefined;

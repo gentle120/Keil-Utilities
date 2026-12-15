@@ -159,7 +159,8 @@ with io.BytesIO(approved) as source:
     elf = ELFFile(source)
     if elf["e_machine"] != "EM_ARM" or elf["e_type"] != "ET_EXEC":
         sys.exit("The selected image is not an ARM ELF executable.")
-    segments = [(segment["p_paddr"], segment.data()) for segment in elf.iter_segments()
+    # Linkers may leave p_paddr zero and describe the load address only in p_vaddr.
+    segments = [((segment["p_paddr"] or segment["p_vaddr"]), segment.data()) for segment in elf.iter_segments()
                 if segment["p_type"] == "PT_LOAD" and segment["p_filesz"]]
     if not segments:
         sys.exit("The selected image contains no loadable data.")
@@ -169,18 +170,40 @@ if len(probes) != 1:
     sys.exit(${probeChangedExitCode})
 with Session(probes[0], no_config=True, project_dir=os.getcwd(), auto_unlock=False, target_override=target,
              hide_programming_progress=True) as session:
-    loader = MemoryLoader(session, chip_erase="sector", keep_unwritten=True)
     memory = session.target.memory_map
     core = session.target.selected_core.node_name
+    chunks = []
     for address, data in segments:
         cursor = address
-        while cursor < address + len(data):
+        end = address + len(data)
+        while cursor < end:
             region = memory.get_region_for_address(cursor, core)
-            if region is None or not region.is_flash:
-                sys.exit(f"Image address {cursor:#010x} is not in the selected target's flash.")
-            cursor = region.end + 1
+            if region is None:
+                sys.exit(f"Image address {cursor:#010x} is not in the selected target's memory map.")
+            stop = min(end, region.end + 1)
+            if region.is_flash:
+                chunks.append((cursor, data[cursor - address:stop - address]))
+            else:
+                # Linker load segments may describe RAM initialized by startup code. They
+                # are not flash content, so skip them like pyOCD's own file programmer.
+                logging.warning("Skipping %d bytes at %#010x outside flash (%s).",
+                                stop - cursor, cursor, getattr(region, "name", "non-flash"))
+            cursor = stop
+    if not chunks:
+        sys.exit("The selected image contains no data in the selected target's flash.")
+    loader = MemoryLoader(session, chip_erase="sector", keep_unwritten=True)
+    for address, data in chunks:
         loader.add_data(address, data)
     loader.commit()
-    logging.info("Programming complete. Resetting target.")
+    # pyOCD's flash loader does not verify. Read back every programmed chunk before
+    # resetting the target and never report success for a mismatch.
+    for address, data in chunks:
+        readback = bytes(session.target.read_memory_block8(address, len(data)))
+        if readback != data:
+            mismatch = next((index for index, (expected, actual) in enumerate(zip(data, readback))
+                             if expected != actual), min(len(data), len(readback)))
+            sys.exit(f"Flash verification failed at {address + mismatch:#010x}.")
+    logging.info("Programming and verification complete (%d bytes verified). Resetting target.",
+                 sum(len(data) for _, data in chunks))
     session.target.reset()
 `;

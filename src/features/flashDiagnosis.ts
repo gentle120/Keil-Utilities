@@ -7,7 +7,7 @@ type Rule = readonly [TextKey, RegExp];
 const rules: readonly Rule[] = [
     ['flashNativeImageChanged', /firmware changed after confirmation/i],
     ['flashUnsupportedImage', /not an ARM ELF|no loadable data|ELFError:/i],
-    ['flashImageRange', /is not in the selected target's flash|address .*outside .*flash/i],
+    ['flashImageRange', /is not in the selected target's (?:flash|memory map)|no data in the selected target's flash|address .*outside .*flash/i],
     ['flashVerifyFailed', /verification failed|verify (?:error|failed)|failed to verify|verification mismatch/i],
     ['flashUnknownDevice', /unknown (?:target|device)|target (?:type )?.*not (?:recognized|supported|found)|device .*not (?:supported|found)|could not find device/i],
     ['flashProbeBusy', /resource busy|already in use|permission denied|access (?:is )?denied|libusb_error_(?:busy|access)/i],

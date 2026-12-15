@@ -65,6 +65,20 @@ test('still reads the comma size form', () => {
     assert.deepEqual(memoryCapacity(text, 'demo'), { flash: 0x10000, ram: 0x5000 });
 });
 
+test('8051 targets report chip capacity from the same target options', async t => {
+    const { input } = await reportFixture(t, {
+        targets: `<Target><TargetName>Debug</TargetName>
+            <Cpu>IRAM(0x0-0xFF) IROM(0x0-0x1FFF) CLOCK(12000000) CPUTYPE("STC89C52")</Cpu>
+            <OnChipMemories>
+                <XRAM><Type>0</Type><StartAddress>0x0</StartAddress><Size>0x200</Size></XRAM>
+            </OnChipMemories>
+        </Target>`,
+        target: { product: 'C51', toolchain: 'C51', executable: path.join(os.tmpdir(), 'demo.hex') }
+    });
+    const data = await collectReportData(input, undefined);
+    assert.deepEqual(data.capacity, { flash: 0x2000, ram: 0x100 });
+});
+
 test('falls back to per-bank Size elements when the Cpu string has no layout', () => {
     const text = project(`<Target><TargetName>banked</TargetName>
         <Cpu>CLOCK(8000000)</Cpu>

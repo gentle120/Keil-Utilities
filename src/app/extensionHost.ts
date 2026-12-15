@@ -48,6 +48,7 @@ import { findPyOcdInstallPython, installPyOcd } from '../features/pyOcdInstaller
 import type { InstallableFlashBackend } from '../report/protocol';
 import { BoundedText } from '../processControl';
 import { StateStore, WorkspaceHandoff } from '../state/stateStore';
+import type { SavedFlashSession } from '../state/stateStore';
 import { asCommandMessage, CommandAction } from '../protocol/commandMessage';
 import { createEnvironmentHandlers } from '../handlers/envHandlers';
 import { createInstallationHandlers } from '../handlers/installationHandlers';
@@ -235,6 +236,22 @@ export class ExtensionHost {
     let usbRead: AbortController | undefined;
     let usbDisconnected = new Set<string>();
     const editorFlashSessions = new Map<string, EditorFlashSession>();
+    for (const [key, saved] of store.get('flashSessions') ?? []) {
+        const session = saved && typeof saved === 'object' ? saved : undefined;
+        if (!session || typeof session.identity !== 'string' || typeof session.backend !== 'string'
+            || !(editorFlashBackends as readonly string[]).includes(session.backend)
+            || !session.profiles || typeof session.profiles !== 'object') continue;
+        const profiles: EditorFlashSession['profiles'] = {};
+        for (const backend of editorFlashBackends) {
+            const profile = (session.profiles as Record<string, unknown>)[backend];
+            if (!profile || typeof profile !== 'object' || (profile as FlashProfile).backend !== backend) continue;
+            profiles[backend] = profile as FlashProfile;
+        }
+        editorFlashSessions.set(key, {
+            identity: session.identity, backend: session.backend as EditorFlashBackend, profiles,
+            ...(typeof session.manualPath === 'string' && session.manualPath ? { manualPath: session.manualPath } : {})
+        });
+    }
     let detectionInventory: { scanning?: boolean; probes?: ProbeInventoryEntry[]; error?: string } | undefined;
     let detectionProbe: DetectionProbe | undefined;
     let detectionResult: NonNullable<BuildFlashState['detector']>['detection'];
@@ -254,7 +271,17 @@ export class ExtensionHost {
     let artifacts: string[] = [];
     let firmware: FirmwareFile | undefined;
     let editorFirmware: (FirmwareFile & { retained?: true }) | undefined;
-    const firmwareHistory = new FirmwareHistory();
+    let firmwareHistoryTimer: ReturnType<typeof setTimeout> | undefined;
+    function writeFirmwareHistory() {
+        firmwareHistoryTimer = undefined;
+        void store.update('firmwareHistory', firmwareHistory.snapshot()).then(undefined, error => logError(error));
+    }
+    // A build publishes several artifacts in a burst; coalesce the workspace-state writes.
+    const firmwareHistory = new FirmwareHistory(() => {
+        if (firmwareHistoryTimer) return;
+        firmwareHistoryTimer = setTimeout(writeFirmwareHistory, 250);
+    });
+    firmwareHistory.restore(store.get('firmwareHistory'));
     const buildPublications = new WeakMap<KeilTarget, BuildPublication>();
     const projectFingerprints = new WeakMap<ProjectSnapshot['project'], string>();
     let artifactScan = 0;
@@ -275,7 +302,6 @@ export class ExtensionHost {
     const projectIndex = new Map<string, IndexedProject>();
     let selection = store.get('selection');
     const remembered = new Map(store.get('rememberedTargets') ?? []);
-    const flashProfiles = new Map(store.get('flashProfiles') ?? []);
     let watcher: ReturnType<typeof watchProject> | undefined;
     let uv4: string | undefined;
     let busy = true;
@@ -289,9 +315,17 @@ export class ExtensionHost {
     // Stop callbacks before the output channel and other subscriptions are disposed.
     context.subscriptions.push({ dispose: () => {
         disposed = true;
+        if (firmwareHistoryTimer) {
+            clearTimeout(firmwareHistoryTimer);
+            writeFirmwareHistory();
+        }
         folderUpdate?.finish(false);
     } });
     let activeOperation: ActiveOperation | undefined;
+    // Operations that are still running, oldest first. A queued operation can start before the
+    // previous one's finally block runs, so restoring the previous pointer blindly could publish a
+    // finished operation as active (or clear a live one). Recompute from this set instead.
+    const liveOperations = new Set<ActiveOperation>();
     let environment: EnvironmentResult | undefined;
     let environmentGeneration = 0;
     let environmentCheck: Promise<EnvironmentResult | undefined> | undefined;
@@ -348,13 +382,20 @@ export class ExtensionHost {
                 parents: [task?.signal, previous?.controller.signal].filter((signal): signal is AbortSignal => !!signal),
                 onStart: handle => {
                     operation = { controller: handle.controller, action };
+                    liveOperations.add(operation);
                     activeOperation = operation;
                     revision++;
                     update();
                 }
             });
         } finally {
-            if (operation && activeOperation === operation) activeOperation = previous;
+            if (operation) {
+                liveOperations.delete(operation);
+                if (activeOperation === operation) {
+                    activeOperation = [...liveOperations].pop()
+                        ?? (previous && liveOperations.has(previous) ? previous : undefined);
+                }
+            }
             revision++;
             update();
         }
@@ -381,21 +422,7 @@ export class ExtensionHost {
     };
 
     function flashProfile(selected = current()): FlashProfile {
-        if (!selected || !isCortexTarget(selected.target)) return { backend: 'uv4' };
-        const saved = flashProfiles.get(flashKey(selected.project.path, selected.target));
-        let profile: FlashProfile = { backend: windows ? 'uv4' : 'pyocd' };
-        if (saved && flashBackends(selected.target).includes(saved.backend)) {
-            const { targetIdentity, ...connection } = saved;
-            // Old profiles have no target identity. Keep their probe but require a
-            // new explicit target configuration rather than guessing the old device.
-            const { backend, probe, adapter, transport, speed } = connection;
-            profile = targetIdentity === flashTargetIdentity(selected.target)
-                ? connection : { backend, probe, adapter, transport, speed };
-        }
-        // Flashing always targets the part configured by the Keil project. Probe
-        // detection may identify another chip, but it must not change what gets flashed.
-        const device = pyOcdTargetId(selected.target.device) ?? selected.target.device?.trim().toLowerCase();
-        return profile.backend === 'pyocd' && device ? { ...profile, target: device } : profile;
+        return editorFlashProfile(selected);
     }
 
     function editorFlashSession(selected = current()) {
@@ -409,33 +436,95 @@ export class ExtensionHost {
 
     function reconcileFlashSessions(project: ProjectSnapshot['project']) {
         const prefix = `${keilPathKey(project.path)}\0`;
-        const identities = new Map(project.targets.map(target => [target.name, flashTargetIdentity(target)]));
+        const targets = new Map(project.targets.map(target => [target.name, target]));
+        let changed = false;
         for (const [key, session] of editorFlashSessions) {
-            if (key.startsWith(prefix) && session.identity !== identities.get(key.slice(prefix.length))) {
+            if (!key.startsWith(prefix)) continue;
+            const target = targets.get(key.slice(prefix.length));
+            if (!target) {
                 editorFlashSessions.delete(key);
+                changed = true;
+                continue;
             }
+            const identity = flashTargetIdentity(target);
+            if (session.identity === identity) continue;
+            // The Keil target changed what it programs. Keep the user's downloader and
+            // physical probe choice, but drop chip-specific configuration and the image
+            // selected for the previous part so it can never be written to the new one.
+            const backend = (editorFlashBackends as readonly string[]).includes(session.backend)
+                ? session.backend as EditorFlashBackend : 'pyocd';
+            // A compiler or output change keeps the same part, so the image the user pinned
+            // for that part is still valid. Only a different device invalidates it.
+            const previousIdentity = (() => {
+                try {
+                    const parsed: unknown = JSON.parse(session.identity);
+                    return Array.isArray(parsed) ? parsed : undefined;
+                } catch { return undefined; }
+            })();
+            const samePart = !!previousIdentity &&
+                previousIdentity[0] === target.product && previousIdentity[1] === target.device;
+            const previous = session.profiles[backend];
+            // A different device keeps the physical probe choice but must not inherit the
+            // old part's script. A compiler or output change resets the saved connection the
+            // same way a fresh session does, while keeping the pinned image.
+            const cleaned: FlashProfile = !samePart && previous
+                ? {
+                    backend: previous.backend,
+                    ...(previous.probe ? { probe: previous.probe } : {}),
+                    ...(previous.transport ? { transport: previous.transport } : {}),
+                    ...(previous.speed !== undefined ? { speed: previous.speed } : {}),
+                    ...(previous.backend === 'openocd' && previous.adapter ? { adapter: previous.adapter } : {})
+                }
+                : { backend };
+            editorFlashSessions.set(key, {
+                identity, backend, profiles: { [backend]: cleaned },
+                ...(samePart && session.manualPath ? { manualPath: session.manualPath } : {})
+            });
+            changed = true;
         }
-        let profilesChanged = false;
-        for (const key of flashProfiles.keys()) {
-            if (key.startsWith(prefix) && !identities.has(key.slice(prefix.length))) {
-                flashProfiles.delete(key);
-                profilesChanged = true;
-            }
-        }
-        if (profilesChanged) void store.update('flashProfiles', [...flashProfiles]).then(undefined, logError);
+        if (changed) void persistFlashSessions();
     }
 
     function editorFlashProfile(selected = current()): FlashProfile {
+        if (!selected || !isCortexTarget(selected.target)) return { backend: 'uv4' };
         const session = editorFlashSession(selected);
         const backend = session?.backend ?? 'pyocd';
         const profile = session?.profiles[backend] ?? { backend };
-        if (profile.target || !selected) return profile;
+        if (profile.target || backend === 'openocd') return profile;
         const device = selected.target.device;
         const scan = editorInventory?.key === flashKey(selected.project.path, selected.target) ? editorInventory.probes : undefined;
         const probe = backend === 'pyocd' && matchingProbe(editorProbeChoices(profile, scan ?? []), profile.probe);
         const target = backend === 'pyocd' ? pyOcdTargetId(device) ?? (probe ? pyOcdTargetId(probe.target) : undefined)
             : backend === 'jlink' ? device?.trim() : undefined;
         return target ? { ...profile, target } : profile;
+    }
+
+    function persistFlashSessions(): Promise<boolean> {
+        const entries: [string, SavedFlashSession][] = [...editorFlashSessions].map(([key, session]) => [key, {
+            identity: session.identity, backend: session.backend,
+            profiles: session.profiles as Record<string, FlashProfile>,
+            ...(session.manualPath ? { manualPath: session.manualPath } : {})
+        }]);
+        return Promise.resolve(store.update('flashSessions', entries))
+            .then(() => true, error => { logError(error); return false; });
+    }
+
+    async function migrateLegacyFlashProfiles() {
+        const legacy = store.get('flashProfiles');
+        if (!legacy?.length) return;
+        for (const [key, saved] of legacy) {
+            if (editorFlashSessions.has(key) || !saved || !saved.targetIdentity) continue;
+            if (!(editorFlashBackends as readonly string[]).includes(saved.backend)) continue;
+            const { targetIdentity, ...profile } = saved;
+            editorFlashSessions.set(key, {
+                identity: targetIdentity, backend: saved.backend as EditorFlashBackend,
+                profiles: { [saved.backend]: profile as FlashProfile }
+            });
+        }
+        // Drop the old key only after the new one is durable, so a failed write cannot
+        // silently discard the user's saved probe and target configuration.
+        if (!await persistFlashSessions()) return;
+        await store.update('flashProfiles', undefined).then(undefined, logError);
     }
 
     function editorTargetFirmwarePath(selected = current()): string | undefined {
@@ -464,7 +553,14 @@ export class ExtensionHost {
     }
 
     function editorFirmwarePath(selected = current()): string | undefined {
+        if (!selected || !isCortexTarget(selected.target)) return;
         return editorFlashSession(selected)?.manualPath ?? editorTargetFirmwarePath(selected);
+    }
+
+    async function readEditorFlashFirmware(entry: ProjectSnapshot, target: KeilTarget):
+        Promise<(FirmwareFile & { retained?: true }) | undefined> {
+        const manual = editorFlashSession({ project: entry.project, target })?.manualPath;
+        return manual ? readFirmware(manual) : readEditorTargetFirmware(entry, target);
     }
 
     async function validateEditorFirmware(path: string, signal?: AbortSignal): Promise<void> {
@@ -674,8 +770,8 @@ export class ExtensionHost {
     }
 
     function flashBackends(target: KeilTarget): FlashProfile['backend'][] {
-        return [...(windows ? ['uv4' as const] : []),
-            ...(isCortexTarget(target) ? ['pyocd' as const, 'openocd' as const, 'jlink' as const] : [])];
+        return isCortexTarget(target) ? [...editorFlashBackends]
+            : windows ? ['uv4'] : [];
     }
 
     function invalidateFlashResult(session: FlashSession | undefined, image?: FirmwareFile, program?: FirmwareFile) {
@@ -695,19 +791,29 @@ export class ExtensionHost {
     }
 
     async function storeFlashProfile(entry: ProjectSnapshot, target: KeilTarget, next: FlashProfile) {
+        if (!isCortexTarget(target) || next.backend === 'uv4') return;
         await preflight(entry, 'flash');
         const key = flashKey(entry.project.path, target);
         const previous = flashProfile({ project: entry.project, target });
-        const previousSaved = flashProfiles.get(key);
+        const previousSession = editorFlashSessions.get(key);
         const normalized = previous.backend === next.backend ? next : withoutBackendSpecificFields(next);
-        const saved = { ...normalized, targetIdentity: flashTargetIdentity(target) };
-        flashProfiles.set(key, saved);
+        const session: EditorFlashSession = {
+            identity: flashTargetIdentity(target), backend: next.backend,
+            profiles: { ...(previousSession?.profiles ?? {}), [next.backend]: normalized },
+            ...(previousSession?.manualPath ? { manualPath: previousSession.manualPath } : {})
+        };
+        editorFlashSessions.set(key, session);
         try {
-            await store.update('flashProfiles', [...flashProfiles]);
+            const entries: [string, SavedFlashSession][] = [...editorFlashSessions].map(([sessionKey, value]) => [sessionKey, {
+                identity: value.identity, backend: value.backend,
+                profiles: value.profiles as Record<string, FlashProfile>,
+                ...(value.manualPath ? { manualPath: value.manualPath } : {})
+            }]);
+            await store.update('flashSessions', entries);
         } catch (error) {
-            if (flashProfiles.get(key) === saved) {
-                if (previousSaved) flashProfiles.set(key, previousSaved);
-                else flashProfiles.delete(key);
+            if (editorFlashSessions.get(key) === session) {
+                if (previousSession) editorFlashSessions.set(key, previousSession);
+                else editorFlashSessions.delete(key);
             }
             throw error;
         }
@@ -728,6 +834,7 @@ export class ExtensionHost {
     // cpptools needs the provider registered before it builds a translation unit; waiting
     // for the first build left every header unresolved until the user compiled once.
     void cpp.syncProperties().catch(logError);
+    void migrateLegacyFlashProfiles().catch(logError);
     const cmsisEnvironmentCache = new Map<string, {
         fingerprint: string;
         expires: number;
@@ -999,16 +1106,18 @@ export class ExtensionHost {
         const legacy = target?.product === 'C51' || target?.product === 'C251';
         const session = editor && !legacy ? editorFlashSession(selected) : undefined;
         const supported = !!selected && isCortexTarget(selected.target);
-        const manualPath = session?.manualPath;
         const savedProfile = editor && !legacy ? editorFlashProfile(selected) : flashProfile(selected);
-        const targetImagePath = legacy && selected ? legacyTargetHex(selected.project, selected.target) : editor ? editorTargetFirmwarePath(selected)
+        const manualPath = editor && !legacy ? session?.manualPath : undefined;
+        const targetImagePath = legacy && selected ? legacyTargetHex(selected.project, selected.target)
+            : editor ? editorTargetFirmwarePath(selected)
             : selected && targetFirmware(selected.project, selected.target, savedProfile.backend);
         const suggestedConfig = editor && targetImagePath && !manualPath && savedProfile.backend === 'openocd'
             && !savedProfile.targetConfig && !savedProfile.configFiles?.length
             ? suggestOpenOcdTargetConfig(selected?.target.device, savedProfile) : undefined;
         const profile: FlashProfile = suggestedConfig
             ? { ...savedProfile, targetConfig: suggestedConfig, targetConfigSource: 'installation' } : savedProfile;
-        const backends = editor && !legacy ? supported ? [...editorFlashBackends] : [] : selected ? flashBackends(selected.target) : [];
+        const backends = editor && !legacy ? (supported ? [...editorFlashBackends] : [])
+            : selected ? flashBackends(selected.target) : [];
         const pyocd = profile.backend === 'pyocd';
         const idle = !projectBusy();
         const block = operationBlock();
@@ -1042,10 +1151,10 @@ export class ExtensionHost {
         const knownEditorProbe = editorScan?.probes?.some(item => item.id === profile.probe);
         const automaticProbe = profile.backend === 'openocd' && profile.adapter === 'stlink' && !profile.probe;
         const probeIssue = editor && !legacy
-            ? !profile.probe && !automaticProbe ? t('flashChooseProgrammingProbe')
-                : nativeIssue === 'probe' ? nativeFlashReason(profile, t)
-                : !probe && (pyocd || knownEditorProbe) ? probeNote ?? t('flashProbeUnavailable') : undefined
-            : pyocd && !probe ? probeNote ?? t(profile.probe ? 'flashProbeUnavailable' : 'flashChooseProbe') : undefined;
+                ? !profile.probe && !automaticProbe ? t('flashChooseProgrammingProbe')
+                    : nativeIssue === 'probe' ? nativeFlashReason(profile, t)
+                    : !probe && (pyocd || knownEditorProbe) ? probeNote ?? t('flashProbeUnavailable') : undefined
+                : pyocd && !probe ? probeNote ?? t(profile.probe ? 'flashProbeUnavailable' : 'flashChooseProbe') : undefined;
         const tool = selected ? nativeToolReadiness(profile) : undefined;
         const toolIssue = tool?.checking ? t('flashToolChecking') : tool?.reason;
         const legacyIssue = legacy && !nativeNeedsUv4 ? legacyDownloaderReadiness(target) : undefined;
@@ -1163,7 +1272,7 @@ export class ExtensionHost {
                 canBuildFirmware,
                 canBuildAndProgram: canBuildFirmware && !flashBlock && !configBlock,
                 buildAndProgramReason: selected && !manualPath ? firmwareBuildBlock : undefined,
-                reason: idle ? flashBlock ?? backendIssue ?? (legacy ? pathIssue : editor ? probeIssue : undefined) ?? chipIssue : undefined,
+                reason: idle ? flashBlock ?? backendIssue ?? pathIssue ?? (legacy ? undefined : editor ? probeIssue : undefined) ?? chipIssue : undefined,
                 recovery: flashRecovery,
                 probes: probes?.map(probe => ({ ...probe, ambiguous: !matchingProbe(probes, probe.id) })), probeNote,
                 usbProbes: editor && supported && vscode.workspace.isTrusted ? usbChoices(profile, verifiedEditorProbes ?? []) : undefined,
@@ -1322,7 +1431,7 @@ export class ExtensionHost {
         const target = current()?.target;
         const canOperate = !!target && !projectBusy() && !broken && vscode.workspace.isTrusted;
         const hasDebug = !!target && isCortexTarget(target);
-        const flash = buildFlashState().flash;
+        const flash = buildFlashState(!!target && isCortexTarget(target)).flash;
         for (const [key, enabled] of [
             ['hasProject', !!target], ['hasProjects', projects.length > 0], ['hasClosedProjects', closed.size > 0], ['canChangeProject', !projectBusy()],
             ['canEdit', canOperate], ['hasTargetSettings', !!(target?.controls || target?.output || target?.native.compiler?.length ||
@@ -1386,13 +1495,22 @@ export class ExtensionHost {
                 }
                 projects = visible;
                 const visibleByKey = new Map(visible.map(path => [keilPathKey(path), path]));
+                // A closed project stays on disk and keeps its saved connection. Only a
+                // project that discovery no longer reports has really gone away.
+                const discoveredKeys = new Set(result.projects.map(path => keilPathKey(path)));
                 for (const [key, entry] of projectIndex) {
                     if (!visibleByKey.has(key)) {
                         entry.watcher?.close();
                         projectIndex.delete(key);
+                        if (discoveredKeys.has(key)) continue;
+                        let removedSession = false;
                         for (const sessionKey of editorFlashSessions.keys()) {
-                            if (sessionKey.startsWith(`${key}\0`)) editorFlashSessions.delete(sessionKey);
+                            if (sessionKey.startsWith(`${key}\0`)) {
+                                editorFlashSessions.delete(sessionKey);
+                                removedSession = true;
+                            }
                         }
+                        if (removedSession) void persistFlashSessions();
                     }
                 }
                 for (const [key, path] of visibleByKey) {
@@ -1434,12 +1552,11 @@ export class ExtensionHost {
         if (!selected || !entry) return;
         const path = selected.target.product === 'ARM' ? targetFirmware(selected.project, selected.target, flashProfile(selected).backend)
             : legacyTargetHex(selected.project, selected.target);
-        const manual = editorFlashSession(selected)?.manualPath;
         const imageRead = readFirmware(path);
         const [files, image, editorImage, compilerImage] = await Promise.all([
             buildArtifacts(selected.project, selected.target, storage.fsPath).catch(error => { logError(error); return []; }),
             imageRead,
-            manual ? readFirmware(manual) : readEditorTargetFirmware(entry, selected.target),
+            readEditorFlashFirmware(entry, selected.target),
             selected.target.product !== 'ARM' ? readFirmware(targetFirmware(selected.project, selected.target)) : undefined
         ]);
         if (generation === artifactScan && !disposed) {
@@ -1499,19 +1616,19 @@ export class ExtensionHost {
     const watchedImports = new Map<string, { explorerRoot?: string; disposable: vscode.Disposable }>();
     function watchImportedFile(file: string) {
         const key = keilPathKey(file);
-        const workspace = isKeilWorkspace(file);
         const parent = vscode.Uri.file(dirname(file));
         const root = vscode.workspace.getWorkspaceFolder(parent);
         const explorerRoot = root && workspaceFolderKey(root.uri);
         const previous = watchedImports.get(key);
-        if (previous && previous.explorerRoot === explorerRoot) return;
+        // Keep a working watcher when a workspace folder is added: a fresh
+        // root-relative watcher may miss events arriving right after the folder change.
+        if (previous && (previous.explorerRoot === explorerRoot || previous.explorerRoot === undefined)) return;
         // VS Code decides at registration whether this watch can rely on a workspace root.
         previous?.disposable.dispose();
         const pattern = new vscode.RelativePattern(parent, projectMetadataGlob);
-        const imported = vscode.workspace.createFileSystemWatcher(pattern, false, !workspace);
+        const imported = vscode.workspace.createFileSystemWatcher(pattern);
         const changed = (uri: vscode.Uri) => { if (keilPathKey(uri.fsPath) === key) rescan(); };
-        const listeners = [imported.onDidCreate(changed), imported.onDidDelete(changed)];
-        if (workspace) listeners.push(imported.onDidChange(changed));
+        const listeners = [imported.onDidCreate(changed), imported.onDidDelete(changed), imported.onDidChange(changed)];
         watchedImports.set(key, { explorerRoot, disposable: vscode.Disposable.from(imported, ...listeners) });
     }
     function refreshImportWatchers() {
@@ -2020,8 +2137,9 @@ export class ExtensionHost {
         const savedTarget = targets.get(preferredKey);
         const preferredTarget = (typeof savedTarget === 'string' ? savedTarget : savedTarget?.target)
             ?? preferredEntry.activeTarget ?? preferredEntry.project.targets[0].name;
-        const hasProject = snapshot !== undefined || projectIndex.size > 0 || projects.length > 0;
-        if (shouldOfferWorkspaceSwitch(hasProject)) {
+        // Importing is explicit work: when nothing is active, the imported project becomes active.
+        const hasProject = snapshot !== undefined;
+        if (shouldOfferWorkspaceSwitch(hasProject || projectIndex.size > 0 || projects.length > 0)) {
             const keep = (vscode.workspace.workspaceFolders?.length ?? 0) > 0
                 ? t('importKeepWorkspace') : undefined;
             const choice = await vscode.window.showInformationMessage(t('importSwitchWorkspace'),
@@ -2032,7 +2150,7 @@ export class ExtensionHost {
                 await openImportedWorkspace(paths, {
                     imports: [...added], preparedWorkspaces: prepared.workspaces,
                     selection: { path: preferred, target: preferredTarget },
-                    targets: [...targets], focus: preferred
+                    targets: [...targets]
                 });
                 return;
             }
@@ -2046,17 +2164,17 @@ export class ExtensionHost {
         }
         imports = merged;
         resumed.forEach(key => detachedImports.delete(key));
-        // Flash's empty page requests an active target even after an explicit project exit.
-        if (!snapshot && (origin === 'flash' || selection !== null || !hasProject)) {
-            await loadProject(vscode.Uri.file(preferred), preferredTarget, preferredEntry);
-        }
+        // An explicit import starts work on the imported project when none is active; the
+        // Flash page's empty state also relies on this to reach an active target.
+        if (!snapshot) await loadProject(vscode.Uri.file(preferred), preferredTarget, preferredEntry);
         added.forEach(entry => watchImportedFile(importPath(entry)));
         await store.update('imports', imports);
         if (resumed.size) await store.update('detachedImports', [...detachedImports]);
         await allowProjectFolders(paths);
         views.showProjectStatus('projectsImported', String(files.size), prepared.hasSkips ? t('projectScanSeeOutput') : undefined);
         // Apply the approved native membership, not another disk read after the state writes.
-        await updateProjects(true, preferred, prepared.workspaces, false);
+        // Importing is an editor flow: do not move focus into the Explorer view by revealing the project.
+        await updateProjects(true, undefined, prepared.workspaces, false);
     }
 
     async function clearActiveProject() {
@@ -2482,6 +2600,7 @@ export class ExtensionHost {
         const legacyFlash = action === 'flash' && target.product !== 'ARM';
         const imagePath = legacyFlash ? legacyTargetHex(project, target)
             : editor?.image.path ?? targetFirmware(project, target, profile.backend);
+        const editorManual = editor?.session.manualPath;
         const compilerImagePath = target.executable ?? targetFirmware(project, target);
         let settled = selected;
         let parsed: BuildReport | undefined;
@@ -2505,8 +2624,7 @@ export class ExtensionHost {
             }
             await checkRun(selected);
             signal?.throwIfAborted();
-            if (editor && !sameFirmware(editor.image, await (editor.session.manualPath
-                ? readFirmware(editor.image.path) : readEditorTargetFirmware(selected, target)))) {
+            if (editor && !sameFirmware(editor.image, await readEditorFlashFirmware(selected, target))) {
                 throw new UserError('flashImageChanged');
             }
             if (action === 'debug' || action === 'attach' || action === 'debugQuick') {
@@ -2552,13 +2670,13 @@ export class ExtensionHost {
                 if (!imagePath) throw new UserError(legacyFlash ? 'flashLegacyHexRequired' : 'flashExecutableRequired');
                 const image = await readFirmware(imagePath);
                 if (!image) throw new UserError(legacyFlash ? 'flashLegacyHexMissing'
-                    : editor?.session.manualPath ? 'flashManualFirmwareMissing' : 'flashBuildFirst');
+                    : editorManual ? 'flashManualFirmwareMissing' : 'flashBuildFirst');
                 if (verifiedImage && !sameFirmware(verifiedImage, image)) throw new UserError('flashImageChanged');
                 if (editor) {
                     if (!sameFirmware(editor.image, image)) throw new UserError('flashImageChanged');
                     await validateEditorFirmware(image.path, signal);
                 }
-                const provenance = editor?.session.manualPath ? 'unknown' : editor && editorFirmware?.retained
+                const provenance = editorManual ? 'unknown' : editor && editorFirmware?.retained
                     ? 'old' : firmwareHistory.provenance(firmwareOwner(selected, target), image);
                 if (verifiedImage && provenance !== 'recent') {
                     throw new UserError('flashBuildImageUnverified');
@@ -2609,8 +2727,8 @@ export class ExtensionHost {
                 if (provenance !== 'recent') write(t(provenanceText[provenance]));
                 if (prepared) {
                     await checkRun(selected);
-                    if (editor && !editor.session.manualPath &&
-                        !sameFirmware(editor.image, await readEditorTargetFirmware(selected, target))) {
+                    if (editor && !editorManual &&
+                        !sameFirmware(editor.image, await readEditorFlashFirmware(selected, target))) {
                         throw new UserError('flashImageChanged');
                     }
                     signal?.throwIfAborted();
@@ -2634,7 +2752,13 @@ export class ExtensionHost {
                     const succeeded = result.code === 0 &&
                         (profile.backend !== 'openocd' || openOcdFlashCompleted(result.stdout));
                     setStatus(succeeded ? 'success' : 'failed');
-                    if (succeeded) setFlashDetail();
+                    if (succeeded) {
+                        // pyOCD's loader skips load segments outside flash; keep that visible in the result
+                        // instead of leaving it buried in the log.
+                        const skipped = profile.backend === 'pyocd' &&
+                            /Skipping \d+ bytes .*? outside flash/i.test(`${result.stdout}\n${result.stderr}`);
+                        setFlashDetail(skipped ? t('flashSkippedNonFlash') : undefined);
+                    }
                     else if (profile.backend === 'openocd') {
                         const detail = result.code === 0 ? t('openOcdFlashUnconfirmed')
                             : t(openOcdFailureText[classifyOpenOcdFlashFailure(result.stdout, result.stderr) ?? 'program']);
@@ -3190,6 +3314,7 @@ export class ExtensionHost {
         if (action === 'flashToolSettings') {
             if (disposed || seen !== revision) return false;
             const { backend } = editorFlashProfile();
+            if (backend === 'uv4') return false;
             const setting = backend === 'pyocd' ? 'pyocdPython' : backend === 'jlink' ? 'jlinkPath' : 'openocdPath';
             await vscode.commands.executeCommand('workbench.action.openSettings', `keilUtility.${setting}`);
             return true;
@@ -3275,6 +3400,7 @@ export class ExtensionHost {
                 editorFlashSessions.set(key, session);
                 session.result = undefined;
                 revision++;
+                void persistFlashSessions();
             };
             if (action === 'browseFirmware' || action === 'useTargetFirmware') {
                 let path: string | undefined;
@@ -3299,11 +3425,12 @@ export class ExtensionHost {
                 save();
                 await updateArtifacts();
             } else if (action === 'setFlashBackend') {
-                const backend = editorFlashBackends.find(backend => backend === value);
+                const backend = flashBackends(target).find(backend => backend === value);
                 if (!backend) return false;
                 if (backend !== session.backend) {
-                    session.backend = backend;
+                    session.backend = backend as EditorFlashBackend;
                     save();
+                    await updateArtifacts();
                 }
             } else if (action === 'scanProbes') {
                 await scanEditorProbes(key);
@@ -3354,9 +3481,17 @@ export class ExtensionHost {
                 session.profiles[session.backend] = next;
                 save();
             } else if (action === 'buildAndProgram') {
+                if (!editorFlashSession(selected)) {
+                    editorFlashSessions.set(key, session);
+                    void persistFlashSessions();
+                }
                 return await withOperation('build', undefined, signal =>
                     buildAndProgram(entry, target, undefined, signal, { session, profile }));
             } else if (action === 'flash') {
+                if (!editorFlashSession(selected)) {
+                    editorFlashSessions.set(key, session);
+                    void persistFlashSessions();
+                }
                 const executable = flash.firmware?.path;
                 const image = editorFirmware;
                 // canProgram already checks probe selection, including OpenOCD's automatic ST-Link mode.
@@ -3512,6 +3647,12 @@ export class ExtensionHost {
         const ref = sourceRef(value);
         const navigationRouted = await navigationRouter.dispatch({ ...message, action: action as CommandAction }, fromView);
         if (navigationRouted) return navigationRouted.value;
+        if (!task && selected && isCortexTarget(selected.target)
+            && (action === 'flash' || action === 'buildAndProgram')) {
+            return receiveFlashEditor({
+                ...message, action: action as 'flash' | 'buildAndProgram', revision: typeof seen === 'number' ? seen : revision
+            }, true);
+        }
         if (action === 'recoverLaunch' || action === 'recoverAttach') {
             const block = operationBlock();
             if (!fromView || seen !== revision || block || debugSessions.size || !selected || !isCortexTarget(selected.target)) return false;
@@ -3805,14 +3946,12 @@ export class ExtensionHost {
                     const profile = flashProfile();
                     let next: FlashProfile | undefined;
                     if (action === 'selectFlashBackend') {
-                        const backends = [
-                            ...(windows ? [{ label: t('flashNative'), detail: t('flashNativeDetail'), backend: 'uv4' as const }] : []),
-                            ...(isCortexTarget(target) ? [
+                        const backends = isCortexTarget(target) ? [
                                 { label: 'pyOCD', backend: 'pyocd' as const, detail: 'CMSIS-DAP / ST-Link / J-Link' },
                                 { label: 'OpenOCD', backend: 'openocd' as const, detail: 'CMSIS-DAP / ST-Link / J-Link' },
                                 { label: 'J-Link Commander', backend: 'jlink' as const, detail: 'SEGGER J-Link' }
-                            ] : [])
-                        ];
+                            ]
+                            : windows ? [{ label: t('flashNative'), detail: t('flashNativeDetail'), backend: 'uv4' as const }] : [];
                         const choice = await vscode.window.showQuickPick(backends.map(item => ({
                             ...item, description: item.backend === profile.backend ? t('activeProjectIndicator') : undefined
                         })), { title: t('flashBackendTitle') });
@@ -4407,7 +4546,7 @@ export class ExtensionHost {
             if (path) await loadProject(vscode.Uri.file(path), selection.target, undefined, discovered.folderRevision).catch(logError);
             else await clearActiveProject();
         }
-        if (!snapshot && selection !== null) await loadDiscovered(discovered, discovered.folderRevision);
+        if (!snapshot && selection) await loadDiscovered(discovered, discovered.folderRevision);
         await reconcileProjectFolders([], restoring?.focus, discovered.folderRevision, restoring?.preparedWorkspaces);
         context.subscriptions.push(vscode.commands.registerCommand('keilUtility.mapSymbols', async () => {
             const seen = revision;

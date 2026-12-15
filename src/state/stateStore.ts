@@ -8,9 +8,16 @@ import { keilPathKey } from '../KeilProjectDocument';
 import type { PreparedWorkspace } from '../importPreview';
 import type { KeilImport, KeilImportMembership } from '../workspaceProjects';
 import type { FlashProfile } from '../flashProbes';
+import type { FirmwareHistoryEntry } from '../artifacts';
 
 export interface SavedSelection { path: string; target: string; }
 export type RememberedTarget = string | { target: string; optionsFingerprint: string | null };
+export interface SavedFlashSession {
+    identity: string;
+    backend: string;
+    profiles: Record<string, FlashProfile>;
+    manualPath?: string;
+}
 export interface WorkspaceHandoff {
     imports: KeilImport[];
     detachedImports?: string[];
@@ -36,6 +43,8 @@ export interface StateValues {
     explorerFolders: string[];
     rememberedTargets: [string, RememberedTarget][];
     flashProfiles: [string, FlashProfile & { targetIdentity?: string }][];
+    flashSessions: [string, SavedFlashSession][];
+    firmwareHistory: FirmwareHistoryEntry[];
 }
 
 const KEY_PREFIX = 'keilUtility.';
@@ -50,6 +59,8 @@ const workspaceKeys: { [K in keyof StateValues]: string } = {
     explorerFolders: `${KEY_PREFIX}explorerFolders`,
     rememberedTargets: `${KEY_PREFIX}projectTargets`,
     flashProfiles: `${KEY_PREFIX}flashProfiles`,
+    flashSessions: `${KEY_PREFIX}flashSessions`,
+    firmwareHistory: `${KEY_PREFIX}firmwareHistory`,
 };
 
 const languageKey = `${KEY_PREFIX}language`;

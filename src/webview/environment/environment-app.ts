@@ -110,7 +110,7 @@ export class EnvironmentApp extends KuLitElement {
                             <span class="codicon codicon-folder-opened" aria-hidden="true"></span> ${panelText('locate')}
                         </button>
                     ` : nothing}
-                    ${row.action ? html`
+                    ${row.action && row.status !== 'ready' ? html`
                         <button type="button" class="ku-button ku-button-small"
                             @click=${() => this.postCommand('command', { command: row.action })}>
                             <span class="codicon codicon-settings-gear" aria-hidden="true"></span> ${panelText('fix')}
@@ -151,10 +151,13 @@ export class EnvironmentApp extends KuLitElement {
                 </button>
             `
         });
+        const checking = this.loaded && this.view?.checking && rows.length > 0;
         const body = !rows.length
             ? emptyState(this.initError ?? (this.loaded && !this.view?.checking ? panelText('empty') : panelText('loading')))
             : visible.length
-                ? html`${visible.map(group => html`
+                ? html`${checking ? html`<div class="ku-env-checking" role="status" aria-live="polite">
+                        <span class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true"></span> ${panelText('checking')}
+                    </div>` : nothing}${visible.map(group => html`
                     <section class="ku-env-card ku-workbench-section">
                         <h2 class="ku-workbench-section-title">${panelText(`group-${group}`)}</h2>
                         <div class="ku-env-list">${rows.filter(row => groupOf(row) === group).map(row => this.renderRow(row))}</div>

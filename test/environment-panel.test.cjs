@@ -202,6 +202,37 @@ test('Environment coalesces refreshes and checks the newest state after a runnin
     assert.equal(view.posts.at(-1).data.rows[0].label, 'latest');
 });
 
+test('Environment marks a manual recheck as running while keeping the previous rows visible', async () => {
+    let resolveCheck;
+    const view = showEnvironment([
+        { id: 'uv4', label: 'Keil uVision', status: 'ready' },
+        { id: 'compiler', label: 'Compiler', status: 'missing' }
+    ], {
+        manualCheck: () => new Promise(resolve => { resolveCheck = resolve; })
+    });
+    await view.receiveMessage({ type: 'ready' });
+    const pending = view.receiveMessage({ type: 'refresh' });
+    await nextTurn();
+    assert.equal(view.posts.at(-1).data.checking, true);
+    assert.equal(view.posts.at(-1).data.rows.length, 2);
+    resolveCheck();
+    await pending;
+    assert.equal(view.posts.at(-1).data.checking, undefined);
+    assert.equal(view.data.rows.length, 2);
+});
+
+test('Environment only offers the repair shortcut on unhealthy rows', async () => {
+    const view = showEnvironment([
+        { id: 'uv4', label: 'Keil uVision', status: 'ready' },
+        { id: 'compiler', label: 'Compiler', status: 'missing' },
+        { id: 'pyocd', label: 'pyOCD', status: 'unchecked' }
+    ]);
+    await view.receiveMessage({ type: 'ready' });
+    assert.equal(view.data.rows[0].action, undefined);
+    assert.equal(view.data.rows[1].action, 'keilUtility.configureInstallation');
+    assert.equal(view.data.rows[2].action, 'keilUtility.pythonSettings');
+});
+
 test('Environment errors in automatic checks stay quiet until another change or manual check', async () => {
     let attempts = 0;
     const error = new Error('tool unavailable');

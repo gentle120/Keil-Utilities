@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { constants, createReadStream, createWriteStream, readdirSync } from 'fs';
-import { access, mkdtemp, open, realpath, rm, stat, writeFile } from 'fs/promises';
+import { access, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { delimiter, dirname, extname, isAbsolute, join, resolve } from 'path';
 import { addAbortSignal, Transform } from 'stream';
@@ -363,7 +363,9 @@ async function resolveOpenOcdConfigs(profile: FlashProfile, cwd: string, scriptD
         directories: [...new Set([resolve(cwd), ...scriptDirectories])] };
 }
 
-export async function assertArmElf(file: string, signal?: AbortSignal): Promise<void> {
+export interface ArmElfSegment { offset: number; size: number; address: number; }
+
+export async function armElfLoadSegments(file: string, signal?: AbortSignal): Promise<ArmElfSegment[]> {
     const input = await open(file, 'r');
     try {
         const header = Buffer.alloc(52);
@@ -377,16 +379,24 @@ export async function assertArmElf(file: string, signal?: AbortSignal): Promise<
         const length = (await input.stat()).size;
         if (!count || size < 32 || offset + count * size > length) throw new NativeFlashError('image');
         const program = Buffer.alloc(32);
-        let loadable = false;
+        const segments: ArmElfSegment[] = [];
         for (let index = 0; index < count; index++) {
             abortIfNeeded(signal);
             await input.read(program, 0, program.length, offset + index * size);
             if (program.readUInt32LE(0) !== 1 || !program.readUInt32LE(16)) continue;
             if (program.readUInt32LE(4) + program.readUInt32LE(16) > length) throw new NativeFlashError('image');
-            loadable = true;
+            segments.push({
+                offset: program.readUInt32LE(4), size: program.readUInt32LE(16),
+                address: program.readUInt32LE(12) || program.readUInt32LE(8)
+            });
         }
-        if (!loadable) throw new NativeFlashError('image');
+        if (!segments.length) throw new NativeFlashError('image');
+        return segments;
     } finally { await input.close(); }
+}
+
+export async function assertArmElf(file: string, signal?: AbortSignal): Promise<void> {
+    await armElfLoadSegments(file, signal);
 }
 
 function abortIfNeeded(signal?: AbortSignal): void {
@@ -450,8 +460,21 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                         '-c', `program ${quoteOpenOcdWord(firmware)} verify reset; puts stdout "\\n${flashCompleteMarker}"; shutdown`];
                 } else {
                     if (/[\u0000-\u001f\u007f"]/.test(firmware)) throw new NativeFlashError('image');
+                    // J-Link's loadfile only programs the image; verify every loaded segment
+                    // explicitly so a reported success means the flash matches the ELF.
+                    const segments = await armElfLoadSegments(firmware, signal);
+                    const contents = await readFile(firmware, { signal });
+                    const commands = ['r', 'h', `loadfile "${firmware.replace(/\\/g, '/')}"`];
+                    for (const [index, segment] of segments.entries()) {
+                        const binary = join(temporary, `segment-${index}.bin`);
+                        if (/[\u0000-\u001f\u007f"]/.test(binary)) throw new NativeFlashError('image');
+                        await writeFile(binary, contents.subarray(segment.offset, segment.offset + segment.size),
+                            { flag: 'wx', mode: 0o600 });
+                        commands.push(`verifybin "${binary.replace(/\\/g, '/')}" 0x${segment.address.toString(16)}`);
+                    }
+                    commands.push('r', 'g', 'exit');
                     const commander = join(temporary, 'flash.jlink');
-                    await writeFile(commander, `r\nh\nloadfile "${firmware.replace(/\\/g, '/')}"\nr\ng\nexit\n`,
+                    await writeFile(commander, `${commands.join('\n')}\n`,
                         { encoding: 'utf8', flag: 'wx', mode: 0o600 });
                     args = ['-USB', selected.probe!, '-Device', selected.target!, '-If', (selected.transport ?? 'swd').toUpperCase(),
                         '-Speed', String(selected.speed ?? 4000), '-ExitOnError', '1', '-AutoConnect', '1', '-NoGui', '1',

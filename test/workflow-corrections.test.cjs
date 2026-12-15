@@ -71,6 +71,10 @@ test('build provenance is scoped to file identity, target and project settings',
     history.recordBuild('A', residual, first, true);
     assert.equal(history.provenance('A', first), 'recent');
     assert.equal(history.provenance('B', first), 'old');
+    const restored = new FirmwareHistory();
+    restored.restore(history.snapshot());
+    assert.equal(restored.provenance('A', first), 'recent', 'confirmed provenance survives an extension restart');
+    assert.equal(restored.provenance('B', first), 'old');
 
     await fs.writeFile(image, 'built by B');
     await fs.utimes(image, 1_700_000_005, 1_700_000_005);
@@ -166,4 +170,19 @@ test('bounds unlocated message volume without inventing build totals or a compil
     assert.equal(report.compiler, undefined);
     assert.equal(report.hasTotals, false);
     assert.equal(report.errors, 0, 'presentation-only messages do not alter the existing build admission counts');
+});
+
+test('persisted firmware history keeps the newest records only', () => {
+    const history = new FirmwareHistory();
+    for (let index = 0; index < 300; index += 1) {
+        const path = `C:/images/demo-${index}.axf`;
+        history.recordBuild('A', { path, stamp: 'before' }, { path, stamp: 'after' }, true);
+    }
+    const snapshot = history.snapshot();
+    assert.equal(snapshot.length, 256, 'workspace state stays bounded across removed projects');
+    const restored = new FirmwareHistory();
+    restored.restore(snapshot);
+    assert.equal(restored.provenance('A', { path: 'C:/images/demo-299.axf', stamp: 'after' }), 'recent');
+    assert.equal(restored.provenance('A', { path: 'C:/images/demo-0.axf', stamp: 'after' }), 'unknown',
+        'the oldest record was pruned');
 });

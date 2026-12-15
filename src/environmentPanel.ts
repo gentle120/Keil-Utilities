@@ -179,8 +179,8 @@ export class EnvironmentPanel {
             });
         }
         if (!this.ready) return;
-        const view: EnvironmentView = !data.rows.length && (this.automaticCheck || this.manualCheck)
-            ? { ...data, checking: true } : data;
+        // Keep the last rows visible while a recheck runs, but mark the view so the panel can show progress.
+        const view: EnvironmentView = this.automaticCheck || this.manualCheck ? { ...data, checking: true } : data;
         const serialized = JSON.stringify(view);
         if (this.lastPost === serialized) return;
         this.lastPost = serialized;
@@ -201,10 +201,13 @@ export function environmentRows(items: readonly EnvironmentDiagnostic[]): Enviro
     return items.map(item => ({
         id: item.id, label: item.label, status: item.status, kind: item.kind,
         path: item.path, source: item.source, version: item.version, detail: item.detail,
-        action: FLASH_TOOL_SETTINGS.get(item.id) ?? (item.id === 'python' || item.id === 'pyocd' ? 'keilUtility.pythonSettings'
-            : item.id === 'cortex-debug' ? 'keilUtility.debuggerDetails'
-                : item.id.endsWith('-gdb') || item.id.endsWith('-server') ? 'keilUtility.debuggerSettings'
-                    : item.id === 'uv4' || item.id === 'compiler' ? 'keilUtility.configureInstallation'
-                        : undefined)
+        // A healthy tool needs no repair shortcut; keep the row quiet and let the command palette
+        // open its settings.
+        action: item.status === 'ready' ? undefined
+            : FLASH_TOOL_SETTINGS.get(item.id) ?? (item.id === 'python' || item.id === 'pyocd' ? 'keilUtility.pythonSettings'
+                : item.id === 'cortex-debug' ? 'keilUtility.debuggerDetails'
+                    : item.id.endsWith('-gdb') || item.id.endsWith('-server') ? 'keilUtility.debuggerSettings'
+                        : item.id === 'uv4' || item.id === 'compiler' ? 'keilUtility.configureInstallation'
+                            : undefined)
     }));
 }

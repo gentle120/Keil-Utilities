@@ -38,6 +38,10 @@ async function assertSelection(projects, active, target) {
     const choices = await pickerChoices('useProject');
     assert.deepEqual(choices.map(choice => choice.path).sort(), [...projects].sort());
     const project = choices.find(choice => choice.detail);
+    if (!active) {
+        assert.equal(project, undefined, 'no project is active before the user picks one');
+        return;
+    }
     assert.equal(project?.path, active, 'active project');
     assert.ok(project.description.includes(target) && project.description.includes(path.dirname(active)));
     const selection = (await pickerChoices('selectTarget')).find(choice => choice.detail);
@@ -121,6 +125,8 @@ async function run(root) {
     await withDeadline(extension.activate(), 'Keil Utilities did not activate.');
 
     assert.deepEqual(explorer(), originalRoots);
+    await assertSelection([auto, discovered], undefined);
+    await command('useProject', auto);
     await assertSelection([auto, discovered], auto, 'Debug');
     const unexpected = await captureSwitches(async () => {
         await cancelPickerAndReview(at);

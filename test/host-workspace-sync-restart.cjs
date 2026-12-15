@@ -25,8 +25,12 @@ async function projectChoices() {
 async function assertProjects(expected, active) {
     const choices = await projectChoices();
     assert.deepEqual(choices.map(choice => key(choice.path)).sort(), expected.map(key).sort(), 'visible Keil projects');
-    if (active) assert.equal(choices.find(choice => choice.detail)?.path && key(choices.find(choice => choice.detail).path), key(active),
-        'active Keil project');
+    if (active === null) {
+        assert.equal(choices.find(choice => choice.detail), undefined, 'no Keil project is active');
+    } else if (active) {
+        assert.equal(choices.find(choice => choice.detail)?.path && key(choices.find(choice => choice.detail).path), key(active),
+            'active Keil project');
+    }
 }
 
 async function changeFolder(index, remove, folder) {
@@ -60,29 +64,29 @@ async function nativeFolderRoundTrip(at, state, next, stm) {
     if (state.step === 'initial') {
         assert(explorer().includes(key(nativeFolder)));
         await command('importARM', vscode.Uri.file(bundle));
-        await assertProjects([stm, member, closed], stm);
+        await assertProjects([stm, member, closed], member);
         await command('exitProject', closed);
-        await assertProjects([stm, member], stm);
+        await assertProjects([stm, member], member);
 
         const index = explorer().indexOf(key(nativeFolder));
         assert(index > 0, 'removing the manifest leaves the first Explorer folder open');
         await changeFolder(index, 1);
-        await assertProjects([stm], stm);
+        await assertProjects([stm], null);
         assert(!explorer().includes(key(at('Members'))), 'the obsolete managed member folder closes');
         await next('native-folder-removed');
         await reloadWindow();
     } else {
         assert.equal(state.step, 'native-folder-removed');
         assert.notEqual(process.pid, state.pid, 'the suspended native import survived an extension host restart');
-        await assertProjects([stm], stm);
+        await assertProjects([stm], null);
         await changeFolder(explorer().length, 0, nativeFolder);
-        await assertProjects([stm, member], stm);
+        await assertProjects([stm, member], null);
         assert(explorer().includes(key(at('Members'))), 'restoring the import also restores its managed member folder');
 
         await changeFolder(explorer().indexOf(key(nativeFolder)), 1);
-        await assertProjects([stm], stm);
+        await assertProjects([stm], null);
         await command('importC51', vscode.Uri.file(bundle));
-        await assertProjects([stm, at('Members/Legacy.uvproj')], stm);
+        await assertProjects([stm, at('Members/Legacy.uvproj')], at('Members/Legacy.uvproj'));
         await next('done');
     }
 }
@@ -93,12 +97,12 @@ async function metadataFolderRoundTrip(at, next, stm) {
     const member = at('Board/MDK-ARM/Arm.uvprojx');
     const sibling = at('Board/Other.uvprojx');
     await command('import', vscode.Uri.file(sibling));
-    await assertProjects([stm, member, sibling], stm);
+    await assertProjects([stm, member, sibling], sibling);
 
     await changeFolder(explorer().indexOf(key(boardFolder)), 1);
-    await assertProjects([stm], stm);
+    await assertProjects([stm], null);
     await changeFolder(explorer().length, 0, metadataFolder);
-    await assertProjects([stm, member], stm);
+    await assertProjects([stm, member], null);
     await command('useProject', member);
     await assertProjects([stm, member], member);
     assert(!explorer().includes(key(boardFolder)), 'opening the metadata folder does not reopen its parent');
@@ -132,7 +136,7 @@ async function run(root, scenario, state, next) {
     } else if (scenario === 'last-root') {
         if (state.step === 'initial') {
             assert.deepEqual(explorer(), [stmRoot]);
-            await assertProjects([stm], stm);
+            await assertProjects([stm], null);
             await next('closed');
             await command('exitProject', stm);
             assert.deepEqual(explorer(), [], 'explicit Exit removes the final Explorer root in a named workspace');
@@ -151,7 +155,7 @@ async function run(root, scenario, state, next) {
             assert.equal(state.step, 'restored');
             assert.notEqual(process.pid, state.pid, 'the restored state is observed in a fresh extension host');
             assert.deepEqual(explorer(), [stmRoot]);
-            await assertProjects([stm]);
+            await assertProjects([stm], null);
             await next('done');
         }
     } else if (state.step === 'initial') {

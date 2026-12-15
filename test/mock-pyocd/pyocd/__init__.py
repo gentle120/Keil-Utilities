@@ -17,12 +17,29 @@ class Session:
         assert no_config and not auto_unlock and project_dir == os.getcwd() and hide_programming_progress
         self.probe = probe
         self.target_id = target_override
-        self.target = SimpleNamespace(memory_map=self, selected_core=SimpleNamespace(node_name="core0"), reset=self.reset)
+        self.target = SimpleNamespace(memory_map=self, selected_core=SimpleNamespace(node_name="core0"), reset=self.reset,
+                              read_memory_block8=self.read_memory_block8)
 
     def get_region_for_address(self, address, core):
         assert core == "core0"
-        if Path(os.environ["KEIL_TEST_FLASH_MAP"]).read_text() == "mapped" and 0x08000000 <= address <= 0x0801FFFF:
-            return SimpleNamespace(is_flash=True, end=0x0801FFFF)
+        if Path(os.environ["KEIL_TEST_FLASH_MAP"]).read_text().strip() != "mapped":
+            return None
+        if 0x08000000 <= address <= 0x0801FFFF:
+            return SimpleNamespace(is_flash=True, end=0x0801FFFF, name="Flash")
+        if 0x20000000 <= address <= 0x2000FFFF:
+            return SimpleNamespace(is_flash=False, end=0x2000FFFF, name="SRAM")
+        return None
+
+    def read_memory_block8(self, address, size):
+        record = Path(os.environ["KEIL_TEST_FLASH_RECORD"])
+        memory = {}
+        for base, data in json.loads(record.read_text()).get("memory", []):
+            for offset, byte in enumerate(bytes.fromhex(data)):
+                memory[base + offset] = byte
+        values = [memory.get(address + offset, 0xFF) for offset in range(size)]
+        if os.environ.get("KEIL_TEST_FLASH_CORRUPT") == "1" and values:
+            values[0] ^= 0xFF
+        return values
 
     def reset(self):
         record = Path(os.environ["KEIL_TEST_FLASH_RECORD"])
@@ -50,6 +67,7 @@ class MemoryLoader:
         assert self.segments[0][1].startswith(b"\x00\x50\x00\x20")
         Path(os.environ["KEIL_TEST_FLASH_RECORD"]).write_text(json.dumps({
             "probe": self.session.probe.unique_id, "target": self.session.target_id,
+            "memory": [[address, bytes(data).hex()] for address, data in self.segments],
         }))
 
 

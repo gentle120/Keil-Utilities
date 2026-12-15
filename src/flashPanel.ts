@@ -18,7 +18,12 @@ function profileRows(profile: FlashProfile, language: string): { label: string; 
     if (profile.adapter) rows.push({ label: zh ? '适配器' : 'Adapter', value: profile.adapter });
     if (profile.interfaceConfig) rows.push({ label: zh ? '接口配置' : 'Interface', value: profile.interfaceConfig });
     if (profile.targetConfig) rows.push({ label: zh ? '目标配置' : 'Target config', value: profile.targetConfig });
-    for (const file of profile.configFiles ?? []) rows.push({ label: zh ? '配置文件' : 'Config file', value: file });
+    const listed = new Set(profile.targetConfig ? [profile.targetConfig] : []);
+    for (const file of profile.configFiles ?? []) {
+        if (listed.has(file)) continue;
+        listed.add(file);
+        rows.push({ label: zh ? '配置文件' : 'Config file', value: file });
+    }
     return rows;
 }
 
@@ -171,7 +176,7 @@ export class FlashPanel {
                 probe: flash.probeSummary ?? flash.profile.probe,
                 chip: flash.profile.backend === 'openocd'
                     ? flash.profile.targetConfig && win32.basename(flash.profile.targetConfig)
-                    : flash.legacy ? state.project?.device : flash.profile.target,
+                    : flash.legacy || flash.profile.backend === 'uv4' ? state.project?.device : flash.profile.target,
                 rows: flash.connectionDetails ?? [],
                 profileRows: profileRows(flash.profile, language),
                 reason: flash.reason ?? flash.probeReason ?? flash.firmwareReason,
