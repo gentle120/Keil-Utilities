@@ -3,7 +3,7 @@
     "displayName": "Keil Utilities",
     "publisher": "gentle120",
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
-    "version": "0.0.4",
+    "version": "0.0.5",
     "license": "MIT",
     "icon": "image/icon.png",
     "repository": {
@@ -226,6 +226,19 @@
                     "type": "string",
                     "default": "out",
                     "description": "%config.outputMirrorDirectory%"
+                },
+                "keilUtility.intellisense.autoSwitchConfiguration": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "%setting.intellisenseAutoSwitch%"
+                },
+                "keilUtility.intellisense.defines": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "description": "%setting.intellisenseDefines%"
                 }
             }
         },

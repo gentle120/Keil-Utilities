@@ -418,6 +418,39 @@ async function run() {
         await waitForState(() => operations.flash.canProgram, 'known project ELF can use the suggested OpenOCD cfg');
         assert.equal(operations.flash.profile.targetConfig, 'target/stm32f1x.cfg');
         assert.equal(operations.flash.targetConfigSuggested, true);
+
+        {
+            const origToolReason = flashConfiguration.nativeFlashToolReason;
+            const origShowWarning = vscode.window.showWarningMessage;
+            const origShowError = vscode.window.showErrorMessage;
+            const warnings = [];
+            let resolveToolCheck;
+            let toolCheckCalls = 0;
+            try {
+                flashConfiguration.nativeFlashToolReason = () => {
+                    toolCheckCalls++;
+                    return new Promise(resolve => { resolveToolCheck = resolve; });
+                };
+                vscode.window.showWarningMessage = async message => { warnings.push(message); };
+                vscode.window.showErrorMessage = async () => undefined;
+                await configuration.update('openocdPath', path.join(tools, 'delayed', 'openocd.exe'), vscode.ConfigurationTarget.Global);
+                const delayedCount = flashPreparations.length;
+                const pendingFlash = vscode.commands.executeCommand('keilUtility.flashOrBuild');
+                await waitForState(() => toolCheckCalls >= 1 && !!resolveToolCheck, 'flashOrBuild waits for the in-flight tool path check');
+                resolveToolCheck(undefined);
+                assert.equal(await pendingFlash, true, 'flashOrBuild continues programming once the tool path check succeeds');
+                assert.equal(flashPreparations.length, delayedCount + 1, 'flashOrBuild did not drop the flash request');
+                assert.equal(warnings.some(message => /Checking the Flash tool path|正在检查烧录工具路径/.test(message)), false,
+                    'flashOrBuild must not reject with the transient checking warning');
+            } finally {
+                resolveToolCheck?.(undefined);
+                flashConfiguration.nativeFlashToolReason = origToolReason;
+                vscode.window.showWarningMessage = origShowWarning;
+                vscode.window.showErrorMessage = origShowError;
+                await configuration.update('openocdPath', previousOpenOcdPath, vscode.ConfigurationTarget.Global);
+            }
+            await waitForState(() => operations.flash.canProgram, 'restored OpenOCD path stays ready');
+        }
         await fs.unlink(firmware);
         await act('refreshArtifacts');
         assert.equal(operations.flash.firmware?.path, generatedElf, 'the validated owned ELF remains available if the native AXF is missing');

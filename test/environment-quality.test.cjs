@@ -682,3 +682,55 @@ test('diagnostic command failures are data, with finite and clipped error output
     assert.equal(result.find(entry => entry.id === 'pyocd').status, 'unchecked');
     assert.equal(host.calls.length, 2);
 });
+
+test('diagnostics reject non-absolute configured flash and pyOCD Python paths even when found on PATH', async t => {
+    const tools = temporaryTools(t);
+    const suffix = process.platform === 'win32' ? '.exe' : '';
+    tools.file(`openocd${suffix}`);
+    tools.file(`python${suffix}`);
+    const host = diagnosticHost(() => ({ stdout: 'Open On-Chip Debugger 0.12.0\n' }), {
+        platform: process.platform,
+        cwd: () => process.cwd(),
+        env: { ...process.env, PATH: tools.directory }
+    });
+    const result = await host.diagnoseEnvironment({
+        python: 'python',
+        requireAbsolutePython: true,
+        pythonAbsolutePathDetail: 'Use an absolute Python path.',
+        flashTools: [{
+            id: 'flash-openocd-server', label: 'OpenOCD', kind: 'openocd',
+            path: 'openocd', source: 'Setting',
+            requireAbsolute: true,
+            absolutePathDetail: 'Use an absolute OpenOCD path.'
+        }]
+    });
+    const pythonEntry = result.find(entry => entry.id === 'python');
+    const pyocdEntry = result.find(entry => entry.id === 'pyocd');
+    const openocdEntry = result.find(entry => entry.id === 'flash-openocd-server');
+    assert.equal(pythonEntry.status, 'error');
+    assert.equal(pythonEntry.detail, 'Use an absolute Python path.');
+    assert.equal(pyocdEntry.status, 'unchecked');
+    assert.equal(pyocdEntry.detail, 'Use an absolute Python path.');
+    assert.equal(openocdEntry.status, 'error');
+    assert.equal(openocdEntry.detail, 'Use an absolute OpenOCD path.');
+    assert.equal(host.calls.length, 0, 'non-absolute configured tools must not be launched via PATH');
+});
+
+test('diagnostics still resolve non-absolute PATH fallbacks when requireAbsolute is not set', async t => {
+    const tools = temporaryTools(t);
+    const openocd = tools.file(process.platform === 'win32' ? 'openocd.exe' : 'openocd');
+    const host = diagnosticHost(() => ({ stdout: 'Open On-Chip Debugger 0.12.0\n' }), {
+        platform: process.platform,
+        cwd: () => process.cwd(),
+        env: { ...process.env, PATH: tools.directory }
+    });
+    const result = await host.diagnoseEnvironment({
+        flashTools: [{
+            id: 'flash-openocd-server', label: 'OpenOCD', kind: 'openocd',
+            path: 'openocd', source: 'PATH'
+        }]
+    });
+    const openocdEntry = result.find(entry => entry.id === 'flash-openocd-server');
+    assert.equal(openocdEntry.status, 'ready');
+    assert.equal(openocdEntry.path.toLowerCase(), openocd.toLowerCase());
+});

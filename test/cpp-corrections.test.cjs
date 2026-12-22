@@ -563,6 +563,50 @@ test('AC5 can query an installed ArmClang for editor defaults without changing i
     }).compilerPath, '', 'do not query using a guessed CPU');
 });
 
+test('AC5 falls back to core-matched compatibility macros without ArmClang and supports --cpu and extraDefines', async () => {
+    const file = board('AC5Fallback');
+    const folder = path.dirname(file);
+    const toolchainInclude = path.join(root, 'Keil', 'ARMCC', 'include');
+    const armccHeader = path.join(root, 'Extension', 'keil-armcc-intellisense.h');
+    const [m3] = (await project(file, 'STM32F103VE',
+        '<TargetCommonOption><Cpu>IRAM(0x20000000,0x10000) CPUTYPE("Cortex-M3")</Cpu></TargetCommonOption>' +
+        armOptions('<Define>USE_HAL_DRIVER,STM32F103xE</Define>'), '', false)).targets;
+    const m3Config = targetConfiguration(folder, m3, { armccHeader, toolchainInclude });
+    assert.equal(m3Config.compilerPath, '');
+    assert.deepEqual(m3Config.forcedInclude, [armccHeader]);
+    assert.deepEqual(m3Config.defines, [
+        'USE_HAL_DRIVER', 'STM32F103xE', '__GNUC__=4', '__GNUC_MINOR__=2', '__ARM_ARCH_7M__=1'
+    ]);
+
+    const [m4Misc] = (await project(file, 'AC5MiscCpu',
+        armOptions('<MiscControls>--cpu Cortex-M4</MiscControls>'), '', false)).targets;
+    assert.deepEqual(targetConfiguration(folder, m4Misc, { armccHeader, toolchainInclude }).defines, [
+        '__GNUC__=4', '__GNUC_MINOR__=2', '__ARM_ARCH_7EM__=1'
+    ]);
+
+    const [m0plus] = (await project(file, 'AC5M0Plus',
+        '<TargetCommonOption><Cpu>CPUTYPE("Cortex-M0+")</Cpu></TargetCommonOption>' +
+        armOptions('<Undefine>__GNUC__</Undefine>'), '', false)).targets;
+    assert.deepEqual(targetConfiguration(folder, m0plus, { armccHeader, toolchainInclude }).defines, [
+        '__ARM_ARCH_6M__=1'
+    ]);
+
+    const [explicitGnu] = (await project(file, 'AC5Gnu',
+        '<TargetCommonOption><Cpu>CPUTYPE("Cortex-M3")</Cpu></TargetCommonOption>' +
+        armOptions('<Define>__GNUC__=7</Define>'), '', false)).targets;
+    assert.deepEqual(targetConfiguration(folder, explicitGnu, { armccHeader, toolchainInclude }).defines, [
+        '__GNUC__=7', '__ARM_ARCH_7M__=1'
+    ]);
+
+    const withExtra = targetConfiguration(folder, m3, {
+        armccHeader, toolchainInclude,
+        extraDefines: ['__GNUC__=9', '__declspec(x)=', 'BAD(1+2)=1', 'CTRL=1\u0000', '   ', '1INVALID=1']
+    });
+    assert.deepEqual(withExtra.defines, [
+        'USE_HAL_DRIVER', 'STM32F103xE', '__GNUC__=9', '__GNUC_MINOR__=2', '__ARM_ARCH_7M__=1', '__declspec(x)='
+    ]);
+});
+
 test('AC6 keeps its local includes without probing an unknown CPU as ARM7TDMI', async () => {
     const folder = path.dirname(board('A'));
     const env = { armclang: path.join(root, 'armclang.exe'), toolchainInclude: path.join(root, 'include') };

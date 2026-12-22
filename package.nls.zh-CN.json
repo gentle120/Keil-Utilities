@@ -129,6 +129,8 @@
     "command.flashDebug": "打开烧录与调试面板",
     "config.outputMirror": "编译成功后把 axf/map 等产物复制到每个目标的输出目录（EIDE 风格）。",
     "config.outputMirrorDirectory": "产物复制目录，相对于工程文件夹。",
+    "setting.intellisenseAutoSwitch": "编辑受管工程的文件时，自动将 C/C++ 活动 IntelliSense 配置切换为 Keil Utilities。",
+    "setting.intellisenseDefines": "附加到 Keil Utilities IntelliSense 配置的额外预处理器宏（例如 \"__GNUC__=4\"），不会传递给 Keil 编译器。",
     "command.intellisenseReport": "诊断 C/C++ 配置",
     "command.doctor": "运行 IntelliSense 医生",
     "command.rteComponents": "查看 RTE 组件",

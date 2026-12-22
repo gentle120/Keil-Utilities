@@ -18,6 +18,7 @@ export interface EditorEnvironment {
         defines?: string[];
         forcedInclude?: string[];
     };
+    extraDefines?: string[];
 }
 
 export interface SourceFileConfiguration {
@@ -182,7 +183,7 @@ export function projectedControls(root: string, controls: KeilControls | undefin
                 options.set('instructionSet', arg);
                 continue;
             }
-            const flag = /^(--target|-target|-mcpu|-march|-mfpu|-mfloat-abi)(?:=(.+))?$/.exec(arg);
+            const flag = /^(--target|-target|--cpu|-mcpu|-march|-mfpu|-mfloat-abi)(?:=(.+))?$/.exec(arg);
             if (!flag) continue;
             const value = (flag[2] ?? nextValue())?.toLowerCase();
             if (!value) continue;
@@ -192,7 +193,7 @@ export function projectedControls(root: string, controls: KeilControls | undefin
                         options.set('target', value);
                     }
                     break;
-                case '-mcpu': {
+                case '--cpu': case '-mcpu': {
                     const cpu = armCpuName(value);
                     if (cpu) options.set('cpu', cpu);
                     break;
@@ -250,13 +251,32 @@ export function browsePaths(root: string, target: KeilTarget, env: EditorEnviron
     ]);
 }
 
+function resolvedArmCpu(target: KeilTarget, options: ReadonlyMap<ArmOption, string>): string | undefined {
+    const deviceCpu = /\bCPU(?:TYPE)?\s*\(\s*"?([\w+-]+)"?\s*\)/i.exec(target.cpu ?? '')?.[1];
+    return options.get('cpu') ?? (armCpuName(deviceCpu ?? target.cpu) ?? armCpuName(target.armCpu));
+}
+
+function ac5FallbackDefines(cpu: string | undefined, includeGnu = true): string[] {
+    const core = cpu?.replace(/\+.*$/, '');
+    let archMacro: string | undefined;
+    if (core === 'cortex-m0' || core === 'cortex-m0plus' || core === 'cortex-m1') archMacro = '__ARM_ARCH_6M__=1';
+    else if (core === 'cortex-m3') archMacro = '__ARM_ARCH_7M__=1';
+    else if (core === 'cortex-m4' || core === 'cortex-m7') archMacro = '__ARM_ARCH_7EM__=1';
+    else if (core === 'cortex-m23') archMacro = '__ARM_ARCH_8M_BASE__=1';
+    else if (core === 'cortex-m33' || core === 'cortex-m35p' || core === 'cortex-m55' || core === 'cortex-m85') {
+        archMacro = '__ARM_ARCH_8M_MAIN__=1';
+    }
+    if (!archMacro) return [];
+    // Only synthesize GCC/architecture compatibility macros for known Cortex-M cores
+    // when ArmClang is unavailable to supply real built-in definitions.
+    return includeGnu ? ['__GNUC__=4', '__GNUC_MINOR__=2', archMacro] : [archMacro];
+}
+
 function armCompilerArguments(target: KeilTarget, options: ReadonlyMap<ArmOption, string>, undefinedNames: ReadonlySet<string>) {
     const triple = options.get('target') ?? 'arm-arm-none-eabi';
     const arch = options.get('arch');
     const preciseTriple = /^(?:aarch64|(?:arm|thumb)v\d)/.test(triple);
-    const deviceCpu = /\bCPU(?:TYPE)?\s*\(\s*"?([\w+-]+)"?\s*\)/i.exec(target.cpu ?? '')?.[1];
-    const cpu = options.get('cpu') ?? (arch || preciseTriple ? undefined :
-        armCpuName(deviceCpu ?? target.cpu) ?? armCpuName(target.armCpu));
+    const cpu = options.get('cpu') ?? (arch || preciseTriple ? undefined : resolvedArmCpu(target, options));
     if (!cpu && !arch && !preciseTriple) return;
     const fpu = options.get('fpu');
     const floatAbi = options.get('floatAbi');
@@ -332,10 +352,30 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
     const clangArmTarget = target.product === 'ARM' &&
         (target.toolchain === 'AC5' || target.toolchain === 'AC6');
     // __CC_ARM selects ARMCC5 code under Clang; AC6 still needs __ARMCC_VERSION for ArmClang branches.
-    const defines = [...definitions.values(), ...cmsisDefines].filter(value => {
+    const baseDefines = [...definitions.values(), ...cmsisDefines].filter(value => {
         const name = macroName.exec(value)?.[0];
         return !clangArmTarget || (name !== '__CC_ARM' && (!ac5Clang || name !== '__ARMCC_VERSION'));
     });
+    const includeGnu = !definitions.has('__GNUC__') && !undefinedNames.has('__GNUC__')
+        && !cmsisDefines.some(entry => macroName.exec(entry)?.[0] === '__GNUC__');
+    const fallbackDefines = ac5Clang && env.toolchainInclude && !compilerArgs
+        ? ac5FallbackDefines(resolvedArmCpu(target, armOptions), includeGnu).filter(value => {
+            const name = macroName.exec(value)?.[0];
+            return !!name && !definitions.has(name) && !undefinedNames.has(name)
+                && !cmsisDefines.some(entry => macroName.exec(entry)?.[0] === name);
+        })
+        : [];
+    const defines = [...baseDefines, ...fallbackDefines];
+    const extraDefinePattern = /^[A-Za-z_]\w*(?:\s*\(\s*(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*(?:\s*,\s*\.\.\.)?|\.\.\.)?\s*\))?(?:=.*)?$/;
+    for (const raw of env.extraDefines ?? []) {
+        const value = typeof raw === 'string' ? raw.trim() : '';
+        if (!value || /[\u0000-\u001f\u007f]/.test(value) || !extraDefinePattern.test(value)) continue;
+        const name = macroName.exec(value)?.[0];
+        if (!name) continue;
+        const existing = defines.findIndex(entry => macroName.exec(entry)?.[0] === name);
+        if (existing >= 0) defines[existing] = value;
+        else defines.push(value);
+    }
     const cmsisForced = env.cmsis?.forcedInclude ?? [];
     const lastSourceScope = overrides.reduce((last, controls, index) => controls ? index : last, -1);
     // C251 replaces group include paths at file scope but still appends target paths and inherited INCDIR arguments.

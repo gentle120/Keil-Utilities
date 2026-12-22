@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.5 — Keil Utilities for Windows x64
+
+- 修复工具栏点击「烧录」时因工具路径异步检查或产物刷新未完成导致卡在「正在检查烧录工具路径。」及与「请先编译活动目标，生成固件。」反复循环的问题：窗口聚焦改为后台重新校验并保留就绪态，烧录请求等待检查和产物刷新完成（带超时保护）后再复核执行。
+- 改进 ARM Compiler 5.06 IntelliSense 兼容性并尊重用户配置：新增 `keilUtility.intellisense.autoSwitchConfiguration` 与 `keilUtility.intellisense.defines`；检测到用户手动选择非托管配置时不再强制切回或提升托管配置；无 ArmClang 时按 Cortex-M 内核补充兜底宏并识别 `--cpu` 参数。
+- 性能优化：`update()` 复用已计算的 `buildFlashState` 并缓存 `Intl.NumberFormat`；为 `readKeilInstallation` 增加基于 `stat` 信息的缓存（异常与回退结果不缓存）；复用工程 SHA-256 指纹 `projectFingerprints`；为 USB 探针轮询加入退避并在重新聚焦时复位立即检查。
+- 统一环境面板与实际烧录的路径校验口径：显式填写的非绝对路径（`openocdPath`、`jlinkPath`、`pyocdPython`）不再误报就绪，而是直接标为错误/未检查并提示填写绝对路径或留空自动搜索；修正自动检测来源显示。
+- 增强快捷安装失败后的恢复入口：OpenOCD 下载失败后可直接选择已安装程序或打开 xPack 发布页，pyOCD 安装失败后可复制 pip 命令、打开 `pyocdPython` 设置或打开安装文档。
+
 ## 0.0.4 — Keil Utilities for Windows x64
 
 - 导入工程后不再把焦点切到资源管理器；打开包含 Keil 工程的工作区不会自动载入工程，只有明确导入或选择过的工程才会在启动时恢复。重新添加已导入工程所在目录时沿用现有文件监视器，删除工程文件后列表仍会立即刷新。

@@ -23,12 +23,16 @@ export interface EnvironmentDebuggerTool {
     kind: 'gdb' | 'openocd' | 'jlink' | 'pyocd';
     path?: string;
     source?: string;
+    requireAbsolute?: boolean;
+    absolutePathDetail?: string;
 }
 
 export interface EnvironmentDiagnosticInput {
     uv4?: string;
     compiler?: string;
     python?: string;
+    requireAbsolutePython?: boolean;
+    pythonAbsolutePathDetail?: string;
     sources?: Partial<Record<'uv4' | 'compiler' | 'python', string>>;
     debuggerTools?: readonly EnvironmentDebuggerTool[];
     flashTools?: readonly EnvironmentDebuggerTool[];
@@ -194,6 +198,13 @@ function unquotePath(value: string): string {
 async function locate(tool: Tool, roots: readonly string[]): Promise<LocatedTool> {
     const value = tool.path?.trim();
     if (!value) return { status: 'missing', detail: 'No executable path was resolved.' };
+    if (tool.requireAbsolute && !isAbsolute(value)) {
+        return {
+            path: cleanText(value, 4096),
+            status: 'error',
+            detail: tool.absolutePathDetail ?? 'Configure an absolute executable path, or leave this setting empty to search PATH.'
+        };
+    }
     if (value.length > 4096 || /[\u0000-\u001f"<>|?*$%]/.test(value) || networkPath.test(value)) {
         return { path: cleanText(value, 4096), status: 'unchecked', detail: 'The path is not a literal local executable.' };
     }
@@ -366,15 +377,19 @@ export async function diagnoseEnvironment(input: EnvironmentDiagnosticInput): Pr
     const tools: Tool[] = [
         { id: 'uv4', label: 'Keil uVision', kind: 'uv4', path: input.uv4, source: input.sources?.uv4 },
         { id: 'compiler', label: 'Compiler', kind: 'compiler', path: input.compiler, source: input.sources?.compiler },
-        { id: 'python', label: 'Python', kind: 'python', path: python, source: input.sources?.python },
+        { id: 'python', label: 'Python', kind: 'python', path: python, source: input.sources?.python,
+            requireAbsolute: input.requireAbsolutePython, absolutePathDetail: input.pythonAbsolutePathDetail },
         ...(input.flashTools ?? []).slice(0, 2),
         ...(input.debuggerTools ?? []).slice(0, maxDebuggerTools)
     ];
     const diagnostics = await Promise.all(tools.map(tool => inspectTool(tool, roots)));
     const interpreter = diagnostics[2];
+    const nonAbsolutePython = !!input.requireAbsolutePython && !!input.python?.trim() && !isAbsolute(input.python.trim());
     const pyocd: EnvironmentDiagnostic = {
         id: 'pyocd', label: 'pyOCD', status: 'unchecked', kind: 'pyocd', path: interpreter.path, source: interpreter.source,
-        detail: 'pyOCD was not checked because Python is unavailable or not safe to execute.'
+        detail: nonAbsolutePython
+            ? input.pythonAbsolutePathDetail ?? 'Configure an absolute Python executable path, or leave this setting empty to search PATH.'
+            : 'pyOCD was not checked because Python is unavailable or not safe to execute.'
     };
     const metadata = interpreter.status === 'ready' && interpreter.path
         ? await readPyOcdMetadata(pyocd, roots) : pyocd;

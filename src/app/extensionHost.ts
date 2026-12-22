@@ -235,6 +235,7 @@ export class ExtensionHost {
     let usbTimer: NodeJS.Timeout | undefined;
     let usbRead: AbortController | undefined;
     let usbDisconnected = new Set<string>();
+    let usbUnchangedPolls = 0;
     const editorFlashSessions = new Map<string, EditorFlashSession>();
     for (const [key, saved] of store.get('flashSessions') ?? []) {
         const session = saved && typeof saved === 'object' ? saved : undefined;
@@ -261,7 +262,17 @@ export class ExtensionHost {
     let chipDetecting = false;
     let chipDetectionReserved = false;
     let chipDetectError: string | undefined;
-    const nativeFlashTools = new Map<string, { checking: boolean; reason?: string }>();
+    interface NativeToolCacheEntry {
+        checking: boolean;
+        reason?: string;
+        promise?: Promise<void>;
+        checkId: number;
+        revalidating?: boolean;
+        backend: 'openocd' | 'jlink';
+        configured: string;
+    }
+    const nativeFlashTools = new Map<string, NativeToolCacheEntry>();
+    let nativeToolCheckId = 0;
     let flashToolInstall: { backend: InstallableFlashBackend; controller: AbortController } | undefined;
     let buildAttempt: BuildAttempt | undefined;
     let lastNativeBuild: NativeBuildObservation | undefined;
@@ -285,6 +296,7 @@ export class ExtensionHost {
     const buildPublications = new WeakMap<KeilTarget, BuildPublication>();
     const projectFingerprints = new WeakMap<ProjectSnapshot['project'], string>();
     let artifactScan = 0;
+    let artifactRefresh: Promise<void> = Promise.resolve();
     const discoveryCache: KeilDiscoveryCache = { workspaces: new Map(), products: new Map() };
     let projectSync = Promise.resolve();
     let projectRefreshRequested = false;
@@ -408,13 +420,16 @@ export class ExtensionHost {
     }
 
     const flashKey = (project: string, target: KeilTarget) => `${keilPathKey(project)}\0${target.name}`;
-    function firmwareOwner(entry: ProjectSnapshot, target: KeilTarget) {
+    function projectFingerprint(entry: ProjectSnapshot) {
         let fingerprint = projectFingerprints.get(entry.project);
         if (!fingerprint) {
             fingerprint = createHash('sha256').update(entry.projectBytes).digest('hex');
             projectFingerprints.set(entry.project, fingerprint);
         }
-        return `${flashKey(entry.project.path, target)}\0${fingerprint}`;
+        return fingerprint;
+    }
+    function firmwareOwner(entry: ProjectSnapshot, target: KeilTarget) {
+        return `${flashKey(entry.project.path, target)}\0${projectFingerprint(entry)}`;
     }
 
     const provenanceText: Record<FirmwareProvenance, TextKey> = {
@@ -610,6 +625,7 @@ export class ExtensionHost {
             usbTimer = undefined;
             usbRead?.abort();
         } else if (windows && !usbRead && !usbTimer) {
+            usbUnchangedPolls = 0;
             usbTimer = setTimeout(pollUsb, 0);
         }
     }
@@ -631,7 +647,11 @@ export class ExtensionHost {
                     const previous = usbProbes.filter(probe => !uncertain.has(probe.adapter)).map(probe => usbIdentity(probe.adapter, probe.serial));
                     usbDisconnected = new Set([...usbDisconnected, ...previous].filter((key): key is string => !!key && !present.has(key)).slice(-128));
                     usbProbes = next;
+                    usbUnchangedPolls = 0;
                     flashPanel.update();
+                } else {
+                    usbUnchangedPolls++;
+                    delay = !vscode.window.state.focused ? 30000 : usbUnchangedPolls >= 2 ? 15000 : 10000;
                 }
             } catch {
                 // An unavailable OS inventory is not evidence that a probe was unplugged.
@@ -713,17 +733,22 @@ export class ExtensionHost {
         const flashTools = await Promise.all((['openocd', 'jlink'] as const).map(async backend => {
             const setting = backend === 'openocd' ? 'openocdPath' : 'jlinkPath';
             const configured = vscode.workspace.getConfiguration('keilUtility').get<string>(setting, '').trim();
-            const path = configured || await resolveNativeFlashExecutable(backend).catch(() => undefined) ||
-                (backend === 'openocd' ? 'openocd' : windows ? 'JLink.exe' : 'JLinkExe');
+            const detected = configured ? undefined : await resolveNativeFlashExecutable(backend).catch(() => undefined);
+            const path = configured || detected || (backend === 'openocd' ? 'openocd' : windows ? 'JLink.exe' : 'JLinkExe');
             return {
                 id: backend === 'openocd' ? 'flash-openocd-server' : 'flash-jlink-server',
                 label: backend === 'openocd' ? 'OpenOCD' : 'J-Link Commander',
-                kind: backend, path, source: t('flashToolSettings')
+                kind: backend, path,
+                source: configured ? t('environmentSettings') : detected ? t('environmentDetected') : 'PATH',
+                requireAbsolute: !!configured,
+                absolutePathDetail: t('flashToolAbsolutePath')
             };
         }));
         if (disposed || !vscode.workspace.isTrusted) return;
         const diagnostics = await diagnoseEnvironment({
             uv4, compiler, python: python || undefined,
+            requireAbsolutePython: !!python,
+            pythonAbsolutePathDetail: t('flashPythonPath'),
             sources: { uv4: installation.configuredDirectory() ? t('environmentSettings') : t('environmentDetected'),
                 compiler: t('environmentKeil'), python: python ? t('environmentSettings') : 'PATH' },
             workspaceRoots: vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath),
@@ -827,7 +852,8 @@ export class ExtensionHost {
     const armccHeader = vscode.Uri.joinPath(context.extensionUri, 'res', 'keil-armcc-intellisense.h').fsPath;
     const cpp = new KeilCppProvider(context.extension.id,
         vscode.Uri.joinPath(context.extensionUri, 'res', 'keil-8051-intellisense.h').fsPath, () => cppTargets,
-        () => { void syncCpp(); });
+        () => { void syncCpp(); },
+        () => vscode.workspace.getConfiguration('keilUtility').get<boolean>('intellisense.autoSwitchConfiguration', true));
     const logError = (error: unknown) => {
         if (!disposed) output.appendLine(formatEnvelope(buildEnvelope(error)));
     };
@@ -842,7 +868,7 @@ export class ExtensionHost {
     }>();
     async function cmsisEnvironment(project: ProjectSnapshot, target: KeilTarget, packRoots: readonly string[]) {
         if (target.product !== 'ARM') return;
-        const fingerprint = createHash('sha256').update(project.projectBytes).digest('hex');
+        const fingerprint = projectFingerprint(project);
         const key = `${keilPathKey(project.project.path)}\0${target.name}\0${packRoots.map(keilPathKey).join('\0')}`;
         const cached = cmsisEnvironmentCache.get(key);
         if (cached?.fingerprint === fingerprint && cached.expires > Date.now()) return cached.promise;
@@ -1006,28 +1032,103 @@ export class ExtensionHost {
         return !!target && target.product === 'ARM' && !projectBusy() && !broken && vscode.workspace.isTrusted && windows && !!uv4;
     }
 
-    function nativeToolReadiness(profile: FlashProfile): { checking: boolean; reason?: string } | undefined {
+    const nativeToolCheckTimeoutMs = 10_000;
+
+    function nativeToolCacheKey(profile: FlashProfile): { backend: 'openocd' | 'jlink'; configured: string; key: string } | undefined {
         if (profile.backend !== 'openocd' && profile.backend !== 'jlink') return;
         const setting = profile.backend === 'openocd' ? 'openocdPath' : 'jlinkPath';
         const configured = vscode.workspace.getConfiguration('keilUtility').get<string>(setting, '');
         const key = JSON.stringify([profile.backend, configured, process.env.PATH, process.env.PATHEXT, language]);
+        return { backend: profile.backend, configured, key };
+    }
+
+    function nativeToolReadiness(profile: FlashProfile): NativeToolCacheEntry | undefined {
+        const info = nativeToolCacheKey(profile);
+        if (!info) return;
+        const { backend, configured, key } = info;
         const cached = nativeFlashTools.get(key);
         if (cached) return cached;
-        const pending: { checking: boolean; reason?: string } = { checking: true };
+        const checkId = ++nativeToolCheckId;
+        const pending: NativeToolCacheEntry = { checking: true, checkId, backend, configured };
         nativeFlashTools.set(key, pending);
-        void nativeFlashToolReason(profile, t, configured).then(reason => {
-            if (disposed || nativeFlashTools.get(key) !== pending) return;
+        pending.promise = nativeFlashToolReason(profile, t, configured).then(reason => {
+            if (disposed || nativeFlashTools.get(key) !== pending || pending.checkId !== checkId) return;
             pending.checking = false;
             pending.reason = reason;
             update();
         }, error => {
-            if (disposed || nativeFlashTools.get(key) !== pending) return;
+            if (disposed || nativeFlashTools.get(key) !== pending || pending.checkId !== checkId) return;
             logError(error);
             pending.checking = false;
             pending.reason = t('flashNativeToolPath');
             update();
+        }).finally(() => {
+            if (pending.checkId === checkId) pending.promise = undefined;
         });
         return pending;
+    }
+
+    function revalidateNativeFlashTools() {
+        for (const [key, entry] of nativeFlashTools) {
+            if (entry.checking || entry.revalidating) continue;
+            const checkId = ++nativeToolCheckId;
+            entry.checkId = checkId;
+            entry.revalidating = true;
+            entry.promise = nativeFlashToolReason({ backend: entry.backend }, t, entry.configured).then(reason => {
+                if (disposed || nativeFlashTools.get(key) !== entry || entry.checkId !== checkId) return;
+                if (entry.reason !== reason) {
+                    entry.reason = reason;
+                    update();
+                }
+            }, error => {
+                if (disposed || nativeFlashTools.get(key) !== entry || entry.checkId !== checkId) return;
+                logError(error);
+                const fallback = t('flashNativeToolPath');
+                if (entry.reason !== fallback) {
+                    entry.reason = fallback;
+                    update();
+                }
+            }).finally(() => {
+                if (entry.checkId === checkId) {
+                    entry.revalidating = false;
+                    entry.promise = undefined;
+                }
+            });
+        }
+    }
+
+    async function awaitWithTimeout(promise: Promise<void>, timeoutMs = nativeToolCheckTimeoutMs): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                promise,
+                new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); })
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    async function waitForFlashToolReadiness(target: KeilTarget, profile: FlashProfile): Promise<boolean> {
+        const legacy = target.product !== 'ARM';
+        let pending: Promise<void> | undefined;
+        if (legacy) {
+            if (uv4 && !target.externalFlash && target.legacyFlashDriver) {
+                legacyDownloaderReadiness(target);
+                if (legacyDownloaderInstallation?.executable === uv4 && legacyDownloaderInstallation.pending) {
+                    pending = legacyDownloaderInstallation.promise;
+                }
+            }
+        } else {
+            const entry = nativeToolReadiness(profile);
+            if (entry?.checking || (entry?.revalidating && entry.reason)) pending = entry.promise;
+        }
+        if (!pending) return false;
+        await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Window, title: t('flashToolChecking') },
+            () => awaitWithTimeout(pending!)
+        );
+        return true;
     }
 
     function canInstallFlashBackend(backend: InstallableFlashBackend) {
@@ -1049,7 +1150,7 @@ export class ExtensionHost {
         }
     }
 
-    let legacyDownloaderInstallation: { executable: string; pending: boolean; installation?: KeilInstallation } | undefined;
+    let legacyDownloaderInstallation: { executable: string; pending: boolean; installation?: KeilInstallation; promise?: Promise<void> } | undefined;
     function legacyDownloaderReason(target: KeilTarget, installation?: KeilInstallation): string | undefined {
         if (target.externalFlash) return t('flashExternalTool');
         if (!target.legacyFlashDriver) return t('flashLegacyDriverRequired');
@@ -1061,10 +1162,12 @@ export class ExtensionHost {
     function legacyDownloaderReadiness(target: KeilTarget): string | undefined {
         if (target.externalFlash || !target.legacyFlashDriver || !uv4) return legacyDownloaderReason(target);
         if (legacyDownloaderInstallation?.executable !== uv4) {
-            const cached = legacyDownloaderInstallation = { executable: uv4, pending: true };
-            void readKeilInstallation(uv4).then(installation => {
+            const cached: { executable: string; pending: boolean; installation?: KeilInstallation; promise?: Promise<void> } =
+                legacyDownloaderInstallation = { executable: uv4, pending: true };
+            cached.promise = readKeilInstallation(uv4).then(installation => {
                 if (legacyDownloaderInstallation === cached) legacyDownloaderInstallation.installation = installation;
             }, logError).finally(() => {
+                cached.promise = undefined;
                 if (disposed || legacyDownloaderInstallation !== cached) return;
                 legacyDownloaderInstallation.pending = false;
                 update();
@@ -1209,11 +1312,9 @@ export class ExtensionHost {
                 : size?.kind === '8051' ? [['codeSize', size.code], ['dataSize', size.data], ['xdataSize', size.xdata],
                     ['extendedDataSize', size.extendedData], ['constantSize', size.constant]] as const : [])
         ].map(([label, value]): [TextKey, number | string | undefined] => [label as TextKey, value]) : [];
-        const format = new Intl.NumberFormat(language);
+        const format = numberFormatFor(language);
         const attemptField = (label: TextKey, value?: string) => value ? [{ label: t(label), value }] : [];
-        const elapsed = attempt?.elapsed === undefined ? undefined : new Intl.NumberFormat(language, {
-            style: 'unit', unit: 'second', maximumFractionDigits: 1
-        }).format(attempt.elapsed / 1000);
+        const elapsed = attempt?.elapsed === undefined ? undefined : secondFormatFor(language).format(attempt.elapsed / 1000);
         const artifact = (path: string) => ({ path, name: basename(path) });
         const result = (editor && !legacy ? session : commandFlash)?.result;
         const status = result?.status ?? { kind: 'ready' as const };
@@ -1371,6 +1472,9 @@ export class ExtensionHost {
                 return target.toolchain === 'AC5' ? { ...environment, armccHeader, ac5EditorProbe } : environment;
             };
             const configuredPackRoots = vscode.workspace.getConfiguration('keilUtility').get<unknown>('cmsisPackRoots', []);
+            const configuredExtraDefines = vscode.workspace.getConfiguration('keilUtility').get<unknown>('intellisense.defines', []);
+            const extraDefines = Array.isArray(configuredExtraDefines)
+                ? configuredExtraDefines.filter((item): item is string => typeof item === 'string') : [];
             const rows = [...(selected && snapshot ? [{ ...selected, snapshot, configure: true }] : []), ...others.flat()];
             const targets = await Promise.all(rows.map(async current => {
                 const environments = new Map<string, EditorEnvironment>();
@@ -1384,7 +1488,10 @@ export class ExtensionHost {
                         cmsisEnvironment(current.snapshot, target, roots)
                     ]);
                     environments.set(target.name, {
-                        ...base, ...(compilerDefines?.length ? { compilerDefines } : {}), ...(cmsis && { cmsis })
+                        ...base,
+                        ...(compilerDefines?.length ? { compilerDefines } : {}),
+                        ...(cmsis && { cmsis }),
+                        ...(extraDefines.length ? { extraDefines } : {})
                     });
                 }));
                 const toolsForTarget = (target: KeilTarget) => environments.get(target.name) ?? baseToolsForTarget(target);
@@ -1425,13 +1532,32 @@ export class ExtensionHost {
             environment: vscode.workspace.isTrusted && environment && environment.key === environmentKey() ? environment.items : undefined
         };
     }, t);
+    const numberFormats = new Map<string, Intl.NumberFormat>();
+    const secondFormats = new Map<string, Intl.NumberFormat>();
+    function numberFormatFor(locale: string) {
+        let formatter = numberFormats.get(locale);
+        if (!formatter) {
+            formatter = new Intl.NumberFormat(locale);
+            numberFormats.set(locale, formatter);
+        }
+        return formatter;
+    }
+    function secondFormatFor(locale: string) {
+        let formatter = secondFormats.get(locale);
+        if (!formatter) {
+            formatter = new Intl.NumberFormat(locale, { style: 'unit', unit: 'second', maximumFractionDigits: 1 });
+            secondFormats.set(locale, formatter);
+        }
+        return formatter;
+    }
     const contextValues = new Map<string, boolean>();
     function update() {
         if (disposed) return;
         const target = current()?.target;
         const canOperate = !!target && !projectBusy() && !broken && vscode.workspace.isTrusted;
         const hasDebug = !!target && isCortexTarget(target);
-        const flash = buildFlashState(!!target && isCortexTarget(target)).flash;
+        const flashState = buildFlashState(hasDebug);
+        const flash = flashState.flash;
         for (const [key, enabled] of [
             ['hasProject', !!target], ['hasProjects', projects.length > 0], ['hasClosedProjects', closed.size > 0], ['canChangeProject', !projectBusy()],
             ['canEdit', canOperate], ['hasTargetSettings', !!(target?.controls || target?.output || target?.native.compiler?.length ||
@@ -1455,7 +1581,7 @@ export class ExtensionHost {
             void vscode.commands.executeCommand('setContext', `keilUtility.${key}`, enabled);
         }
         views.update();
-        flashPanel?.update();
+        flashPanel?.update(hasDebug ? flashState : undefined);
         environmentPanel?.refresh();
         refreshReportPanel();
     }
@@ -1545,28 +1671,40 @@ export class ExtensionHost {
         return scan;
     }
 
-    async function updateArtifacts() {
+    function updateArtifacts(): Promise<void> {
         const selected = current();
         const entry = snapshot;
         const generation = ++artifactScan;
-        if (!selected || !entry) return;
+        if (!selected || !entry) return Promise.resolve();
         const path = selected.target.product === 'ARM' ? targetFirmware(selected.project, selected.target, flashProfile(selected).backend)
             : legacyTargetHex(selected.project, selected.target);
-        const imageRead = readFirmware(path);
-        const [files, image, editorImage, compilerImage] = await Promise.all([
-            buildArtifacts(selected.project, selected.target, storage.fsPath).catch(error => { logError(error); return []; }),
-            imageRead,
-            readEditorFlashFirmware(entry, selected.target),
-            selected.target.product !== 'ARM' ? readFirmware(targetFirmware(selected.project, selected.target)) : undefined
-        ]);
-        if (generation === artifactScan && !disposed) {
-            invalidateFlashResult(editorFlashSession(selected), editorImage);
-            invalidateFlashResult(commandFlash, image, compilerImage);
-            artifacts = files;
-            firmware = image;
-            legacyCompilerImage = compilerImage;
-            editorFirmware = editorImage;
-            update();
+        const scan = (async () => {
+            const imageRead = readFirmware(path);
+            const [files, image, editorImage, compilerImage] = await Promise.all([
+                buildArtifacts(selected.project, selected.target, storage.fsPath).catch(error => { logError(error); return []; }),
+                imageRead,
+                readEditorFlashFirmware(entry, selected.target),
+                selected.target.product !== 'ARM' ? readFirmware(targetFirmware(selected.project, selected.target)) : undefined
+            ]);
+            if (generation === artifactScan && !disposed) {
+                invalidateFlashResult(editorFlashSession(selected), editorImage);
+                invalidateFlashResult(commandFlash, image, compilerImage);
+                artifacts = files;
+                firmware = image;
+                legacyCompilerImage = compilerImage;
+                editorFirmware = editorImage;
+                update();
+            }
+        })();
+        artifactRefresh = scan.then(() => undefined, error => { logError(error); });
+        return scan;
+    }
+
+    async function settleArtifactRefresh(): Promise<void> {
+        for (;;) {
+            const scan = artifactRefresh;
+            await scan;
+            if (scan === artifactRefresh || disposed) return;
         }
     }
 
@@ -1678,6 +1816,11 @@ export class ExtensionHost {
                 refreshSvdResolver();
                 if (snapshot || projectIndex.size) void syncCpp();
             }
+            const autoSwitchChanged = event.affectsConfiguration('keilUtility.intellisense.autoSwitchConfiguration');
+            if (autoSwitchChanged) cpp.resetUserSelectedConfigurations();
+            if (autoSwitchChanged || event.affectsConfiguration('keilUtility.intellisense.defines')) {
+                if (snapshot || projectIndex.size) void syncCpp();
+            }
             if (pythonChanged) {
                 inventory = undefined;
                 editorInventory = undefined;
@@ -1699,7 +1842,14 @@ export class ExtensionHost {
         }),
         vscode.window.onDidChangeWindowState(event => {
             if (event.focused) {
-                nativeFlashTools.clear();
+                // Keep resolved tool readiness while rechecking in the background so refocusing
+                // never bounces a ready Flash button back to "Checking the Flash tool path."
+                revalidateNativeFlashTools();
+                usbUnchangedPolls = 0;
+                if (usbVisible && windows && !usbRead) {
+                    clearTimeout(usbTimer);
+                    usbTimer = setTimeout(pollUsb, 0);
+                }
                 environmentGeneration++;
                 update();
                 // File watchers already keep the project metadata current. Re-reading on every
@@ -3339,10 +3489,13 @@ export class ExtensionHost {
         if (!['browseFirmware', 'useTargetFirmware', 'setFlashBackend', 'setFlashProbe', 'scanProbes', 'configureFlash',
             'flash', 'buildAndProgram', 'configureEditorDebug'].includes(action)) return false;
         await settleProjectRefresh();
-        const entry = snapshot;
-        const selected = current();
+        if (action === 'flash' || action === 'buildAndProgram') {
+            await settleArtifactRefresh();
+        }
+        let entry = snapshot;
+        let selected = current();
         const configuringDebug = action === 'configureEditorDebug';
-        const block = operationBlock();
+        let block = operationBlock();
         const reject = (reason: string) => {
             if (fromShortcut && !disposed) void vscode.window.showWarningMessage(reason);
             return false;
@@ -3350,16 +3503,34 @@ export class ExtensionHost {
         if (disposed) return false;
         if (seen !== revision) return reject(t('projectChanged'));
         if (!entry || !selected) return reject(t('operationNoTarget'));
-        const legacy = selected.target.product !== 'ARM';
+        let legacy = selected.target.product !== 'ARM';
         if (!isCortexTarget(selected.target) && !(legacy && (action === 'flash' || action === 'buildAndProgram'))) {
             return reject(t('cortexOnly'));
         }
         if (block || (!configuringDebug && debugSessions.size)) return reject(block ?? t('probeInUse'));
 
-        const { target } = selected;
         const debugServer = configuringDebug && isCortexDebugServer(value) ? value : undefined;
         if (configuringDebug && (!debugServer || !editorDebugView(selected, block).canConfigure)) return false;
-        const flash = configuringDebug ? undefined : buildFlashState(true).flash;
+        let flash = configuringDebug ? undefined : buildFlashState(true).flash;
+        if (!configuringDebug && flash && (action === 'flash' ? !flash.canProgram : action === 'buildAndProgram' && !flash.canBuildAndProgram)) {
+            if (await waitForFlashToolReadiness(selected.target, flash.profile)) {
+                await settleProjectRefresh();
+                await settleArtifactRefresh();
+                entry = snapshot;
+                selected = current();
+                block = operationBlock();
+                if (disposed) return false;
+                if (seen !== revision) return reject(t('projectChanged'));
+                if (!entry || !selected) return reject(t('operationNoTarget'));
+                legacy = selected.target.product !== 'ARM';
+                if (!isCortexTarget(selected.target) && !(legacy && (action === 'flash' || action === 'buildAndProgram'))) {
+                    return reject(t('cortexOnly'));
+                }
+                if (block || debugSessions.size) return reject(block ?? t('probeInUse'));
+                flash = buildFlashState(true).flash;
+            }
+        }
+        const { target } = selected;
         if (action === 'flash' && !flash?.canProgram) {
             return reject(flash?.reason ?? flash?.firmwareReason ?? t('flashNoFirmware'));
         }
@@ -3595,7 +3766,33 @@ export class ExtensionHost {
         } catch (error) {
             if (!controller.signal.aborted && !disposed) {
                 logError(error);
-                void vscode.window.showErrorMessage(t('managedToolInstallFailed', label));
+                const actions = backend === 'openocd'
+                    ? [t('flashInstallChoose'), t('flashInstallOpen')]
+                    : [t('flashInstallCopyCommand'), t('flashToolSettings'), t('flashInstallOpen')];
+                void Promise.resolve(vscode.window.showErrorMessage(t('managedToolInstallFailed', label), ...actions)).then(async picked => {
+                    if (disposed || !picked) return;
+                    if (backend === 'openocd' && picked === t('flashInstallChoose')) {
+                        const files = await vscode.window.showOpenDialog({
+                            title: t('flashInstallChoose'), canSelectFiles: true, canSelectMany: false,
+                            filters: { OpenOCD: ['exe'] }
+                        });
+                        const file = files?.[0];
+                        if (file?.scheme === 'file' && !disposed && vscode.workspace.isTrusted) {
+                            await configuration().update(setting, file.fsPath, vscode.ConfigurationTarget.Global);
+                            void vscode.window.showInformationMessage(t('flashInstallChosen', file.fsPath));
+                        }
+                    } else if (backend === 'pyocd' && picked === t('flashInstallCopyCommand')) {
+                        await vscode.env.clipboard.writeText('python -m pip install --upgrade pyocd');
+                        void vscode.window.showInformationMessage(t('flashInstallCopied'));
+                    } else if (backend === 'pyocd' && picked === t('flashToolSettings')) {
+                        await vscode.commands.executeCommand('workbench.action.openSettings', 'keilUtility.pyocdPython');
+                    } else if (picked === t('flashInstallOpen')) {
+                        const guide = backend === 'openocd'
+                            ? 'https://github.com/xpack-dev-tools/openocd-xpack/releases'
+                            : 'https://pyocd.io/docs/installing';
+                        await vscode.env.openExternal(vscode.Uri.parse(guide));
+                    }
+                }).catch(logError);
             }
             return false;
         } finally {
@@ -3670,7 +3867,20 @@ export class ExtensionHost {
             return false;
         }
         if (fromView && seen === revision && (action === 'flash' || action === 'buildAndProgram')) {
-            const { flash } = buildFlashState();
+            await settleArtifactRefresh();
+            if (disposed || busy || chipDetectionReserved || seen !== revision || current()?.target !== selected?.target) {
+                return false;
+            }
+            let { flash } = buildFlashState();
+            if (selected && !(action === 'flash' ? flash.canProgram : flash.canBuildAndProgram)) {
+                if (await waitForFlashToolReadiness(selected.target, flash.profile)) {
+                    await settleArtifactRefresh();
+                    if (disposed || busy || chipDetectionReserved || seen !== revision || current()?.target !== selected.target) {
+                        return false;
+                    }
+                    ({ flash } = buildFlashState());
+                }
+            }
             if (!(action === 'flash' ? flash.canProgram : flash.canBuildAndProgram)) {
                 flashPanel?.update();
                 return false;
@@ -4244,6 +4454,7 @@ export class ExtensionHost {
                 // Native tools can rewrite metadata before its debounced watcher runs.
                 try {
                     await refresh();
+                    await settleArtifactRefresh();
                 } catch (error) {
                     logError(error);
                 }

@@ -127,14 +127,46 @@ function parseToolsIni(text: string) {
     return { sections, compilerRegistrations: [...compilerRegistrations.values()] };
 }
 
+const installationCache = new Map<string, { iniPath?: string; iniStamp: string; value: KeilInstallation }>();
+async function statStamp(path: string): Promise<string | undefined> {
+    const info = await stat(path, { bigint: true }).catch(() => undefined);
+    if (info?.isFile()) return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
 export async function readKeilInstallation(executable: string): Promise<KeilInstallation> {
     const binaryDirectory = dirname(executable);
     const root = basename(binaryDirectory).toLowerCase() === 'uv4' ? dirname(binaryDirectory) : binaryDirectory;
-    const readIni = (root: string) => readFile(join(root, 'TOOLS.INI')).catch(() => undefined);
-    const localIni = await readIni(binaryDirectory);
-    const iniDirectory = localIni ? binaryDirectory : root;
-    const ini = localIni ?? (root !== binaryDirectory ? await readIni(root) : undefined);
-    return { root, iniDirectory, ...parseToolsIni(ini ? decodeKeilXml(ini).text : '') };
+    const localPath = join(binaryDirectory, 'TOOLS.INI');
+    const rootPath = root !== binaryDirectory ? join(root, 'TOOLS.INI') : undefined;
+    const localStamp = await statStamp(localPath);
+    const iniPath = localStamp ? localPath : rootPath;
+    const iniStamp = localStamp ?? (rootPath ? await statStamp(rootPath) : undefined) ?? 'missing';
+    const cacheKey = process.platform === 'win32' ? executable.toLowerCase() : executable;
+    const cached = installationCache.get(cacheKey);
+    if (cached && cached.iniPath === iniPath && cached.iniStamp === iniStamp) {
+        return cached.value;
+    }
+    let ini = iniPath && iniStamp !== 'missing' ? await readFile(iniPath).catch(() => undefined) : undefined;
+    let resolvedIniDirectory = ini && iniPath ? dirname(iniPath) : root;
+    let cacheable = !iniPath || iniStamp === 'missing' || !!ini;
+    if (!ini && iniPath === localPath && rootPath) {
+        ini = await readFile(rootPath).catch(() => undefined);
+        if (ini) {
+            resolvedIniDirectory = root;
+            cacheable = false;
+        }
+    }
+    const value: KeilInstallation = {
+        root, iniDirectory: resolvedIniDirectory, ...parseToolsIni(ini ? decodeKeilXml(ini).text : '')
+    };
+    if (cacheable) {
+        if (installationCache.size >= 32) {
+            const oldest = installationCache.keys().next().value;
+            if (oldest) installationCache.delete(oldest);
+        }
+        installationCache.set(cacheKey, { iniPath, iniStamp, value });
+    }
+    return value;
 }
 
 function toolchainStat(path: string) {

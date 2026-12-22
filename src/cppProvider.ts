@@ -119,12 +119,16 @@ export class KeilCppProvider {
     private configurationReady = false;
     private readonly refreshedConfigurations = new Map<string, { signature: string; attempts: number }>();
     private readonly refreshRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private readonly autoSwitchedFolders = new Set<string>();
+    private readonly userSelectedFolders = new Set<string>();
+    private lastActiveFolder?: string;
 
     constructor(
         readonly extensionId: string,
         private readonly legacyHeader: string,
         private readonly targets: () => readonly CppTarget[],
-        private readonly onProfileRenamed?: () => void
+        private readonly onProfileRenamed?: () => void,
+        private readonly autoSwitchEnabled: () => boolean = () => true
     ) {
         this.apiProvider = {
             name: cppProfile,
@@ -203,7 +207,7 @@ export class KeilCppProvider {
             return folders.map(async folder => {
                 const name = await writeCppProperties(folder, this.extensionId, profileForFolder(folder, profile), [], {
                     onlyIfMissing: true, isCurrent, embedProvider: providerRegistered,
-                    promoteManagedToFirst: providerRegistered
+                    promoteManagedToFirst: providerRegistered && this.autoSwitchEnabled()
                 });
                 return name;
             });
@@ -273,7 +277,8 @@ export class KeilCppProvider {
                 const base = data as CppProfile;
                 const effective: CppProfile = base;
                 const name = await writeCppProperties(folder, this.extensionId, effective, known, {
-                    embedProvider: providerRegistered, promoteManagedToFirst: providerRegistered
+                    embedProvider: providerRegistered,
+                    promoteManagedToFirst: providerRegistered && this.autoSwitchEnabled() && !this.userSelectedFolders.has(key)
                 });
                 const changed = !previous || previous.name !== name ||
                     previous.providerRegistered !== providerRegistered || !isDeepStrictEqual(effective, previous.data);
@@ -291,18 +296,52 @@ export class KeilCppProvider {
         }
     }
 
+    resetUserSelectedConfigurations(): void {
+        this.userSelectedFolders.clear();
+    }
+
+    private async isUserSelectedProfile(folder: vscode.Uri, activeName: string, allowDefaultPlatform: boolean): Promise<boolean> {
+        if (!allowDefaultPlatform && /^(?:Win32|Mac|Linux)$/.test(activeName)) return false;
+        const profiles = await readCppProfiles(cppPropertiesUri(folder)).catch(() => []);
+        const matched = profiles.find(entry => entry.name === activeName);
+        return !!matched && !isKeilProfile(matched, this.extensionId);
+    }
+
     async selectConfigurationFor(uri: vscode.Uri): Promise<boolean> {
+        if (!this.autoSwitchEnabled()) return false;
         const projection = this.sourceProjection(uri);
         if (this.disposed || !this.configurationReady || !vscode.workspace.isTrusted || uri.scheme !== 'file' ||
             vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString() || !projection) return false;
         const folder = vscode.workspace.getWorkspaceFolder(uri);
-        const profile = folder && this.configured.get(folder.uri.toString());
-        if (!profile) return false;
+        const folderKey = folder?.uri.toString();
+        const profile = folderKey ? this.configured.get(folderKey) : undefined;
+        if (!folder || !folderKey || !profile) return false;
         if (!vscode.extensions.getExtension('ms-vscode.cpptools')?.isActive) return false;
-        const request = ++this.selectionRequest;
         const expectedFolder = cppProfileFolder(profile.data);
         if (typeof expectedFolder !== 'string') return false;
+        const sameFolder = this.lastActiveFolder === folderKey;
+        const initialCheck = this.lastActiveFolder === undefined;
+        this.lastActiveFolder = folderKey;
+        const request = ++this.selectionRequest;
+        if (this.userSelectedFolders.has(folderKey)) {
+            try {
+                const active = await activeCppConfiguration();
+                if (this.disposed || request !== this.selectionRequest ||
+                    vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString()) return false;
+                if (active.name === profile.name && active.folder === expectedFolder) {
+                    this.userSelectedFolders.delete(folderKey);
+                    this.autoSwitchedFolders.add(folderKey);
+                    const signature = JSON.stringify({ name: profile.name, configuration: projection.configuration });
+                    this.refreshAfterDiagnostics(uri, signature);
+                    return true;
+                }
+            } catch {
+                // Keep respecting the manual selection when cpptools is temporarily unavailable.
+            }
+            return false;
+        }
 
+        let checkedManual = false;
         for (const wait of [0, 50, 100, 250, 500, 1000, 1500, 2000, 500]) {
             if (wait) await new Promise(resolve => setTimeout(resolve, wait));
             if (this.disposed || request !== this.selectionRequest ||
@@ -310,9 +349,22 @@ export class KeilCppProvider {
             try {
                 const active = await activeCppConfiguration();
                 if (active.name === profile.name && active.folder === expectedFolder) {
+                    this.autoSwitchedFolders.add(folderKey);
                     const signature = JSON.stringify({ name: profile.name, configuration: projection.configuration });
                     this.refreshAfterDiagnostics(uri, signature);
                     return true;
+                }
+                if (!checkedManual && active.name && (active.folder === expectedFolder ||
+                    (active.folder === undefined && ((this.autoSwitchedFolders.has(folderKey) && sameFolder) || initialCheck)))) {
+                    checkedManual = true;
+                    const manual = await this.isUserSelectedProfile(folder.uri, active.name,
+                        sameFolder && this.autoSwitchedFolders.has(folderKey));
+                    if (this.disposed || request !== this.selectionRequest ||
+                        vscode.window.activeTextEditor?.document.uri.toString() !== uri.toString()) return false;
+                    if (manual) {
+                        this.userSelectedFolders.add(folderKey);
+                        return false;
+                    }
                 }
             } catch {
                 // cpptools can still be switching clients for the newly active editor.

@@ -294,3 +294,93 @@ test('generic C/C++ fields do not give the extension ownership of a matching use
     await writeCppProperties(uri(root), extensionId, undefined, [unmarked]);
     assert.deepEqual(JSON.parse(await fs.readFile(file)).configurations, [manual]);
 });
+
+test('selectConfigurationFor honors autoSwitch disabled and respects user-selected non-managed profiles', async t => {
+    const { root, file } = await profileFile(t);
+    const sourceFile = path.join(root, 'main.c');
+    const folderUri = uri(root);
+    const folderKey = folderUri.toString();
+    const customProfile = {
+        name: 'Keil Utilities', configurationProvider: extensionId, mergeConfigurations: true,
+        defines: ['__GNUC__=4', '__GNUC_MINOR__=2', '__ARM_ARCH_7M__=1']
+    };
+    const defaultProfile = { name: 'Win32', includePath: ['${workspaceFolder}/**'] };
+    await fs.writeFile(file, JSON.stringify({ configurations: [defaultProfile, customProfile] }));
+
+    const folders = [{ uri: folderUri }];
+    const commands = [];
+    let activeClient = { name: customProfile.name, folder: undefined };
+    let autoSwitch = false;
+    vscode.window.activeTextEditor = { document: { uri: uri(sourceFile) } };
+    vscode.workspace = {
+        isTrusted: true,
+        workspaceFolders: folders,
+        textDocuments: [],
+        getWorkspaceFolder: resource => resource.fsPath.startsWith(root + path.sep) ? folders[0] : undefined,
+        fs: {
+            readFile: async item => fs.readFile(item.fsPath),
+            createDirectory: async item => { await fs.mkdir(item.fsPath, { recursive: true }); },
+            rename: async (from, to) => { await fs.rename(from.fsPath, to.fsPath); },
+            writeFile: async (item, bytes) => { await fs.writeFile(item.fsPath, bytes); },
+            delete: async item => { await fs.unlink(item.fsPath); }
+        }
+    };
+    vscode.extensions.getExtension = () => ({
+        isActive: true,
+        exports: { getApi: () => ({ registerCustomConfigurationProvider: () => undefined }) }
+    });
+    vscode.commands.executeCommand = async (...args) => {
+        commands.push(args);
+        if (args[0] === 'cpptools.activeConfigName') return activeClient.name;
+        if (args[0] === 'cpptools.activeConfigCustomVariable') return activeClient.folder;
+        if (args[0] === 'cpptools.setActiveConfigName') activeClient = { name: args[1], folder: folderKey };
+    };
+    const targets = [{
+        project: { path: path.join(root, 'board.uvprojx'), targets: [{ name: 'Debug', product: 'ARM', toolchain: 'AC5', groups: [] }] },
+        target: {
+            name: 'Debug', product: 'ARM', toolchain: 'AC5',
+            groups: [{ name: 'Src', files: [{ path: sourceFile }] }]
+        },
+        tools: {}
+    }];
+    const provider = new KeilCppProvider(extensionId, '', () => targets, undefined, () => autoSwitch);
+    try {
+        await provider.registerWithCppTools();
+        await provider.syncProperties();
+        assert.deepEqual(commands, [], 'autoSwitch disabled does not query or switch cpptools');
+        assert.equal(JSON.parse(await fs.readFile(file)).configurations[0].name, 'Win32',
+            'autoSwitch disabled does not promote the managed profile ahead of user configs');
+
+        autoSwitch = true;
+        provider.resetUserSelectedConfigurations();
+        // Calling while cpptools is inactive must not consume the initial custom-profile check.
+        const inactiveExtension = vscode.extensions.getExtension;
+        vscode.extensions.getExtension = () => ({ isActive: false });
+        assert.equal(await provider.selectConfigurationFor(uri(sourceFile)), false);
+        vscode.extensions.getExtension = inactiveExtension;
+        activeClient = { name: customProfile.name, folder: undefined };
+        assert.equal(await provider.selectConfigurationFor(uri(sourceFile)), false,
+            'a non-default user profile is respected without calling setActiveConfigName');
+        assert.equal(commands.some(call => call[0] === 'cpptools.setActiveConfigName'), false);
+
+        // Switching back to the managed profile explicitly re-enables tracking, and switching
+        // from a cpptools default Win32 entry still switches to Keil Utilities.
+        provider.resetUserSelectedConfigurations();
+        const provider2 = new KeilCppProvider(extensionId, '', () => targets, undefined, () => autoSwitch);
+        try {
+            await provider2.registerWithCppTools();
+            activeClient = { name: 'Win32', folder: undefined };
+            await provider2.syncProperties();
+            assert.equal(commands.some(call => call[0] === 'cpptools.setActiveConfigName' && call[1] === 'Keil Utilities (2)'), true);
+            commands.length = 0;
+            activeClient = { name: customProfile.name, folder: undefined };
+            assert.equal(await provider2.selectConfigurationFor(uri(sourceFile)), false,
+                'manually switching away from Keil Utilities in the same folder is respected');
+            assert.equal(commands.some(call => call[0] === 'cpptools.setActiveConfigName'), false);
+        } finally {
+            provider2.dispose();
+        }
+    } finally {
+        provider.dispose();
+    }
+});

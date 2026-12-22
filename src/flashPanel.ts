@@ -127,15 +127,15 @@ export class FlashPanel {
         });
     }
 
-    update(): void {
+    update(precomputed?: BuildFlashState): void {
         if (!this.panel) return;
         this.epoch++;
-        this.post();
+        this.post(precomputed);
     }
 
-    private post(): void {
+    private post(precomputed?: BuildFlashState): void {
         if (!this.panel || !this.ready || this.panel.visible === false) return;
-        const state = this.readState();
+        const state = precomputed ?? this.readState();
         const language = state.language ?? vscode.env.language;
         const messages = this.renderedLanguage !== language ? webviewMessages('flash', language) : undefined;
         if (messages) {
