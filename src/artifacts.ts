@@ -146,6 +146,11 @@ export class FirmwareHistory {
     restore(entries: readonly FirmwareHistoryEntry[] | undefined) {
         this.outputs.clear();
         for (const [key, value] of entries ?? []) {
+            if (typeof key !== 'string') continue;
+            if (value === null) {
+                this.outputs.set(key, null);
+                continue;
+            }
             if (!value || typeof value.owner !== 'string' || typeof value.path !== 'string'
                 || typeof value.stamp !== 'string') continue;
             this.outputs.set(key, { owner: value.owner, file: { path: value.path, stamp: value.stamp } });

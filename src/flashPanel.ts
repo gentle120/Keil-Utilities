@@ -90,7 +90,7 @@ export class FlashPanel {
                 if (!path || path !== message.path || state.revision !== message.revision) return;
                 try {
                     if (message.mode === 'copy') await vscode.env.clipboard.writeText(path);
-                    else if (message.mode === 'reveal' && win32.isAbsolute(path) && !/^[\\/]{2}/.test(path)) {
+                    else if (message.mode === 'reveal' && win32.isAbsolute(path) && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path)) && !/^[\\/]{2}/.test(path)) {
                         await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));
                     }
                 } catch (error) {
@@ -114,9 +114,12 @@ export class FlashPanel {
                 }
             }
         });
+        let wasVisible = !!panel.visible;
         panel.onDidChangeViewState?.(() => {
             if (this.panel !== panel) return;
             this.updateProbeVisibility();
+            if (panel.visible && !wasVisible) this.onVisible?.();
+            wasVisible = !!panel.visible;
             if (panel.visible) this.post();
         });
         panel.onDidDispose(() => {

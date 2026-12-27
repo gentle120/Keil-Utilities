@@ -14,9 +14,13 @@ type Text = (key: TextKey, value?: string) => string;
 
 export class FlashGuidance extends Error {}
 
+export function stringSetting(config: vscode.WorkspaceConfiguration, key: string): string {
+    const raw = config.get<unknown>(key, '');
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export function pyOcdPython(t: Text) {
-    const configuredRaw = vscode.workspace.getConfiguration('keilUtility').get<unknown>('pyocdPython', '');
-    const configured = typeof configuredRaw === 'string' ? configuredRaw.trim() : '';
+    const configured = stringSetting(vscode.workspace.getConfiguration('keilUtility'), 'pyocdPython');
     if (configured && !isAbsolute(configured)) throw new FlashGuidance(t('flashPythonPath'));
     return configured || (process.platform === 'win32' ? 'python' : 'python3');
 }
@@ -25,7 +29,8 @@ async function connectedProbes(executable: string, cwd: string, t: Text, signal?
     const result = await runPyOcd(executable, ['-m', 'pyocd', 'json', '--probes', '--no-config'], cwd, signal, undefined, 15000)
         .catch(error => {
             if (signal?.aborted) throw error;
-            throw new FlashGuidance(t(error.code === 'ENOENT' ? 'flashPythonMissing' : 'flashProbeScanFailed'), { cause: error });
+            const timedOut = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT';
+            throw new FlashGuidance(t(error.code === 'ENOENT' ? 'flashPythonMissing' : timedOut ? 'flashProbeScanFailed' : 'flashProbeScanFailed'), { cause: error });
         });
     if (/No module named pyocd\b/.test(result.stderr)) throw new FlashGuidance(t('flashPyOcdMissing'));
     try {
@@ -40,26 +45,30 @@ export function scanFlashProbes(cwd: string, t: Text, signal?: AbortSignal) {
     return connectedProbes(pyOcdPython(t), cwd, t, signal);
 }
 
-async function jlinkProbes(cwd: string): Promise<ProbeInventoryEntry[]> {
-    const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('jlinkPath', '').trim();
+async function jlinkProbes(cwd: string, signal?: AbortSignal): Promise<ProbeInventoryEntry[]> {
+    const configured = stringSetting(vscode.workspace.getConfiguration('keilUtility'), 'jlinkPath');
     try {
         const executable = await resolveNativeFlashExecutable('jlink', configured);
-        return await scanJLinkInventory(executable, cwd);
-    } catch {
+        return await scanJLinkInventory(executable, cwd, signal);
+    } catch (error) {
+        if (signal?.aborted) throw error;
         return [];
     }
 }
 
 export async function scanProbeInventory(cwd: string, t: Text,
-    options: { preserveAmbiguity?: boolean } = {}): Promise<ProbeInventoryEntry[]> {
+    options: { preserveAmbiguity?: boolean; signal?: AbortSignal } = {}): Promise<ProbeInventoryEntry[]> {
     let pyocdError: unknown;
-    const pyocd = await scanFlashProbes(cwd, t).then(
-        probes => probes.map(probe => ({ ...probe, backend: 'pyocd' as const })),
-        error => {
-            pyocdError = error;
-            return [];
-        });
-    const jlink = await jlinkProbes(cwd);
+    const [pyocd, jlink] = await Promise.all([
+        scanFlashProbes(cwd, t, options.signal).then(
+            probes => probes.map(probe => ({ ...probe, backend: 'pyocd' as const })),
+            error => {
+                if (options.signal?.aborted) throw error;
+                pyocdError = error;
+                return [] as ProbeInventoryEntry[];
+            }),
+        jlinkProbes(cwd, options.signal)
+    ]);
     if (!pyocd.length && !jlink.length && pyocdError) throw pyocdError;
     return options.preserveAmbiguity ? [...pyocd, ...jlink] : mergeProbeInventory(pyocd, jlink);
 }
@@ -135,8 +144,8 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
     try {
         const config = vscode.workspace.getConfiguration('keilUtility');
         const prepared = await prepareNative(profile, image, cwd, {
-            openocdPath: config.get<string>('openocdPath', ''),
-            jlinkPath: config.get<string>('jlinkPath', '')
+            openocdPath: stringSetting(config, 'openocdPath'),
+            jlinkPath: stringSetting(config, 'jlinkPath')
         }, signal);
         return Object.freeze({
             connection: prepared.connection,

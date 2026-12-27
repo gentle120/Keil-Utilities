@@ -554,21 +554,28 @@ export async function deleteProjectTarget(snapshot: ProjectSnapshot, name: strin
     const updated = applyXmlEdits(text, edits);
     const project = await parseKeilProject(snapshot.project.path, updated);
     const projectBytes = encode(updated);
+    let optionsBytes: Buffer | undefined;
+    if (snapshot.optionsBytes) {
+        const options = decodeKeilXml(snapshot.optionsBytes);
+        const optionsTarget = optionsTargets(options.text).filter(target => value(target, 'TargetName') === name);
+        if (optionsTarget.length === 1) {
+            optionsBytes = options.encode(applyXmlEdits(options.text, [removeXml(options.text, optionsTarget[0])]));
+        }
+    }
     const written = await replaceXml(snapshot, snapshot.project.path, snapshot.projectBytes, projectBytes, beforeWrite);
     if (!written) return snapshot;
 
     const next = { ...snapshot, project, projectBytes };
-    if (!snapshot.optionsBytes) return next;
-    const options = decodeKeilXml(snapshot.optionsBytes);
-    const optionsTarget = optionsTargets(options.text).filter(target => value(target, 'TargetName') === name);
-    if (optionsTarget.length !== 1) return next;
-    const optionsBytes = options.encode(applyXmlEdits(options.text, [removeXml(options.text, optionsTarget[0])]));
+    if (!optionsBytes || !snapshot.optionsBytes) return next;
     try {
         await replaceXml(next, snapshot.optionsPath, snapshot.optionsBytes, optionsBytes, beforeWrite);
     } catch (error) {
         // Keep the two files consistent if the companion write fails.
-        await replaceXml({ ...next, optionsBytes }, snapshot.project.path, projectBytes, snapshot.projectBytes, beforeWrite)
-            .catch(() => undefined);
+        try {
+            await replaceXml(next, snapshot.project.path, projectBytes, snapshot.projectBytes, beforeWrite);
+        } catch (rollbackError) {
+            throw new Error(`Could not restore ${snapshot.project.path} after companion write failed (${error instanceof Error ? error.message : String(error)}): ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`, { cause: rollbackError });
+        }
         throw error;
     }
     return { ...next, optionsBytes };

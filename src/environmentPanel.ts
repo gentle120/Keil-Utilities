@@ -132,7 +132,8 @@ export class EnvironmentPanel {
             }
             if (type === 'open') {
                 const path = (message as { path?: unknown }).path;
-                if (typeof path === 'string' && isAbsolute(path) && !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
+                if (typeof path === 'string' && isAbsolute(path) && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path)) &&
+                    !/^[\\/]{2}|[\u0000-\u001f"<>|?*$%]/.test(path) &&
                     this.provider().data.rows.some(row => row.path === path)) {
                     try {
                         await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path));

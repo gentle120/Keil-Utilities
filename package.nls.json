@@ -112,6 +112,7 @@
     "setting.debugSwoCpuFrequency": "CPU clock in Hz used for SWO; must be greater than zero when SWO is enabled.",
     "setting.debugSwoFrequency": "SWO clock in Hz; must be greater than zero when SWO is enabled.",
     "setting.debugSwoSource": "cortex-debug SWO source, usually probe.",
+    "setting.debugOpenocdCmsisDapBackend": "Optional OpenOCD CMSIS-DAP backend (hid or usb_bulk) for generated debug configurations. Leave empty to let OpenOCD choose automatically.",
     "command.flashOrBuild": "Flash",
     "viewsWelcome.activeProject": "No active target yet. Open a Keil project, then pick a target to enable build, flash and debug.",
     "viewsWelcome.tools": "Toolchain status, compiler selection and environment checks appear here once a project is active.",

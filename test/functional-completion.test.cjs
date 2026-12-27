@@ -103,6 +103,30 @@ test('new OpenOCD bindings pin the adapter before initialization and reuse the s
     assert.equal(config.serverpath, '/tools/openocd');
 });
 
+test('OpenOCD CMSIS-DAP backend override applies only to CMSIS-DAP debug bindings', () => {
+    const dap = createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: ['interface/cmsis-dap.cfg', 'target/stm32f1x.cfg'],
+        openocdCmsisDapBackend: 'hid'
+    });
+    assert.deepEqual(dap.configFiles, ['target/stm32f1x.cfg']);
+    assert.deepEqual(dap.openOCDPreConfigLaunchCommands, [
+        'source [find "interface/cmsis-dap.cfg"]', 'cmsis_dap_backend hid'
+    ]);
+    assert.equal(dap.openOCDLaunchCommands, undefined);
+
+    const stlink = createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: ['interface/stlink.cfg', 'target/stm32f1x.cfg'],
+        adapter: 'stlink', openocdCmsisDapBackend: 'hid'
+    });
+    assert.equal(stlink.openOCDPreConfigLaunchCommands.some(command => command.includes('cmsis_dap_backend')), false);
+
+    const jlink = createDebugConfiguration({
+        ...base, server: 'openocd', configFiles: ['interface/jlink.cfg', 'target/stm32f1x.cfg'],
+        adapter: 'jlink', openocdCmsisDapBackend: 'hid'
+    });
+    assert.equal(jlink.openOCDPreConfigLaunchCommands.some(command => command.includes('cmsis_dap_backend')), false);
+});
+
 test('OpenOCD debug binding rejects an empty configuration instead of sourcing undefined', () => {
     assert.throws(() => createDebugConfiguration({
         ...base, server: 'openocd', configFiles: [], probe: 'DAP-123'

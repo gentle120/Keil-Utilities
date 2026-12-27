@@ -142,7 +142,9 @@ function* legacyDirectives(input: string) {
 }
 
 function armCpuName(value: string | undefined): string | undefined {
-    const cpu = value?.trim().replace(/^"(.*)"$/, '$1').toLowerCase().replace(/^cortex-m0\+(?=\+|$)/, 'cortex-m0plus');
+    const cpu = value?.trim().replace(/^"(.*)"$/, '$1').toLowerCase()
+        .replace(/\.fp(?:\.(?:sp|dp))?$/, '')
+        .replace(/^cortex-m0\+(?=\+|$)/, 'cortex-m0plus');
     if (cpu && /^(?:cortex-[mar]\d+[a-z]*|arm(?:7|9|10|11)[a-z0-9-]*)(?:\+[a-z][a-z0-9]*)*$/.test(cpu)) {
         return cpu;
     }
@@ -366,10 +368,13 @@ function configuration(root: string, target: KeilTarget, env: EditorEnvironment,
         })
         : [];
     const defines = [...baseDefines, ...fallbackDefines];
-    const extraDefinePattern = /^[A-Za-z_]\w*(?:\s*\(\s*(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*(?:\s*,\s*\.\.\.)?|\.\.\.)?\s*\))?(?:=.*)?$/;
+    const extraDefinePattern = /^([A-Za-z_]\w*(?:\s*\(\s*(?:[A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*(?:\s*,\s*\.\.\.)?|\.\.\.)?\s*\))?)(?:\s*=\s*(.*))?$/;
     for (const raw of env.extraDefines ?? []) {
-        const value = typeof raw === 'string' ? raw.trim() : '';
-        if (!value || /[\u0000-\u001f\u007f]/.test(value) || !extraDefinePattern.test(value)) continue;
+        const trimmed = typeof raw === 'string' ? raw.trim() : '';
+        if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) continue;
+        const match = extraDefinePattern.exec(trimmed);
+        if (!match) continue;
+        const value = match[2] !== undefined ? `${match[1]}=${match[2]}` : match[1];
         const name = macroName.exec(value)?.[0];
         if (!name) continue;
         const existing = defines.findIndex(entry => macroName.exec(entry)?.[0] === name);

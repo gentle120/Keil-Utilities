@@ -256,11 +256,16 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
     }
     const selected = [...unique.values()];
     const { copied, failures } = result;
+    const kept = new Set<string>();
     let writable: string | undefined;
     let claimed: Set<string> | undefined;
     for (const { source, name, verified } of selected) {
         const destination = join(directory, name);
-        if (keilPathKey(source) === keilPathKey(destination)) continue;
+        const destinationKey = keilPathKey(destination);
+        if (keilPathKey(source) === destinationKey) {
+            kept.add(destinationKey);
+            continue;
+        }
         try {
             if (verified) {
                 if (!sameFirmware(verified, await readFirmware(source))) throw new Error('The confirmed AXF changed before mirroring.');
@@ -275,6 +280,7 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
             const resolved = existing?.isFile() ? await resolvedPathKey(path) : undefined;
             if (resolved && await resolvedPathKey(source) === resolved) {
                 result.skippedAlias = true;
+                kept.add(destinationKey);
                 continue;
             }
             claimed ??= await configuredExecutableKeys(project);
@@ -289,6 +295,7 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
                 }
                 await rename(temporary, path);
                 copied.push(destination);
+                kept.add(destinationKey);
             } finally {
                 await rm(temporary, { force: true });
             }
@@ -297,9 +304,8 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
         }
     }
     // A successful build should not leave a previous output name visible and
-    // openable forever. Only prune after every selected artifact copied.
-    if (writable && copied.length > 0 && failures.length === 0) {
-        const current = new Set(copied.map(path => keilPathKey(path)));
+    // openable forever. Only prune after every selected artifact copied without alias skips.
+    if (writable && copied.length > 0 && failures.length === 0 && !result.skippedAlias) {
         const configured = claimed ?? await configuredExecutableKeys(project);
         const entries = await readdir(writable, { withFileTypes: true }).catch(() => []);
         for (const entry of entries) {
@@ -307,7 +313,7 @@ export async function mirrorArtifacts(project: KeilProjectDocument, target: Keil
             const path = join(writable, entry.name);
             const key = keilPathKey(path);
             // Reported copies use the project path, which may be an alias of the writable directory.
-            if (current.has(keilPathKey(join(directory, entry.name))) || configured.has(key) || isConfiguredExecutable(project, path)) continue;
+            if (kept.has(keilPathKey(join(directory, entry.name))) || configured.has(key) || isConfiguredExecutable(project, path)) continue;
             await rm(path, { force: true }).catch(error => {
                 (result.warnings ??= []).push(`${entry.name}: stale artifact could not be removed (${error instanceof Error ? error.message : String(error)})`);
             });

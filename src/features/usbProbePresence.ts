@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Import-Module (Join-Path $PSHOME 'Modules\PnpDevice\PnpDevice.psd1')
-$devices = @(PnpDevice\Get-PnpDevice -PresentOnly -InstanceId 'USB\VID_*','HID\VID_*')
+$devices = @(PnpDevice\Get-PnpDevice -PresentOnly -InstanceId 'USB\VID_*','HID\VID_*' -ErrorAction SilentlyContinue)
 # Query optional properties only for plausible probes. Keep every interface
 # for a matching VID/PID so generic composite parents are still represented.
 $probeProducts = @{}

@@ -5,6 +5,11 @@ import type { FlashProfile } from '../flashProbes';
 import type { TextKey } from '../strings';
 import type { HandlerTable } from './types';
 
+function stringSetting(config: vscode.WorkspaceConfiguration, key: string): string {
+    const raw = config.get<unknown>(key, '');
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export interface ChipProbeState {
     detecting?: boolean;
     detection?: { family?: string; core?: string; deviceId?: string };
@@ -69,15 +74,18 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
                 const profile: FlashProfile = stored.backend === 'openocd' ? stored : {
                     backend: 'openocd', adapter: stored.adapter, probe: stored.probe
                 };
-                const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '');
+                const configured = stringSetting(vscode.workspace.getConfiguration('keilUtility'), 'openocdPath');
                 const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: host.t('chipDetecting') },
                     () => detectChip({
                         backend: 'openocd', profile, cwd: selected ? dirname(selected.projectPath) : host.extensionRoot,
                         device: undefined, configuredPath: configured
                     }));
+                const attempts = found.attempts ?? [];
+                const detail = !found.family && attempts.length ? `\n${attempts.join('\n').slice(0, 400)}` : '';
+                if (attempts.length) host.logError(new Error(attempts.join('\n')));
                 host.patchChipState({
                     detection: { family: found.family, core: found.core, deviceId: found.deviceId },
-                    error: found.family ? undefined : host.t('chipDetectFailed')
+                    error: found.family ? undefined : `${host.t('chipDetectFailed')}${detail}`
                 });
             } catch (error) {
                 host.logError(error);
@@ -100,11 +108,13 @@ export function createEnvironmentHandlers(host: EnvironmentHost): HandlerTable {
             if (!release) return false;
             try {
                 host.patchChipState({ detecting: true, error: undefined });
-                const configured = vscode.workspace.getConfiguration('keilUtility').get<string>('openocdPath', '');
+                const configured = stringSetting(vscode.workspace.getConfiguration('keilUtility'), 'openocdPath');
                 const found = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: host.t('chipDetecting') },
                     () => detectChip({ backend: 'openocd', profile, cwd: dirname(selected.projectPath), device: selected.device, configuredPath: configured }));
+                const attempts = found.attempts ?? [];
+                if (attempts.length) host.logError(new Error(attempts.join('\n')));
                 if (found.family) void vscode.window.showInformationMessage(host.t('chipDetected', found.family));
-                else void vscode.window.showWarningMessage(host.t('chipDetectFailed'));
+                else void vscode.window.showWarningMessage(`${host.t('chipDetectFailed')}${attempts.length ? ` ${attempts[0].slice(0, 240)}` : ''}`);
                 return true;
             } catch (error) {
                 void vscode.window.showErrorMessage(host.t('chipDetectFailed') + ' ' + (error instanceof Error ? error.message : ''));

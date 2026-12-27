@@ -1,6 +1,6 @@
 import { isAbsolute, normalize, posix, resolve, win32 } from 'path';
 import type { DebugConfiguration } from 'vscode';
-import { openOcdAdapterCommands, quoteOpenOcdWord } from './nativeFlash';
+import { openOcdAdapterCommands, openOcdTransportSelection, quoteOpenOcdWord } from './nativeFlash';
 import type { FlashProfile } from './flashProbes';
 
 export type DebugRequest = 'launch' | 'attach';
@@ -14,6 +14,7 @@ export interface DebugConnectionContext {
     transport?: 'swd' | 'jtag';
     speed?: number;
     adapter?: FlashProfile['adapter'];
+    interfaceConfig?: string;
     configFiles?: string[];
     serverpath?: string;
 }
@@ -36,7 +37,7 @@ export function isProbeAdapter(type: unknown): type is 'cortex-debug' {
 
 type ProbeOptions = { server: 'jlink'; device: string; probe?: string; transport?: 'swd' | 'jtag'; speed?: number }
     | { server: 'openocd'; configFiles: string[]; probe?: string; adapter?: FlashProfile['adapter'];
-        transport?: 'swd' | 'jtag'; speed?: number; serverpath?: string }
+        interfaceConfig?: string; transport?: 'swd' | 'jtag'; speed?: number; serverpath?: string }
     | { server: 'pyocd'; targetId: string; probe?: string; python?: string };
 
 /** Serial Wire Output settings understood by cortex-debug. */
@@ -53,6 +54,7 @@ export interface DebugConfigurationExtras {
     rtos?: string;
     swoConfig?: SwoConfiguration;
     runToEntryPoint?: string;
+    openocdCmsisDapBackend?: 'hid' | 'usb_bulk';
 }
 
 function isDebugConfiguration(candidate: unknown, request?: DebugRequest): candidate is DebugConfiguration {
@@ -179,18 +181,34 @@ export function createDebugConfiguration(options: ProbeOptions & DebugConfigurat
     if (options.server === 'openocd' && !options.configFiles.length) {
         throw new Error('Select an OpenOCD interface and target configuration.');
     }
-    const adapterCommands = options.server === 'openocd' && options.probe ? openOcdAdapterCommands({
-        backend: 'openocd', probe: options.probe, adapter: options.adapter,
-        transport: options.transport, speed: options.speed, configFiles: options.configFiles
-    }) : undefined;
-    const openOcdConnection = options.server === 'openocd' && options.probe ? {
+    const adapterCommands = options.server === 'openocd' && (options.probe || options.adapter === 'stlink')
+        ? openOcdAdapterCommands({
+            backend: 'openocd', probe: options.probe, adapter: options.adapter,
+            interfaceConfig: options.interfaceConfig, transport: options.transport,
+            speed: options.speed, configFiles: options.configFiles
+        })
+        : options.server === 'openocd' && (options.adapter || options.transport || options.speed !== undefined)
+            ? [
+                openOcdTransportSelection(options.adapter, options.transport),
+                ...(options.speed !== undefined ? [`adapter speed ${options.speed}`] : [])
+            ]
+            : undefined;
+    const cmsisDapBackend = options.server === 'openocd' && options.openocdCmsisDapBackend
+        && (options.adapter === 'cmsis-dap' || (!options.adapter && /(?:^|[\\/])cmsis-dap\.cfg$/i.test(options.configFiles[0])))
+        ? options.openocdCmsisDapBackend : undefined;
+    const launchCommands = options.server === 'openocd'
+        ? adapterCommands?.filter(command =>
+            command.startsWith('adapter serial ') || (options.speed !== undefined && command.startsWith('adapter speed ')))
+        : undefined;
+    const openOcdConnection = options.server === 'openocd' && (adapterCommands || cmsisDapBackend) ? {
         configFiles: options.configFiles.slice(1),
         openOCDPreConfigLaunchCommands: [
-            `source [find ${quoteOpenOcdWord(options.configFiles[0])}]`,
-            ...adapterCommands!
+            `source [find ${quoteOpenOcdWord(options.configFiles[0].replace(/\\/g, '/'))}]`,
+            ...(cmsisDapBackend ? [`cmsis_dap_backend ${cmsisDapBackend}`] : []),
+            ...(adapterCommands ?? [])
         ],
         // Target scripts can set defaults; retain the confirmed connection after they load.
-        openOCDLaunchCommands: adapterCommands!.filter(command => /^adapter (?:serial|speed) /.test(command))
+        ...(launchCommands?.length ? { openOCDLaunchCommands: launchCommands } : {})
     } : undefined;
     const probe = options.server === 'jlink' ? {
         device: options.device,

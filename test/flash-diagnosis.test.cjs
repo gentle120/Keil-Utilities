@@ -25,3 +25,8 @@ test('a changed pyOCD probe and unexplained exit retain the right status', () =>
     assert.equal(diagnoseFlashFailure('jlink', result).key, 'flashBackendFailure');
     assert.equal(diagnoseFlashFailure('pyocd', { ...result, code: 1, stdout: 'Connected to target' }).key, 'flashBackendFailure');
 });
+
+test('diagnoseFlashFailure recognizes spaced J-Link errors and avoids file permission false positives', () => {
+    assert.equal(diagnoseFlashFailure('jlink', { code: 1, stdout: 'Can not connect to target.\n', stderr: '' }).key, 'flashTargetConnection');
+    assert.equal(diagnoseFlashFailure('pyocd', { code: 1, stdout: '', stderr: 'PermissionError: [Errno 13] Permission denied: firmware.elf\n' }).key, 'flashBackendFailure');
+});

@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { createHash } from 'crypto';
 import { constants, createReadStream, createWriteStream, readdirSync } from 'fs';
 import { access, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'fs/promises';
@@ -66,6 +66,7 @@ export type OpenOcdFlashFailure = 'configuration' | 'probe' | 'target' | 'verify
 const flashCompleteMarker = 'KEIL_UTILITY_FLASH_COMPLETE';
 const logMetadata = String.raw`(?:\d+\s+\d+\s+\S+:\d+\s+\w+\(\):\s*)?`;
 const openOcdLogPrefix = new RegExp(String.raw`^(?:error|warn|info|user|debug)\s*:\s*${logMetadata}`, 'i');
+const openOcdErrorPrefix = new RegExp(String.raw`^error\s*:\s*${logMetadata}`, 'i');
 
 export function openOcdFlashCompleted(stdout: string): boolean {
     return stdout.split(/\r?\n/).includes(flashCompleteMarker);
@@ -74,9 +75,10 @@ export function openOcdFlashCompleted(stdout: string): boolean {
 const openOcdFailurePatterns: readonly (readonly [OpenOcdFlashFailure, RegExp])[] = [
     ['configuration', /^(?:(?:can't|cannot|could not|unable to) (?:find|open) .+\.(?:cfg|tcl)\b|the selected interface does not define an ST-Link adapter\b)/i],
     ['configuration', /^(?:invalid (?:command name|subcommand)\b|unknown command\b|wrong # args\b|missing close-(?:brace|bracket|quote)\b|extra characters after close-(?:brace|quote)\b|can't read .+: no such variable\b)/i],
-    ['probe', /^(?:unable to find a matching (?:CMSIS-DAP|ST-LINK|J-Link|debug adapter)\b|no (?:ST-LINK|J-Link|CMSIS-DAP)(?: device)? (?:detected|found)\b|ST-LINK open failed\b)/i],
+    ['probe', /^(?:unable to find a matching (?:CMSIS-DAP|ST-LINK|J-Link|debug adapter)\b|no (?:ST-LINK|J-Link|CMSIS-DAP)(?: device)? (?:detected|found)\b|no device found\b|ST-LINK open failed\b)/i],
     ['probe', /^(?:no device matches the serial string\b|open failed\b|CMSIS[-_]DAP:?\s+(?:command|transfer count) mismatch\b)/i],
-    ['probe', /^(?:(?:can't|cannot|could not|unable to|failed to) open (?:the )?(?:USB device|device|probe|adapter)\b|libusb_(?:open|claim_interface)\(\) failed\b)/i],
+    ['probe', /^(?:(?:can't|cannot|could not|unable to|failed to) open (?:the )?(?:USB device|device|probe|adapter|CMSIS-DAP|ST-LINK|J-Link)\b|libusb_\w+\(\) failed\b|(?:stlink|jlink)_open\(\))/i],
+    ['probe', /^(?:could not claim interface\b|error (?:reading|writing) data:\s|CMSIS[-_]DAP command\b.+\bfailed\b)/i],
     ['target', /^(?:(?:can't|cannot|could not|unable to|failed to) (?:connect to|examine|halt|reset) (?:the )?target\b|\*\* Unable to reset target \*\*$)/i],
     ['target', /^(?:init mode failed\b|error connecting DP\b|JTAG scan chain interrogation failed\b|(?:target [\w.-]+ )?examination failed\b|unexpected idcode\b)/i],
     ['verify', /^(?:\*\* Verify Failed \*\*$|verify failed\b|verification failed\b|checksum mismatch\b)/i],
@@ -84,12 +86,20 @@ const openOcdFailurePatterns: readonly (readonly [OpenOcdFlashFailure, RegExp])[
 ];
 
 export function classifyOpenOcdFlashFailure(stdout: string, stderr: string): OpenOcdFlashFailure | undefined {
-    const messages = `${stdout}\n${stderr}`.split(/\r?\n/).map(line => line.trim()
+    const rawLines = `${stdout}\n${stderr}`.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const normalize = (line: string) => line
         .replace(openOcdLogPrefix, '')
         .replace(/^.+?\.(?:cfg|tcl):\d+:\s*/i, '')
         .replace(openOcdLogPrefix, '')
-        .replace(/^\[[^\]]+\]\s*/, ''));
-    return openOcdFailurePatterns.find(([, pattern]) => messages.some(message => pattern.test(message)))?.[0];
+        .replace(/^\[[^\]]+\]\s*/, '');
+    const errorLines = rawLines.filter(line => openOcdErrorPrefix.test(line)
+        || /^.+?\.(?:cfg|tcl):\d+:\s*error\s*:/i.test(line)
+        || /^\*\*\s*(?:Programming|Verify|OpenOCD init|Unable to reset)[^*]*\*\*/i.test(line));
+    const match = (lines: string[]) => {
+        const messages = lines.map(normalize);
+        return openOcdFailurePatterns.find(([, pattern]) => messages.some(message => pattern.test(message)))?.[0];
+    };
+    return match(errorLines) ?? match(rawLines);
 }
 
 export function isOpenOcdConfigFile(value: unknown): value is string {
@@ -160,11 +170,21 @@ export function openOcdTransportSelection(adapter?: FlashProfile['adapter'], tra
         : `transport select ${transport}`;
 }
 
+export function shouldRetryOpenOcdWithHid(stdout: string, stderr: string, code: number): boolean {
+    if (code === 0) return false;
+    const combined = `${stdout}\n${stderr}`;
+    if (/\*\*\s*(?:Programming|Verify)\s+Started\s*\*\*/i.test(combined)) return false;
+    if (!/Using CMSIS-DAPv2 interface\b/i.test(combined)) return false;
+    const interfaceFailure = /\bwrong class\b|\bcould not claim interface\b|\berror (?:reading|writing) data:/i.test(combined);
+    const initFailure = /\bCMSIS[-_]DAP command CMD_INFO failed\b|\*\*\s*OpenOCD init failed\s*\*\*/i.test(combined);
+    return interfaceFailure && initFailure;
+}
+
 export function openOcdAdapterCommands(profile: FlashProfile): string[] {
     const issue = nativeFlashConfigurationIssue(profile);
     if (issue) throw new NativeFlashError(issue);
     return [...(profile.probe ? [`adapter serial ${quoteOpenOcdWord(profile.probe)}`] : []),
-        openOcdTransportSelection(profile.adapter, profile.transport), `adapter speed ${profile.speed ?? 4000}`];
+        openOcdTransportSelection(profile.adapter, profile.transport), `adapter speed ${profile.speed ?? 1000}`];
 }
 
 export async function resolveNativeFlashExecutable(backend: 'openocd' | 'jlink', configured = '',
@@ -231,6 +251,26 @@ export class NativeFlashExecutionError extends Error {
     }
 }
 
+export async function createAsciiTempDirectory(prefix: string): Promise<string> {
+    const base = tmpdir();
+    if (process.platform !== 'win32' || /^[\x00-\x7f]*$/.test(base)) {
+        return mkdtemp(join(base, prefix));
+    }
+    if (!/[\u0000-\u001f"&|<>^%]/.test(base)) {
+        const short = await new Promise<string | undefined>(resolveShort => {
+            execFile(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'),
+                ['/d', '/c', 'for %I in ("%KU_TMP%") do @echo %~sI'],
+                { windowsHide: true, timeout: 3000, env: { ...process.env, KU_TMP: base } },
+                (error, stdout) => {
+                    const value = !error ? stdout.trim() : '';
+                    resolveShort(value && /^[\x00-\x7f]+$/.test(value) && !value.includes('"') ? value : undefined);
+                });
+        });
+        if (short) return mkdtemp(join(short, prefix));
+    }
+    return mkdtemp(join(base, prefix));
+}
+
 export function runNativeFlashTool(tool: string, executable: string, args: string[], cwd: string, signal?: AbortSignal,
     onOutput?: (line: string) => void, timeoutMs = 120000,
     env?: NodeJS.ProcessEnv): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -243,7 +283,8 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
             reject(new NativeFlashExecutionError('aborted', null, '', '', null, tool, timeoutMs, signal.reason));
             return;
         }
-        const child = spawn(executable, args, { cwd, env, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        const detached = process.platform !== 'win32';
+        const child = spawn(executable, args, { cwd, env, windowsHide: true, detached, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
         const stdout = new BoundedText(1024 * 1024, 64 * 1024);
         const stderr = new BoundedText(16000);
         const lines: BoundedOutputLines[] = [];
@@ -254,7 +295,7 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
         const stop = (reason: NativeFlashInterruption) => {
             if (completed || interruption) return;
             interruption = reason;
-            stopping ??= terminateProcessTree(child);
+            stopping ??= terminateProcessTree(child, detached);
         };
         const abort = () => stop('aborted');
         const timeout = setTimeout(() => stop('timeout'), timeoutMs);
@@ -283,7 +324,7 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
                 reject(error);
             } else {
                 processError = error;
-                stopping ??= terminateProcessTree(child);
+                stopping ??= terminateProcessTree(child, detached);
             }
         });
         child.once('close', async (code, exitSignal) => {
@@ -291,9 +332,9 @@ export function runNativeFlashTool(tool: string, executable: string, args: strin
             await stopping;
             try { for (const output of lines) output.flush(); }
             catch (error) { processError ??= error instanceof Error ? error : new Error(String(error)); }
-            if (interruption) reject(new NativeFlashExecutionError(interruption, code, stdout.toString(),
+            if (processError) reject(processError);
+            else if (interruption) reject(new NativeFlashExecutionError(interruption, code, stdout.toString(),
                 stderr.toString(), exitSignal, tool, timeoutMs, signal?.reason));
-            else if (processError) reject(processError);
             else if (code === null) reject(new Error(`${tool} exited on signal ${exitSignal}`));
             else resolveResult({ code, stdout: stdout.toString(), stderr: stderr.toString() });
         });
@@ -424,9 +465,10 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
     const search = backend === 'openocd' ? await openOcdScriptDirectories(executable, installedPreset) : [];
     const openocd = backend === 'openocd' ? await resolveOpenOcdConfigs(selected, cwd, search, signal) : undefined;
     const tool = backend === 'openocd' ? 'OpenOCD' : 'J-Link';
+    const speedLabel = selected.speed !== undefined ? ` · ${selected.speed} kHz` : backend === 'jlink' ? ' · 4000 kHz' : '';
     const connection = `${tool} · ${selected.target || selected.targetConfig || selected.configFiles?.join(', ')}`
         + ` · ${selected.adapter || (backend === 'jlink' ? 'J-Link' : 'CMSIS-DAP')} (${selected.probe ?? 'auto'})`
-        + ` · ${(selected.transport ?? 'swd').toUpperCase()} · ${selected.speed ?? 4000} kHz`;
+        + ` · ${(selected.transport ?? 'swd').toUpperCase()}${speedLabel}`;
     let started = false;
     return Object.freeze({
         connection,
@@ -434,7 +476,7 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
             if (started) throw new Error('A confirmed native programming operation can only run once.');
             started = true;
             abortIfNeeded(signal);
-            const temporary = await mkdtemp(join(tmpdir(), 'keil-utility-flash-'));
+            const temporary = await createAsciiTempDirectory('keil-utility-flash-');
             try {
                 const firmware = join(temporary, 'firmware.elf');
                 const hash = createHash('sha256');
@@ -448,24 +490,43 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                 }
                 if (hash.digest('hex') !== approved.digest) throw new NativeFlashError('imageChanged');
                 await assertArmElf(firmware, signal);
+                const openOcdArgs = (cmsisDapBackend?: 'hid') => openocd ? [
+                    ...openocd.directories.flatMap(directory => ['-s', directory]),
+                    '-c', 'gdb_port disabled; tcl_port disabled; telnet_port disabled',
+                    '-f', openocd.files[0].value,
+                    ...(cmsisDapBackend ? ['-c', `cmsis_dap_backend ${cmsisDapBackend}`] : []),
+                    ...openOcdAdapterCommands(selected).flatMap(command => ['-c', command]),
+                    ...openocd.files.slice(1).flatMap(config => ['-f', config.value]),
+                    ...(selected.probe || selected.speed !== undefined
+                        ? ['-c', [
+                            ...(selected.probe ? [`adapter serial ${quoteOpenOcdWord(selected.probe)}`] : []),
+                            ...(selected.speed !== undefined ? [`adapter speed ${selected.speed}`] : [])
+                        ].join('; ')]
+                        : []),
+                    // Unlike echo, Tcl stdout is not redirected by log_output.
+                    '-c', `program ${quoteOpenOcdWord(firmware.replace(/\\/g, '/'))} verify reset; puts stdout "\\n${flashCompleteMarker}"; flush stdout; shutdown`
+                ] : [];
                 let args: string[];
                 if (openocd) {
-                    args = [...openocd.directories.flatMap(directory => ['-s', directory]),
-                        '-c', 'gdb_port disabled; tcl_port disabled; telnet_port disabled',
-                        '-f', openocd.files[0].value,
-                        ...openOcdAdapterCommands(selected).flatMap(command => ['-c', command]),
-                        ...openocd.files.slice(1).flatMap(config => ['-f', config.value]),
-                        '-c', `${selected.probe ? `adapter serial ${quoteOpenOcdWord(selected.probe)}; ` : ''}adapter speed ${selected.speed ?? 4000}`,
-                        // Unlike echo, Tcl stdout is not redirected by log_output.
-                        '-c', `program ${quoteOpenOcdWord(firmware)} verify reset; puts stdout "\\n${flashCompleteMarker}"; shutdown`];
+                    args = openOcdArgs();
                 } else {
                     if (/[\u0000-\u001f\u007f"]/.test(firmware)) throw new NativeFlashError('image');
-                    // J-Link's loadfile only programs the image; verify every loaded segment
+                    // J-Link's loadfile only programs the image; verify every flash load segment
                     // explicitly so a reported success means the flash matches the ELF.
                     const segments = await armElfLoadSegments(firmware, signal);
+                    const flashSegments = segments.filter(segment => {
+                        const start = segment.address >>> 0;
+                        const end = (start + segment.size) >>> 0;
+                        const inCortexRam = start >= 0x20000000 && end <= 0x40000000 && end >= start;
+                        if (inCortexRam) {
+                            log(`Skipping ${segment.size} bytes at 0x${start.toString(16)} outside flash (SRAM) for J-Link verification.`);
+                        }
+                        return !inCortexRam;
+                    });
+                    if (!flashSegments.length) throw new NativeFlashError('image', 'The selected image contains no flash load segments.');
                     const contents = await readFile(firmware, { signal });
                     const commands = ['r', 'h', `loadfile "${firmware.replace(/\\/g, '/')}"`];
-                    for (const [index, segment] of segments.entries()) {
+                    for (const [index, segment] of flashSegments.entries()) {
                         const binary = join(temporary, `segment-${index}.bin`);
                         if (/[\u0000-\u001f\u007f"]/.test(binary)) throw new NativeFlashError('image');
                         await writeFile(binary, contents.subarray(segment.offset, segment.offset + segment.size),
@@ -501,7 +562,22 @@ export async function prepareNativeFlash(profile: FlashProfile, image: { path: s
                 const env = installedPreset
                     ? Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'OPENOCD_SCRIPTS'))
                     : undefined;
-                return await runNativeFlashTool(tool, executable, args, installedPreset ? temporary : cwd, signal, log, undefined, env);
+                const runDirectory = installedPreset ? temporary : cwd;
+                const result = await runNativeFlashTool(tool, executable, args, runDirectory, signal, log, undefined, env);
+                if (openocd && (selected.adapter ?? 'cmsis-dap') === 'cmsis-dap' && !selected.interfaceConfig
+                    && shouldRetryOpenOcdWithHid(result.stdout, result.stderr, result.code)) {
+                    abortIfNeeded(signal);
+                    log('Retrying OpenOCD with CMSIS-DAP v1 (HID) backend after CMSIS-DAPv2 interface failure.');
+                    const buffered: string[] = [];
+                    const hidResult = await runNativeFlashTool(tool, executable, openOcdArgs('hid'), runDirectory, signal,
+                        line => { buffered.push(line); }, undefined, env);
+                    if (!/\b(?:invalid command name|unknown command)\b[^\r\n]*cmsis_dap_backend/i.test(`${hidResult.stdout}\n${hidResult.stderr}`)) {
+                        for (const line of buffered) log(line);
+                        return hidResult;
+                    }
+                    log('This OpenOCD build does not support cmsis_dap_backend hid; keeping the original error.');
+                }
+                return result;
             } finally { await rm(temporary, { recursive: true, force: true }); }
         }
     });

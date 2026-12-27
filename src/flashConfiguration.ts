@@ -53,7 +53,7 @@ export function flashConnectionDetails(profile: FlashProfile, t: Text): { label:
         { label: t('flashAdapter'), value: adapterLabel(profile) },
         { label: t('flashSerial'), value: profile.probe ?? t('flashProbeAuto') },
         { label: t('flashTransport'), value: (profile.transport ?? 'swd').toUpperCase() },
-        { label: t('flashSpeed'), value: String(profile.speed ?? 4000) },
+        { label: t('flashSpeed'), value: String(profile.speed ?? (profile.backend === 'jlink' ? 4000 : 1000)) },
         ...(profile.backend === 'jlink' ? [{ label: t('flashMcu'), value: profile.target ?? '' }]
             : [{ label: t('flashTargetConfig'), value: openOcdConfigFiles(profile).join('\n') }])
     ];
@@ -99,8 +99,13 @@ async function selectOpenOcdTarget(profile: FlashProfile, target: KeilTarget, di
             ignoreFocusOut: true,
             validateInput: value => isOpenOcdBuiltinConfigFile(value.trim()) ? undefined : t('flashInvalidConfig')
         }) : config.path;
-    if (path?.trim()) {
-        const next = { ...profile, targetConfig: path.trim() };
+    const trimmed = path?.trim();
+    if (trimmed) {
+        if (!isOpenOcdConfigFile(trimmed) || !openOcdTargetCompatible(trimmed, profile)) {
+            void vscode.window.showWarningMessage(t('flashInvalidConfig'));
+            return;
+        }
+        const next = { ...profile, targetConfig: trimmed };
         if (config.source) next.targetConfigSource = config.source;
         else delete next.targetConfigSource;
         return next;
@@ -125,7 +130,13 @@ async function selectOpenOcdAdapter(profile: FlashProfile, directory: string, t:
     const family = await vscode.window.showQuickPick(adapters, { title: t('flashAdapter'), ignoreFocusOut: true });
     if (!family) return;
     const path = await browseConfiguration(directory, t('flashInterfaceConfig'), t);
-    if (path) return { adapter: family.adapter, interfaceConfig: path };
+    if (path) {
+        if (!isOpenOcdConfigFile(path) || !compatible({ adapter: family.adapter, interfaceConfig: path })) {
+            void vscode.window.showWarningMessage(t('flashInvalidConfig'));
+            return;
+        }
+        return { adapter: family.adapter, interfaceConfig: path };
+    }
 }
 
 export async function selectNativeFlashProfile(profile: FlashProfile, target: KeilTarget, directory: string,
@@ -137,18 +148,19 @@ export async function selectNativeFlashProfile(profile: FlashProfile, target: Ke
         if (!configured) return;
         next = { ...configured };
     } else {
+        const validDevice = (value: string) => /^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$/.test(value);
         const device = await vscode.window.showInputBox({
             title: t('probeDevice'), value: profile.target ?? target.device ?? '', ignoreFocusOut: true,
-            validateInput: value => nativeFlashConfigurationIssue({ ...profile, probe: '123', target: value.trim() }) === 'target'
-                ? t('flashInvalidDevice') : undefined
+            validateInput: value => validDevice(value.trim()) ? undefined : t('flashInvalidDevice')
         });
         if (!device) return;
         next = { ...profile, target: device.trim() };
     }
     if (!nativeFlashConfigurationIssue(next)) {
         const connection = await vscode.window.showQuickPick([
-            { label: t('flashKeepConnection'), edit: false, detail: `${adapterLabel(next)}, ${next.probe}, `
-                + `${(next.transport ?? 'swd').toUpperCase()}, ${next.speed ?? 4000} kHz` },
+            { label: t('flashKeepConnection'), edit: false, detail: `${adapterLabel(next)}, ${next.probe ?? t('flashProbeAuto')}, `
+                + `${(next.transport ?? 'swd').toUpperCase()}, `
+                + `${next.speed ?? (next.backend === 'jlink' ? 4000 : 1000)} kHz` },
             { label: t('flashEditConnection'), edit: true }
         ], { title: t('flashProbeTitle'), ignoreFocusOut: true });
         if (!connection) return;
@@ -195,7 +207,7 @@ export async function selectNativeFlashProfile(profile: FlashProfile, target: Ke
     if (!transport) return;
     next.transport = transport.value;
     const speed = await vscode.window.showInputBox({
-        title: t('flashSpeed'), value: String(next.speed ?? 4000), ignoreFocusOut: true,
+        title: t('flashSpeed'), value: String(next.speed ?? (next.backend === 'jlink' ? 4000 : 1000)), ignoreFocusOut: true,
         validateInput: value => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100000
             ? undefined : t('flashInvalidSpeed')
     });

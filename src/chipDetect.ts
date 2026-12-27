@@ -1,5 +1,5 @@
 import type { FlashProfile } from './flashProbes';
-import { isNativeProbeSerial, quoteOpenOcdWord, resolveNativeFlashExecutable, runNativeFlashTool } from './nativeFlash';
+import { isNativeProbeSerial, quoteOpenOcdWord, resolveNativeFlashExecutable, runNativeFlashTool, shouldRetryOpenOcdWithHid } from './nativeFlash';
 
 export interface ChipDetection {
     /** Recognized hardware family, not an exact part number. */
@@ -108,7 +108,7 @@ function identity(output: string): Omit<ChipDetection, 'attempts'> {
 
 type DetectionAdapter = 'cmsis-dap' | 'stlink';
 
-function detectionArgs(adapter: DetectionAdapter, serial: string): string[] {
+function detectionArgs(adapter: DetectionAdapter, serial: string, cmsisDapBackend?: 'hid'): string[] {
     const read = (variable: string, command: string, label: string) => `catch {set ${variable} [${command}]; `
         + `echo [format {KU_${label} 0x%08X} $${variable}]}`;
     const cpuid = read('ku_cpuid', 'lindex [read_memory 0xE000ED00 32 1] 0', 'CPUID');
@@ -118,11 +118,13 @@ function detectionArgs(adapter: DetectionAdapter, serial: string): string[] {
         `($ku_dpidr == ${hexWord(dpidr)} && ($ku_cpuid & ${hexWord(cpuidSignatureMask)}) == ${hexWord(cpuidSignature)})`
     ).join(' || ');
     const stlink = adapter === 'stlink';
-    const stlinkIds = '0x0483 0x3744 0x0483 0x3748 0x0483 0x374b 0x0483 0x374d 0x0483 0x374e'
+    // Exclude ST-Link V3 bootloader PID 0x374d, matching usbProbePresence.ts.
+    const stlinkIds = '0x0483 0x3744 0x0483 0x3748 0x0483 0x374b 0x0483 0x374e'
         + ' 0x0483 0x374f 0x0483 0x3752 0x0483 0x3753 0x0483 0x3754';
     const commands = [
         'gdb_port disabled', 'tcl_port disabled', 'telnet_port disabled',
         `adapter driver ${stlink ? 'st-link' : adapter}`,
+        ...(cmsisDapBackend ? [`cmsis_dap_backend ${cmsisDapBackend}`] : []),
         `adapter serial ${quoteOpenOcdWord(serial)}`,
         // Configure native SWD with the installed OpenOCD's command spelling, never HLA.
         stlink
@@ -179,8 +181,16 @@ export async function detectChip(options: {
             ? ' Read-only detection requires native ST-Link DAP support in OpenOCD and the probe firmware.' : ''}`]
     });
     try {
-        const result = await runNativeFlashTool('OpenOCD', executable, detectionArgs(adapter, probe), options.cwd,
+        let result = await runNativeFlashTool('OpenOCD', executable, detectionArgs(adapter, probe), options.cwd,
             options.signal, undefined, options.timeoutMs ?? 8000);
+        if (adapter === 'cmsis-dap' && shouldRetryOpenOcdWithHid(result.stdout, result.stderr, result.code)) {
+            options.signal?.throwIfAborted();
+            const hidResult = await runNativeFlashTool('OpenOCD', executable, detectionArgs(adapter, probe, 'hid'), options.cwd,
+                options.signal, undefined, options.timeoutMs ?? 8000);
+            if (!/\b(?:invalid command name|unknown command)\b[^\r\n]*cmsis_dap_backend/i.test(`${hidResult.stdout}\n${hidResult.stderr}`)) {
+                result = hidResult;
+            }
+        }
         options.signal?.throwIfAborted();
         const output = `${result.stdout}\n${result.stderr}`;
         const detail = failureDetail(output);

@@ -147,3 +147,13 @@ test('passive USB inventory distinguishes an empty snapshot from a failed or mal
     await assert.rejects(scanUsbProbePresence(), failed);
     assert.equal(processMock.mock.callCount(), 1);
 });
+
+test('parses valid 1-3 digit J-Link serials and rejects zero or overflow values', () => {
+    const entries = parseJLinkEmuList([
+        'Serial number: 0',
+        'Serial number: 42',
+        'S/N: 4294967295',
+        'S/N: 4294967296'
+    ].join('\n'));
+    assert.deepEqual(entries.map(entry => entry.id), ['42', '4294967295']);
+});

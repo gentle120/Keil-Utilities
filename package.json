@@ -3,15 +3,15 @@
     "displayName": "Keil Utilities",
     "publisher": "gentle120",
     "description": "Edit, build, program and debug the original Keil project from VS Code.",
-    "version": "0.0.5",
+    "version": "0.0.6",
     "license": "MIT",
     "icon": "image/icon.png",
     "repository": {
         "type": "git",
-        "url": "https://github.com/gentle120/Keil-Utility.git"
+        "url": "https://github.com/gentle120/Keil-Utilities.git"
     },
     "bugs": {
-        "url": "https://github.com/gentle120/Keil-Utility/issues"
+        "url": "https://github.com/gentle120/Keil-Utilities/issues"
     },
     "engines": {
         "vscode": "^1.89.0"
@@ -216,6 +216,16 @@
                     "type": "string",
                     "default": "probe",
                     "description": "%setting.debugSwoSource%"
+                },
+                "keilUtility.debug.openocdCmsisDapBackend": {
+                    "type": "string",
+                    "enum": [
+                        "",
+                        "hid",
+                        "usb_bulk"
+                    ],
+                    "default": "",
+                    "description": "%setting.debugOpenocdCmsisDapBackend%"
                 },
                 "keilUtility.outputMirror": {
                     "type": "boolean",

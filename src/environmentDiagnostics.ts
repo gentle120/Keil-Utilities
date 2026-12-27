@@ -107,6 +107,8 @@ candidates = prefix_sites(venv, venv) if venv else []
 if include_system:
     user_sites = site.getusersitepackages()
     candidates.extend([user_sites] if isinstance(user_sites, str) else user_sites)
+    if not venv and (sys.prefix != sys.base_prefix or sys.exec_prefix != sys.base_exec_prefix):
+        candidates.extend(prefix_sites(sys.prefix, sys.exec_prefix))
     candidates.extend(prefix_sites(sys.base_prefix, sys.base_exec_prefix))
 safe_sites = []
 excluded = False
@@ -120,7 +122,11 @@ for candidate in candidates:
     if os.path.isdir(location) and location not in safe_sites:
         safe_sites.append(location)
 for directory in safe_sites:
-    for distribution in metadata.distributions(path=[directory]):
+    try:
+        distributions = list(metadata.distributions(path=[directory]))
+    except (OSError, ValueError, TypeError):
+        continue
+    for distribution in distributions:
         metadata_path = getattr(distribution, "_path", None)
         if metadata_path is None or not safe_location(str(metadata_path)):
             continue
@@ -128,8 +134,10 @@ for directory in safe_sites:
             fields = distribution.metadata
         except (OSError, ValueError, TypeError):
             continue
-        if fields.get("Name", "").lower().replace("_", "-") == "pyocd":
-            version = fields.get("Version", "").strip()
+        name = fields.get("Name")
+        if isinstance(name, str) and name.lower().replace("_", "-") == "pyocd":
+            raw_version = fields.get("Version")
+            version = raw_version.strip() if isinstance(raw_version, str) else ""
             if version:
                 emit("ready", "Installed pyOCD package metadata found; module import was not tested.", version)
 if not safe_sites and excluded:
@@ -195,10 +203,14 @@ function unquotePath(value: string): string {
         : trimmed;
 }
 
+export function isFullyQualifiedLocalPath(path: string): boolean {
+    return isAbsolute(path) && !networkPath.test(path) && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(path));
+}
+
 async function locate(tool: Tool, roots: readonly string[]): Promise<LocatedTool> {
     const value = tool.path?.trim();
     if (!value) return { status: 'missing', detail: 'No executable path was resolved.' };
-    if (tool.requireAbsolute && !isAbsolute(value)) {
+    if (tool.requireAbsolute && !isFullyQualifiedLocalPath(value)) {
         return {
             path: cleanText(value, 4096),
             status: 'error',
@@ -384,7 +396,7 @@ export async function diagnoseEnvironment(input: EnvironmentDiagnosticInput): Pr
     ];
     const diagnostics = await Promise.all(tools.map(tool => inspectTool(tool, roots)));
     const interpreter = diagnostics[2];
-    const nonAbsolutePython = !!input.requireAbsolutePython && !!input.python?.trim() && !isAbsolute(input.python.trim());
+    const nonAbsolutePython = !!input.requireAbsolutePython && !!input.python?.trim() && !isFullyQualifiedLocalPath(input.python.trim());
     const pyocd: EnvironmentDiagnostic = {
         id: 'pyocd', label: 'pyOCD', status: 'unchecked', kind: 'pyocd', path: interpreter.path, source: interpreter.source,
         detail: nonAbsolutePython

@@ -43,6 +43,27 @@ test('installs the complete managed OpenOCD distribution once and reuses it', as
     assert.equal(f.extractions(), 1);
 });
 
+test('replaces a broken partial OpenOCD install directory and falls back on HTTP 403', async t => {
+    const { installManagedOpenOcd } = require('../out/src/features/openOcdInstaller');
+    const f = await installerFixture(t);
+    const broken = join(f.root, f.release.directory);
+    await fs.mkdir(broken, { recursive: true });
+    await fs.writeFile(join(broken, 'stale.txt'), 'broken');
+    const urls = [];
+    const release = { ...f.release, fallbackUrl: 'https://github.com/example/fallback.zip' };
+    const path = await installManagedOpenOcd(f.root, undefined, {
+        ...f.operations,
+        async download(url) {
+            urls.push(url);
+            if (urls.length === 1) throw new Error('OpenOCD download failed (HTTP 403).');
+            return f.operations.download(url);
+        }
+    }, release);
+    assert.deepEqual(urls, [release.url, release.fallbackUrl]);
+    assert.equal(path, join(broken, 'bin', 'openocd.exe'));
+    await assert.rejects(fs.access(join(broken, 'stale.txt')));
+});
+
 test('rejects a bad OpenOCD checksum before extraction and leaves no partial tool', async t => {
     const { installManagedOpenOcd } = require('../out/src/features/openOcdInstaller');
     const f = await installerFixture(t);

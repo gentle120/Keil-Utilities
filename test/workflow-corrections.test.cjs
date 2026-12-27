@@ -186,3 +186,13 @@ test('persisted firmware history keeps the newest records only', () => {
     assert.equal(restored.provenance('A', { path: 'C:/images/demo-0.axf', stamp: 'after' }), 'unknown',
         'the oldest record was pruned');
 });
+
+test('persisted firmware history retains null tombstones across restore', () => {
+    const history = new FirmwareHistory();
+    const file = { path: 'C:/images/cleaned.axf', stamp: 'before' };
+    history.recordBuild('A', file, undefined, false);
+    assert.equal(history.provenance('A', file), 'old');
+    const restored = new FirmwareHistory();
+    restored.restore(history.snapshot());
+    assert.equal(restored.provenance('A', file), 'old');
+});

@@ -45,6 +45,7 @@ export interface StateValues {
     flashProfiles: [string, FlashProfile & { targetIdentity?: string }][];
     flashSessions: [string, SavedFlashSession][];
     firmwareHistory: FirmwareHistoryEntry[];
+    userSelectedCppFolders: string[];
 }
 
 const KEY_PREFIX = 'keilUtility.';
@@ -61,6 +62,7 @@ const workspaceKeys: { [K in keyof StateValues]: string } = {
     flashProfiles: `${KEY_PREFIX}flashProfiles`,
     flashSessions: `${KEY_PREFIX}flashSessions`,
     firmwareHistory: `${KEY_PREFIX}firmwareHistory`,
+    userSelectedCppFolders: `${KEY_PREFIX}userSelectedCppFolders`,
 };
 
 const languageKey = `${KEY_PREFIX}language`;

@@ -65,7 +65,8 @@ export function runPyOcd(python: string, args: string[], cwd: string, signal?: A
             reject(new PyOcdExecutionError('aborted', null, '', '', null, timeoutMs, signal.reason));
             return;
         }
-        const child = spawn(python, ['-X', 'utf8', '-u', ...args], { cwd, windowsHide: true });
+        const detached = process.platform !== 'win32';
+        const child = spawn(python, ['-X', 'utf8', '-u', ...args], { cwd, windowsHide: true, detached, stdio: ['ignore', 'pipe', 'pipe'] });
         const stdout = new BoundedText(1024 * 1024, 64 * 1024);
         const stderr = new BoundedText(16000);
         const lines: BoundedOutputLines[] = [];
@@ -76,7 +77,7 @@ export function runPyOcd(python: string, args: string[], cwd: string, signal?: A
         const stop = (reason: PyOcdInterruption) => {
             if (completed || interruption) return;
             interruption = reason;
-            stopping ??= terminateProcessTree(child);
+            stopping ??= terminateProcessTree(child, detached);
         };
         const abort = () => stop('aborted');
         const timeout = setTimeout(() => stop('timeout'), timeoutMs);
@@ -115,7 +116,7 @@ export function runPyOcd(python: string, args: string[], cwd: string, signal?: A
                 reject(error);
             } else {
                 processError = error;
-                stopping ??= terminateProcessTree(child);
+                stopping ??= terminateProcessTree(child, detached);
             }
         });
         child.once('close', async (code, exitSignal) => {
@@ -126,9 +127,9 @@ export function runPyOcd(python: string, args: string[], cwd: string, signal?: A
             } catch (error) {
                 processError ??= error instanceof Error ? error : new Error(String(error));
             }
-            if (interruption) reject(new PyOcdExecutionError(interruption, code, stdout.toString(),
+            if (processError) reject(processError);
+            else if (interruption) reject(new PyOcdExecutionError(interruption, code, stdout.toString(),
                 stderr.toString(), exitSignal, timeoutMs, signal?.reason));
-            else if (processError) reject(processError);
             else if (code === null) reject(new Error(`pyOCD exited on signal ${exitSignal}`));
             else resolve({ code, stdout: stdout.toString(), stderr: stderr.toString() });
         });

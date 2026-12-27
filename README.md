@@ -154,4 +154,4 @@ Keil Utilities 是独立开源项目，与 Arm、Keil 无隶属、合作或背�
 
 前端架构参考 [Zephyr IDE](https://github.com/mylonics/zephyr-ide)（Apache-2.0），工程模型参考 [EIDE](https://github.com/github0null/eide)（MIT），调试基于 [Cortex-Debug](https://github.com/Marus25/cortex-debug)。
 
-MIT License，版权归 gentle120；第三方许可证见 [`LICENSES/`](LICENSES/)。问题与建议请提交 [GitHub Issues](https://github.com/gentle120/Keil-Utility/issues)。
+MIT License，版权归 gentle120；第三方许可证见 [`LICENSES/`](LICENSES/)。问题与建议请提交 [GitHub Issues](https://github.com/gentle120/Keil-Utilities/issues)。

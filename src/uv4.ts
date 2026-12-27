@@ -18,7 +18,7 @@ export interface Uv4Result {
 const flags = { build: '-b', rebuild: '-r', flash: '-f', clean: '-c' };
 
 function quote(value: string) {
-    if (!value || /["\u0000-\u001f]/.test(value)) {
+    if (!value || /["\u0000-\u001f]|\\$/.test(value)) {
         throw new Error('Invalid uVision command-line argument.');
     }
     return `"${value}"`;
@@ -210,6 +210,8 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
         if (!polling) {
             polling = capture.poll().catch(error => {
                 logError ??= error;
+                clearInterval(pollTimer);
+                pollTimer = undefined;
                 return false;
             }).finally(() => { polling = undefined; });
         }
@@ -222,7 +224,7 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
         const status = await new Promise<Omit<Uv4Result, 'output'>>((resolve, reject) => {
             const child = spawn(executable, uv4Arguments(action, projectPath, target, logPath), {
                 cwd: dirname(projectPath),
-                argv0: `"${executable}"`,
+                argv0: quote(executable),
                 windowsVerbatimArguments: true,
                 windowsHide: true,
                 stdio: 'ignore'
@@ -241,7 +243,8 @@ export async function runUv4(executable: string, action: Uv4Action, projectPath:
                     // taskkill can fail against an elevated or protected child.
                     // Release the operation queue rather than waiting forever
                     // for a close event that may never arrive.
-                    resolve({ code: null, signal: 'SIGKILL' });
+                    if (processError) reject(processError);
+                    else resolve({ code: null, signal: 'SIGKILL' });
                 }, grace);
             };
             const abort = () => {

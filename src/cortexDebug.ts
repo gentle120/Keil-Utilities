@@ -56,9 +56,13 @@ function debugConfigurationExtras(): DebugConfigurationExtras {
     const cpuFrequency = readDebugSetting<unknown>(configuration, 'debug.swo.cpuFrequency', 0);
     const swoFrequency = readDebugSetting<unknown>(configuration, 'debug.swo.swoFrequency', 0);
     const source = readDebugSetting<unknown>(configuration, 'debug.swo.source', 'probe');
+    const rawCmsisDapBackend = readDebugSetting<unknown>(configuration, 'debug.openocdCmsisDapBackend', '');
+    const openocdCmsisDapBackend = rawCmsisDapBackend === 'hid' || rawCmsisDapBackend === 'usb_bulk'
+        ? rawCmsisDapBackend : undefined;
     const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
     return {
         ...(runToEntryPoint && { runToEntryPoint }),
+        ...(openocdCmsisDapBackend && { openocdCmsisDapBackend }),
         ...(enabled && positive(cpuFrequency) && positive(swoFrequency) && typeof source === 'string' && {
             swoConfig: { enabled: true, cpuFrequency, swoFrequency, source: source.trim() || 'probe' }
         })
@@ -212,8 +216,8 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
         .map(([server, label]) => ({ label, server: server as ProbeServer })), { placeHolder: t('pickProbe') }), signal);
     if (signal?.aborted) return;
     let reuse = false;
-    if (picked && (!connection?.backend || connection.backend === picked.server) &&
-        (connection?.probe?.trim() || connection?.target?.trim() || connection?.configFiles?.length)) {
+    if (picked && connection && (!connection.backend || connection.backend === picked.server) &&
+        (connection.probe?.trim() || connection.target?.trim() || (connection.configFiles?.length ?? 0) >= 2)) {
         const choice = await awaitUnlessCancelled(vscode.window.showQuickPick([
             { label: t('debugReuseFlash'), reuse: true,
                 description: [connection.backend, connection.target, connection.probe].filter(Boolean).join(' · ') },
@@ -260,11 +264,11 @@ async function configure(cwd: string, target: KeilTarget, request: DebugRequest,
             }));
         }
     } else if (picked?.server === 'openocd') {
-        if (reuse && connection?.configFiles?.length) {
+        if (reuse && (connection?.configFiles?.length ?? 0) >= 2) {
             return profile(createDebugConfiguration({
-                ...base, server: 'openocd', configFiles: connection.configFiles, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
-                probe: connection.probe, transport: connection.transport, speed: connection.speed,
-                adapter: connection.adapter, serverpath: connection.serverpath
+                ...base, server: 'openocd', configFiles: connection!.configFiles!, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
+                probe: connection!.probe, transport: connection!.transport, speed: connection!.speed,
+                adapter: connection!.adapter, interfaceConfig: connection!.interfaceConfig, serverpath: connection!.serverpath
             }));
         }
         const files = await awaitUnlessCancelled(vscode.window.showOpenDialog({
@@ -456,11 +460,12 @@ async function recoverArtifact(t: Text, canBuild: boolean, signal?: AbortSignal)
 
 export async function startTargetDebug(project: KeilProjectDocument, target: KeilTarget, request: DebugRequest,
     state: vscode.Memento, t: Text, beforeStart: () => Promise<void>, canBuild = false,
-    connection?: DebugConnectionContext, signal?: AbortSignal, confirm = true): Promise<DebugResult> {
+    connection?: DebugConnectionContext, signal?: AbortSignal, confirm = true,
+    initialSelection?: DebugSelection): Promise<DebugResult> {
     if (signal?.aborted || !await requireDebugger(t, signal) || signal?.aborted) return 'cancelled';
     const current = binding(project, target, request, state);
-    let selected = savedDebugSelection(current.saved, request);
-    let needsSave = false;
+    let selected = initialSelection ?? savedDebugSelection(current.saved, request);
+    let needsSave = !!initialSelection;
     let choiceReason = current.saved === undefined ? undefined : t('debugProfileUnavailable');
     for (;;) {
         if (signal?.aborted) return 'cancelled';
@@ -551,7 +556,7 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
         void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
         return 'cancelled';
     }
-    if (!target.executable) {
+    if (target.executableDisabled || !target.executable) {
         void vscode.window.showWarningMessage(t('missingArtifact'));
         return 'cancelled';
     }
@@ -562,22 +567,43 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
     let configuration: vscode.DebugConfiguration;
     try {
         if (connection.backend === 'pyocd') {
+            const python = connection.python?.trim();
+            if (python) {
+                const executable = pyOcdExecutableForPython(python);
+                if (!executable) {
+                    void vscode.window.showWarningMessage(t('flashPythonPath'));
+                    return 'cancelled';
+                }
+                if (!await available(vscode.Uri.file(executable), signal)) {
+                    void vscode.window.showWarningMessage(t('debugPyOcdExecutableMissing', executable));
+                    return 'cancelled';
+                }
+            }
             const targetId = connection.target?.trim() || target.device?.trim().toLowerCase();
             if (!targetId) {
                 void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
                 return 'cancelled';
             }
-            configuration = createDebugConfiguration({ ...base, server: 'pyocd', targetId, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
-                ...(connection.probe?.trim() && { probe: connection.probe.trim() }), ...(connection.python && { python: connection.python }) });
+            configuration = {
+                ...createDebugConfiguration({ ...base, server: 'pyocd', targetId, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
+                    ...(connection.probe?.trim() && { probe: connection.probe.trim() }), ...(python && { python }) }),
+                serverArgs: ['--no-wait', '-O', 'auto_unlock=false'],
+                overrideGDBServerStartedRegex: 'GDB server (?:started (?:at|on)|listening on) port'
+            };
         } else if (connection.backend === 'openocd') {
             const configFiles = connection.configFiles ?? [];
-            if (!configFiles.length) {
+            if (configFiles.length < 2) {
                 void vscode.window.showWarningMessage(t('debugQuickNeedsProbe'));
+                return 'cancelled';
+            }
+            if (connection.serverpath && !await available(vscode.Uri.file(connection.serverpath), signal)) {
+                void vscode.window.showWarningMessage(t('flashNativeToolPath'));
                 return 'cancelled';
             }
             configuration = createDebugConfiguration({ ...base, server: 'openocd', configFiles, ...(svdFile && { svdFile }), ...(rtos && { rtos }), ...debugConfigurationExtras(),
                 ...(connection.probe?.trim() && { probe: connection.probe.trim() }), adapter: connection.adapter,
-                transport: connection.transport, speed: connection.speed, serverpath: connection.serverpath });
+                interfaceConfig: connection.interfaceConfig, transport: connection.transport, speed: connection.speed,
+                serverpath: connection.serverpath });
         } else {
             const device = connection.target?.trim() || target.device?.trim();
             if (!device) {
@@ -598,8 +624,7 @@ export async function startTargetDebugQuick(project: KeilProjectDocument, target
         void vscode.window.showWarningMessage(t('debugProfileChanged'));
         return 'cancelled';
     }
-    await current.save(selection);
-    return startTargetDebug(project, target, request, state, t, beforeStart, canBuild, connection, signal, false);
+    return startTargetDebug(project, target, request, state, t, beforeStart, canBuild, connection, signal, false, selection);
 }
 
 const debugVariableStart = '${';
@@ -655,10 +680,11 @@ function editorDebugTarget(configuration: Record<string, unknown>, root: string)
 const preparedEditorOpenOcdImages = new Map<string, FirmwareFile>();
 
 function openOcdDebugElfPath(storage: string, digest: string) {
-    // Some Windows OpenOCD distributions use legacy file APIs. A content hash
-    // suffices for identity; omit the project/target hash and original basename.
-    return [join(storage, 'dbg', `${digest}.elf`), join(tmpdir(), 'keil-debug-elf', `${digest}.elf`)]
-        .find(path => process.platform !== 'win32' || Buffer.byteLength(path, 'utf8') < 260);
+    // Some Windows OpenOCD distributions use legacy file APIs. Prefer a short ASCII path.
+    const candidates = [join(storage, 'dbg', `${digest}.elf`), join(tmpdir(), 'keil-debug-elf', `${digest}.elf`)];
+    return candidates.find(path => process.platform !== 'win32'
+        || (/^[\x00-\x7f]*$/.test(path) && Buffer.byteLength(path, 'utf8') < 260))
+        ?? candidates.find(path => process.platform !== 'win32' || Buffer.byteLength(path, 'utf8') < 260);
 }
 
 function editorDebugImageKey(configuration: Record<string, unknown>, root: string, path: string) {
@@ -811,9 +837,13 @@ async function editorOpenOcdOptions(target: KeilTarget, directory: string, folde
         ], { title: t('flashInterfaceConfig') });
         if (!choice) return;
         if (choice.adapter) {
+            const { openocdCmsisDapBackend } = debugConfigurationExtras();
             const [interfaceFile, ...configFiles] = openOcdConfigFiles({ backend: 'openocd', adapter: choice.adapter, targetConfig });
             return { configFiles, openOCDPreConfigLaunchCommands: [
-                `source [find ${quoteOpenOcdWord(interfaceFile)}]`, openOcdTransportSelection(choice.adapter)
+                `source [find ${quoteOpenOcdWord(interfaceFile)}]`,
+                ...(choice.adapter === 'cmsis-dap' && openocdCmsisDapBackend
+                    ? [`cmsis_dap_backend ${openocdCmsisDapBackend}`] : []),
+                openOcdTransportSelection(choice.adapter)
             ] };
         }
     }

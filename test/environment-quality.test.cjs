@@ -734,3 +734,25 @@ test('diagnostics still resolve non-absolute PATH fallbacks when requireAbsolute
     assert.equal(openocdEntry.status, 'ready');
     assert.equal(openocdEntry.path.toLowerCase(), openocd.toLowerCase());
 });
+
+test('diagnostics reject drive-relative rooted Windows paths when requireAbsolute is set', { skip: process.platform !== 'win32' }, async () => {
+    const host = diagnosticHost(() => ({ stdout: '' }), {
+        platform: 'win32',
+        cwd: () => 'C:\\work',
+        env: { PATH: '' }
+    });
+    const result = await host.diagnoseEnvironment({
+        python: '\\tools\\python.exe',
+        requireAbsolutePython: true,
+        pythonAbsolutePathDetail: 'Use a drive-qualified path.',
+        flashTools: [{
+            id: 'flash-openocd-server', label: 'OpenOCD', kind: 'openocd',
+            path: '/tools/openocd.exe', source: 'Setting',
+            requireAbsolute: true,
+            absolutePathDetail: 'Use a drive-qualified OpenOCD path.'
+        }]
+    });
+    assert.equal(result.find(entry => entry.id === 'python').status, 'error');
+    assert.equal(result.find(entry => entry.id === 'flash-openocd-server').status, 'error');
+    assert.equal(host.calls.length, 0);
+});

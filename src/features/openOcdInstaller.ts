@@ -10,10 +10,11 @@ const directory = 'xpack-openocd-0.12.0-7';
 export const openOcdRelease = {
     directory,
     url: 'https://api.github.com/repos/xpack-dev-tools/openocd-xpack/releases/assets/300674338',
+    fallbackUrl: 'https://github.com/xpack-dev-tools/openocd-xpack/releases/download/v0.12.0-7/xpack-openocd-0.12.0-7-win32-x64.zip',
     sha256: '6bfd3c97135aafef8affc9af1acf34fd0e2b9ca26044506f6abd7f95b7630052'
 };
 
-interface Release { directory: string; url: string; sha256: string; }
+interface Release { directory: string; url: string; fallbackUrl?: string; sha256: string; }
 interface InstallerOperations {
     download(url: string, signal?: AbortSignal): Promise<Buffer>;
     extract(file: string, root: string, signal?: AbortSignal): Promise<void>;
@@ -105,7 +106,15 @@ export async function installManagedOpenOcd(root: string, signal?: AbortSignal, 
     await mkdir(root, { recursive: true });
     const staging = await mkdtemp(join(root, '.openocd-'));
     try {
-        const data = await operations.download(release.url, signal);
+        let data: Buffer;
+        try {
+            data = await operations.download(release.url, signal);
+        } catch (error) {
+            if (signal?.aborted || !release.fallbackUrl || !/\bHTTP (?:403|429)\b/i.test(error instanceof Error ? error.message : String(error))) {
+                throw error;
+            }
+            data = await operations.download(release.fallbackUrl, signal);
+        }
         signal?.throwIfAborted();
         if (createHash('sha256').update(data).digest('hex') !== release.sha256) {
             throw new Error('OpenOCD archive SHA-256 verification failed.');
@@ -119,6 +128,11 @@ export async function installManagedOpenOcd(root: string, signal?: AbortSignal, 
         signal?.throwIfAborted();
         await operations.version(executable, unpacked, signal);
         signal?.throwIfAborted();
+        let backup: string | undefined;
+        if (await lstat(installed).catch(() => undefined) && !await installedExecutable(installed)) {
+            backup = join(staging, 'previous-broken-install');
+            await rename(installed, backup).catch(() => { backup = undefined; });
+        }
         for (let attempt = 0; ; attempt++) {
             try {
                 await rename(unpacked, installed);
@@ -127,7 +141,12 @@ export async function installManagedOpenOcd(root: string, signal?: AbortSignal, 
                 const concurrent = await installedExecutable(installed);
                 if (concurrent) return concurrent;
                 const code = (error as NodeJS.ErrnoException).code;
-                if (attempt === 7 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error;
+                if (attempt === 7 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) {
+                    if (backup && !await lstat(installed).catch(() => undefined)) {
+                        await rename(backup, installed).catch(() => undefined);
+                    }
+                    throw error;
+                }
                 await delay(125 * (attempt + 1), undefined, { signal });
             }
         }

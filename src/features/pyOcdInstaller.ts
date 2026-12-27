@@ -13,7 +13,7 @@ const readyFile = '.keil-pyocd-verified';
 const directoryPrefix = 'venv-';
 const windows = process.platform === 'win32';
 
-export function findPyOcdInstallPython(configuredPythonPath?: string, workspaceRoots?: readonly string[]): Promise<string | undefined> {
+export async function findPyOcdInstallPythons(configuredPythonPath?: string, workspaceRoots?: readonly string[]): Promise<string[]> {
     const local = process.env.LOCALAPPDATA;
     const programFiles = process.env.ProgramFiles;
     const architectures = process.arch === 'ia32' ? ['32'] : ['64', '32'];
@@ -26,9 +26,24 @@ export function findPyOcdInstallPython(configuredPythonPath?: string, workspaceR
             ...(programFiles && isLocalAbsolute(programFiles) ? [join(programFiles, `Python3${minor}`, 'python.exe')] : [])
         ])
         : ['/usr/bin/python3', '/usr/local/bin/python3', '/opt/homebrew/bin/python3'];
-    return resolveEnvironmentPythonPath([
+    const candidates = [
         ...(configuredPythonPath?.trim() ? [configuredPythonPath] : []), ...knownPaths, windows ? 'python' : 'python3'
-    ], workspaceRoots);
+    ];
+    const resolved: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+        const found = await resolveEnvironmentPythonPath([candidate], workspaceRoots);
+        if (!found) continue;
+        const key = windows ? found.toLowerCase() : found;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        resolved.push(found);
+    }
+    return resolved;
+}
+
+export async function findPyOcdInstallPython(configuredPythonPath?: string, workspaceRoots?: readonly string[]): Promise<string | undefined> {
+    return (await findPyOcdInstallPythons(configuredPythonPath, workspaceRoots))[0];
 }
 
 export interface PyOcdInstallRequest {
@@ -155,8 +170,8 @@ Promise<{ pythonPath: string; version: string }> {
     // Venv scripts contain absolute paths. Build at the final path and publish only a completion marker.
     const directory = await mkdtemp(join(versionRoot, directoryPrefix));
     const pythonPath = venvPython(directory);
-    const tempEnvironment = Object.fromEntries(Object.entries(options.env).filter(([name]) => !/^TMP(DIR)?$|^TEMP$/i.test(name)));
-    const localOptions = { ...options, cwd: directory, env: { ...tempEnvironment, TMP: directory, TEMP: directory, TMPDIR: directory } };
+    // Keep TMP/TEMP on the shorter OS temp directory to avoid hitting Windows MAX_PATH inside venvs.
+    const localOptions = { ...options, cwd: directory };
     try {
         signal?.throwIfAborted();
         await run(basePython, ['-I', '-S', '-m', 'venv', '--copies', directory], { ...localOptions, timeoutMs: 60000 });

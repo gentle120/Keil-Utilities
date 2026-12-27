@@ -112,6 +112,7 @@
     "setting.debugSwoCpuFrequency": "SWO 使用的 CPU 时钟频率（Hz）；启用 SWO 时必须大于 0。",
     "setting.debugSwoFrequency": "SWO 时钟频率（Hz）；启用 SWO 时必须大于 0。",
     "setting.debugSwoSource": "cortex-debug 的 SWO 来源，通常为 probe。",
+    "setting.debugOpenocdCmsisDapBackend": "可选：为生成的 OpenOCD 调试配置指定 CMSIS-DAP 后端（hid 或 usb_bulk）。留空时由 OpenOCD 自动选择。",
     "command.flashOrBuild": "烧录",
     "viewsWelcome.activeProject": "还没有活动目标。先打开 Keil 工程，再选择目标即可编译、烧录和调试。",
     "viewsWelcome.tools": "工程激活后，这里显示工具链状态、编译器选择与环境检查。",

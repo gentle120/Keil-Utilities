@@ -12,7 +12,7 @@ const {
     NativeFlashError, NativeFlashExecutionError, nativeFlashConfigurationIssue,
     classifyOpenOcdFlashFailure, isNativeProbeSerial, openOcdFlashCompleted, suggestOpenOcdTargetConfig,
     openOcdAdapterCommands, openOcdConfigFiles, openOcdTransport, quoteOpenOcdWord,
-    prepareNativeFlash, resolveNativeFlashExecutable, runNativeFlashTool
+    prepareNativeFlash, resolveNativeFlashExecutable, runNativeFlashTool, shouldRetryOpenOcdWithHid
 } = require('../out/src/nativeFlash');
 
 const vscode = {
@@ -442,7 +442,7 @@ test('OpenOCD preparation never connects and freezes the exact profile used by t
     assert(!invocation.args.join('\n').includes('DIFFERENT'));
     assert(!invocation.args.join('\n').includes('board/other.cfg'));
     const program = commands.find(command => command.startsWith('program '));
-    assert.match(program, /^program ".+firmware\.elf" verify reset; puts stdout "\\nKEIL_UTILITY_FLASH_COMPLETE"; shutdown$/);
+    assert.match(program, /^program ".+firmware\.elf" verify reset; puts stdout "\\nKEIL_UTILITY_FLASH_COMPLETE"; flush stdout; shutdown$/);
     assert(commands.some(command => /gdb_port disabled/.test(command)));
     assert(commands.some(command => /tcl_port disabled/.test(command)));
     assert(commands.some(command => /telnet_port disabled/.test(command)));
@@ -790,4 +790,149 @@ test('native output stays bounded while long live log lines are delivered in chu
     assert(result.stderr.endsWith('final error\n'));
     assert(lines.every(line => line.length < 16500));
     assert(lines.includes('final progress'));
+});
+
+function multiProcessDouble(t, behavior) {
+    const calls = [];
+    t.mock.method(childProcess, 'spawn', (executable, args, options) => {
+        const child = new EventEmitter();
+        child.pid = 25000 + calls.length;
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => true;
+        const index = calls.length;
+        calls.push({ executable, args, options });
+        queueMicrotask(() => behavior(child, index, args));
+        return child;
+    });
+    return calls;
+}
+
+const cmsisDapV2FailureLog = [
+    'Warn : Using CMSIS-DAPv2 interface 1 with wrong class 10 subclass 0 or protocol 0',
+    'Info : Using CMSIS-DAPv2 interface with VID:PID=0xc251:0xf001, serial=0001A0000000',
+    'Warn : could not claim interface: Operation not supported or unimplemented on this platform',
+    'Error: error reading data: Entity not found',
+    'Error: error writing data: Entity not found',
+    'Error: CMSIS-DAP command CMD_INFO failed.',
+    '** OpenOCD init failed **'
+].join('\n');
+
+test('OpenOCD classifies CMSIS-DAPv2 interface claim failures as probe errors without hiding target init failures', () => {
+    assert.equal(classifyOpenOcdFlashFailure('', cmsisDapV2FailureLog), 'probe');
+    assert.equal(classifyOpenOcdFlashFailure('', 'Error: init mode failed (unable to connect to the target)\n** OpenOCD init failed **'), 'target');
+    assert.equal(shouldRetryOpenOcdWithHid('', cmsisDapV2FailureLog, 1), true);
+    assert.equal(shouldRetryOpenOcdWithHid('', cmsisDapV2FailureLog, 0), false);
+    assert.equal(shouldRetryOpenOcdWithHid('** Programming Started **\n', cmsisDapV2FailureLog, 1), false);
+    assert.equal(shouldRetryOpenOcdWithHid('', 'Error: init mode failed\n** OpenOCD init failed **', 1), false);
+});
+
+test('OpenOCD retries once with cmsis_dap_backend hid when CMSIS-DAPv2 grabs a bad interface during init', async t => {
+    const f = await fixture(t);
+    const calls = multiProcessDouble(t, (child, index) => {
+        if (index === 0) {
+            child.stderr.write(cmsisDapV2FailureLog + '\n');
+            child.stdout.end();
+            child.stderr.end();
+            child.emit('close', 1, null);
+        } else {
+            child.stdout.write('\nKEIL_UTILITY_FLASH_COMPLETE\n');
+            child.stdout.end();
+            child.stderr.end();
+            child.emit('close', 0, null);
+        }
+    });
+    const lines = [];
+    const prepared = await prepareNativeFlash({ ...openOcd, speed: undefined }, f.image, f.directory, { openocdPath: f.tool });
+    assert(!prepared.connection.includes('4000 kHz'));
+    const result = await prepared.run(line => lines.push(line));
+    assert.equal(result.code, 0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].args.some(arg => arg.includes('cmsis_dap_backend')), false);
+    const ifaceIndex = calls[1].args.indexOf('interface/cmsis-dap.cfg');
+    assert.equal(calls[1].args[ifaceIndex + 1], '-c');
+    assert.equal(calls[1].args[ifaceIndex + 2], 'cmsis_dap_backend hid');
+    const targetIndex = calls[1].args.indexOf('target/stm32f4x.cfg');
+    assert(ifaceIndex + 2 < targetIndex);
+    const preCommands = calls[0].args.slice(0, calls[0].args.indexOf('target/stm32f4x.cfg'));
+    const postCommands = calls[0].args.slice(calls[0].args.indexOf('target/stm32f4x.cfg') + 1);
+    assert(preCommands.some(arg => arg === 'adapter speed 1000'), 'uses 1000 kHz fallback before target script');
+    assert(!postCommands.some(arg => arg.includes('adapter speed')), 'does not override target script speed when unset');
+    assert(lines.some(line => line.includes('CMSIS-DAP v1 (HID)')));
+});
+
+test('OpenOCD preserves the initial interface error if cmsis_dap_backend is unsupported', async t => {
+    const f = await fixture(t);
+    const calls = multiProcessDouble(t, (child, index) => {
+        child.stderr.write(index === 0 ? cmsisDapV2FailureLog + '\n' : 'Error: invalid command name "cmsis_dap_backend"\n');
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 1, null);
+    });
+    const prepared = await prepareNativeFlash(openOcd, f.image, f.directory, { openocdPath: f.tool });
+    const result = await prepared.run(() => {});
+    assert.equal(calls.length, 2);
+    assert.match(result.stderr, /CMD_INFO failed/);
+});
+
+test('OpenOCD does not retry with HID for ST-Link or custom interface configs', async t => {
+    const f = await fixture(t);
+    const calls = multiProcessDouble(t, child => {
+        child.stderr.write(cmsisDapV2FailureLog + '\n');
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 1, null);
+    });
+    await (await prepareNativeFlash({ ...openOcd, adapter: 'stlink' }, f.image, f.directory, { openocdPath: f.tool })).run(() => {});
+    await (await prepareNativeFlash({ ...openOcd, interfaceConfig: f.config }, f.image, f.directory, { openocdPath: f.tool })).run(() => {});
+    assert.equal(calls.length, 2);
+});
+
+test('OpenOCD prefers Error lines over earlier Warn lines and classifies libusb/no-device probe errors', () => {
+    assert.equal(classifyOpenOcdFlashFailure('', 'Warn : target stm32f1x.cpu examination failed\nError: ** Verify Failed **'), 'verify');
+    assert.equal(classifyOpenOcdFlashFailure('', 'Error: libusb_get_device_list() failed'), 'probe');
+    assert.equal(classifyOpenOcdFlashFailure('', 'Error: no device found'), 'probe');
+});
+
+test('J-Link skips Cortex-M SRAM PT_LOAD segments during verifybin generation', async t => {
+    const f = await fixture(t);
+    const bytes = Buffer.alloc(300);
+    bytes.set([0x7f, 0x45, 0x4c, 0x46, 1, 1, 1]);
+    bytes.writeUInt16LE(2, 16);
+    bytes.writeUInt16LE(40, 18);
+    bytes.writeUInt32LE(1, 20);
+    bytes.writeUInt32LE(52, 28);
+    bytes.writeUInt16LE(52, 40);
+    bytes.writeUInt16LE(32, 42);
+    bytes.writeUInt16LE(2, 44);
+    // Flash segment at 0x08000000
+    bytes.writeUInt32LE(1, 52);
+    bytes.writeUInt32LE(256, 56);
+    bytes.writeUInt32LE(0x08000000, 60);
+    bytes.writeUInt32LE(0x08000000, 64);
+    bytes.writeUInt32LE(4, 68);
+    bytes.writeUInt32LE(4, 72);
+    // SRAM segment at 0x20000000
+    bytes.writeUInt32LE(1, 84);
+    bytes.writeUInt32LE(260, 88);
+    bytes.writeUInt32LE(0x20000000, 92);
+    bytes.writeUInt32LE(0x20000000, 96);
+    bytes.writeUInt32LE(4, 100);
+    bytes.writeUInt32LE(4, 104);
+    bytes.set([1, 2, 3, 4, 5, 6, 7, 8], 256);
+    const elfPath = path.join(f.directory, 'flash-and-ram.elf');
+    await fs.writeFile(elfPath, bytes);
+    const fake = processDouble(t);
+    const logs = [];
+    const prepared = await prepareNativeFlash(jlink, {
+        path: elfPath, digest: createHash('sha256').update(bytes).digest('hex')
+    }, f.directory, { jlinkPath: f.tool });
+    const pending = prepared.run(line => logs.push(line));
+    const { args } = await fake.started;
+    const script = await fs.readFile(args[args.indexOf('-CommandFile') + 1], 'utf8');
+    assert.match(script, /verifybin "[^"]+segment-0\.bin" 0x8000000/);
+    assert.doesNotMatch(script, /0x20000000/);
+    assert(logs.some(line => line.includes('outside flash (SRAM)')));
+    fake.child.finish();
+    await pending;
 });

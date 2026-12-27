@@ -112,7 +112,7 @@ function parseToolsIni(text: string) {
         if (!entry) continue;
         const key = entry[1].toUpperCase();
         if (section && ['ARMADS', 'ARM'].includes(sectionName) && /^ARMCCPATH\d+$/.test(key)) {
-            const registration = /^\s*(?:"([^"]*)"|([^(";#]*))\s*(?:\(\s*"([^"]*)"\s*\))?/
+            const registration = /^\s*(?:"([^"]*)"|(.*?))(?:\s*\(\s*"([^"]*)"\s*\))?\s*(?:[;#].*)?$/
                 .exec(line.slice(line.indexOf('=') + 1));
             const path = (registration?.[1] ?? registration?.[2] ?? '').trim();
             const version = registration?.[3]?.trim();
@@ -141,9 +141,11 @@ export async function readKeilInstallation(executable: string): Promise<KeilInst
     const localStamp = await statStamp(localPath);
     const iniPath = localStamp ? localPath : rootPath;
     const iniStamp = localStamp ?? (rootPath ? await statStamp(rootPath) : undefined) ?? 'missing';
-    const cacheKey = process.platform === 'win32' ? executable.toLowerCase() : executable;
+    const normalizedExecutable = normalize(executable);
+    const cacheKey = process.platform === 'win32' ? normalizedExecutable.toLowerCase() : normalizedExecutable;
     const cached = installationCache.get(cacheKey);
-    if (cached && cached.iniPath === iniPath && cached.iniStamp === iniStamp) {
+    const sameIni = cached?.iniPath === iniPath || (!!cached?.iniPath && !!iniPath && keilPathKey(cached.iniPath) === keilPathKey(iniPath));
+    if (cached && sameIni && cached.iniStamp === iniStamp) {
         return cached.value;
     }
     let ini = iniPath && iniStamp !== 'missing' ? await readFile(iniPath).catch(() => undefined) : undefined;
@@ -160,7 +162,7 @@ export async function readKeilInstallation(executable: string): Promise<KeilInst
         root, iniDirectory: resolvedIniDirectory, ...parseToolsIni(ini ? decodeKeilXml(ini).text : '')
     };
     if (cacheable) {
-        if (installationCache.size >= 32) {
+        if (!installationCache.has(cacheKey) && installationCache.size >= 32) {
             const oldest = installationCache.keys().next().value;
             if (oldest) installationCache.delete(oldest);
         }

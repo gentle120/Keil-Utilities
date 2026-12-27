@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.6 — Keil Utilities for Windows x64
+
+- 修复 OpenOCD + 复合 CMSIS-DAP（DAPLink）探针烧录与芯片识别失败问题：遇 CMSIS-DAPv2 接口占用或 `CMD_INFO` 等初始化错误时自动回退一次 `cmsis_dap_backend hid`（确认支持后再输出日志）；补齐相关错误分类；未显式设置速度时保持 `1000 kHz` 而不覆写为 `4000 kHz`；在完成标记后补充 `flush stdout;`。
+- 新增可选设置 `keilUtility.debug.openocdCmsisDapBackend`（`""` / `"hid"` / `"usb_bulk"`），支持在生成的 OpenOCD CMSIS-DAP 调试配置中显式指定后端，不影响 ST-Link / J-Link 配置；同时修复 `openOCDLaunchCommands` 空数组输出问题，并完善 `cortexDebug.ts` 的 OpenOCD 复用校验、ASCII 短路径优先与 `serverArgs` / `overrideGDBServerStartedRegex` 透传。
+- 修复 `pyOCD` 快捷安装预检误用 `-I` 屏蔽用户目录 `site-packages` 导致重复创建虚拟环境的问题，改为与运行时一致的 `-X utf8 -u -m pyocd --version`；支持候选 Python 顺序重试并校验工作区配置覆盖；停止将安装临时目录重定向到深层 venv 路径。
+- 强化 OpenOCD / J-Link / 探针与诊断链路：OpenOCD 错误摘要优先提取 `Error:` / `*.cfg:line: Error:` 行，安装器支持 HTTP `403`/`429` 回退至 GitHub xPack 镜像（保留 SHA-256 校验）并安全替换损坏的半成品目录；J-Link 序列号解析放宽至 `1..4294967295`，`verifybin` 跳过 Cortex-M SRAM `PT_LOAD` 段并提示；非 ASCII 临时目录自动尝试 8.3 短路径；USB 探针检测对无设备场景不再报错。
+- 修复工程与状态可靠性：`deleteProjectTarget()` 先完成 `.uvoptx` 编解码再写入并修正回滚数据与异常链；`outputMirror` 跳过别名目标时不清理过期产物；`FirmwareHistory.restore()` 保留 `null` tombstone；`uv4` 加强参数引用与定时/错误清理；`keilInstallation` 修复含括号路径解析与缓存规范化；环境诊断拒绝盘符相对根路径并按 `environmentKey()` 归档；IntelliSense 持久化用户手动选择的配置目录并完善 `.fp` 后缀与宏格式解析。
+- 修正 `package.json` 与 `README.md` 中的 GitHub 仓库链接拼写（`Keil-Utility` → `Keil-Utilities`）。
+
 ## 0.0.5 — Keil Utilities for Windows x64
 
 - 修复工具栏点击「烧录」时因工具路径异步检查或产物刷新未完成导致卡在「正在检查烧录工具路径。」及与「请先编译活动目标，生成固件。」反复循环的问题：窗口聚焦改为后台重新校验并保留就绪态，烧录请求等待检查和产物刷新完成（带超时保护）后再复核执行。
